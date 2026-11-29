@@ -1650,12 +1650,26 @@ public final class FrameGenerator {
         net.minecraft.world.phys.AABB hit = e.getBoundingBox().move(-e.getX(), -e.getY(), -e.getZ());
         // Wide: the mod moves the body back as the player looks down, and arms swing out.
         c.ownBox[0] = (float) (px + hit.minX - OWN_BODY_PAD);
-        c.ownBox[1] = (float) (py + hit.minY - 0.1);
+        // Not below the feet: a translucent floor (glass, ice) would be locked with the body.
+        c.ownBox[1] = (float) (py + hit.minY + 0.02);
         c.ownBox[2] = (float) (pz + hit.minZ - OWN_BODY_PAD);
         c.ownBox[3] = (float) (px + hit.maxX + OWN_BODY_PAD);
         c.ownBox[4] = (float) (py + hit.maxY + 0.3);
         c.ownBox[5] = (float) (pz + hit.maxZ + OWN_BODY_PAD);
+        c.ownWaterY = fluidSurface(mc.level, px + c.pos.x, py + c.pos.y, pz + c.pos.z) - (float) c.pos.y;
         c.ownBody = true;
+    }
+
+    /** Height of the water (or lava) surface the body stands in, or far below the world if none. */
+    private static float fluidSurface(net.minecraft.world.level.Level level, double x, double y, double z) {
+        var pos = net.minecraft.core.BlockPos.containing(x, y, z);
+        float surface = -1.0e6f;
+        // Up from the feet to above the head.
+        for (int i = 0; i < 3; i++, pos = pos.above()) {
+            var fluid = level.getFluidState(pos);
+            if (!fluid.isEmpty()) surface = pos.getY() + fluid.getHeight(level, pos);
+        }
+        return surface;
     }
 
     private static final double OWN_BODY_PAD = 0.8;
@@ -1796,7 +1810,7 @@ public final class FrameGenerator {
                     .putVec4(reversedZ ? 1f : 0f, c.hasHand && Compat.aetheriumShadersActive() ? 1f : 0f, 1f / width, 1f / height)
                     .putMat4f(new Matrix4f(c.proj).mul(c.viewRot).invert())
                     .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
-                    .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], 0f)
+                    .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }
@@ -1978,14 +1992,15 @@ public final class FrameGenerator {
     }
 
     /**
-     * Whether the depth before entities is needed (captureTerrainDepth). Only interpolation moves
-     * entities. With Iris, entities are drawn in a pass of their own so the depth can be kept in
+     * Whether the depth before entities is needed (captureTerrainDepth): for interpolation, which
+     * moves entities, and for the own-body lock. With Iris, entities are drawn in a pass of their own so the depth can be kept in
      * between (IrisPipelineMixin draws them while its opaque targets are still in use). With
      * Vitrail, entities stay in the level's own pass — moving them makes them disappear — and the
      * depth is instead copied in place, just before that pass (LevelRendererMixin).
      */
     public boolean wantsTerrainDepth() {
-        return active() && interpolated();
+        // The own body (First-person Model) is found with it too, also in low latency mode.
+        return active() && (interpolated() || Compat.ownBodyDrawn());
     }
 
     /**
@@ -2196,6 +2211,7 @@ public final class FrameGenerator {
             if (s != shown && s != held) {
                 s.valid = false;
                 s.hasFinal = false;
+                s.hasFullDepth = false;
                 building = s;
                 return s;
             }
