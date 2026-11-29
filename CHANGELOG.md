@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **First-person Model**: your own body no longer shakes in generated frames. It is kept in place
+  like the held item instead of being warped as the ground behind it (tested with First-person
+  Model 2.7.3 and Not Enough Animations 1.12.7).
+
 - **OneClient**'s pause menu blur covers the whole screen with render scale or dynamic render scale
   on (it only covered the top left part).
 

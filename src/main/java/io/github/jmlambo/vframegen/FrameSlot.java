@@ -14,8 +14,11 @@ import org.joml.Vector3d;
 final class FrameSlot {
     final String name;
 
-    GpuTexture world, noHand, depth, handDepth, finalImage, mask, terrainDepth, fixedMask;
+    GpuTexture world, noHand, depth, handDepth, finalImage, mask, terrainDepth, fixedMask, fullDepth;
     GpuTextureView worldView, noHandView, depthView, handDepthView, finalView, maskView, terrainDepthView, fixedMaskView;
+    /** Depth right before the held item, with everything drawn (own-body test); fullDepthView may be depthView. */
+    GpuTextureView fullDepthView;
+    boolean hasFullDepth;
     /** fixedMask was drawn for this frame (it is skipped when no effect reads it). */
     boolean fixedMaskValid;
     /** terrainDepth holds this frame's depth from before entities were drawn. */
@@ -37,6 +40,12 @@ final class FrameSlot {
     final float[] entityVel = new float[MAX_ENTITIES * 3];
     /** Body rotation (yaw, degrees) the model is drawn with. */
     final float[] entityYaw = new float[MAX_ENTITIES];
+    /**
+     * First person with the own body drawn (First-person Model): ownBox is a box around it,
+     * relative to the camera. Its pixels are kept still like the held item's.
+     */
+    boolean ownBody;
+    final float[] ownBox = new float[6];
     final Matrix4f viewRot = new Matrix4f();
     final Matrix4f proj = new Matrix4f();
     // Debug: both candidates for proj, with and without vanilla's view bobbing.
@@ -62,6 +71,8 @@ final class FrameSlot {
         handDepth = device.createTexture("VFrameGen " + name + " hand depth", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepth = device.createTexture("VFrameGen " + name + " depth before entities", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepthView = device.createTextureView(terrainDepth);
+        fullDepth = device.createTexture("VFrameGen " + name + " depth before hand", sampled, depthFormat, rw, rh, 1, 1);
+        fullDepthView = device.createTextureView(fullDepth);
         mask = device.createTexture("VFrameGen " + name + " hand mask",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);
@@ -79,14 +90,15 @@ final class FrameSlot {
     }
 
     void release() {
-        for (GpuTextureView v : new GpuTextureView[]{worldView, noHandView, finalView, depthView, handDepthView, maskView, terrainDepthView, fixedMaskView}) {
+        for (GpuTextureView v : new GpuTextureView[]{worldView, noHandView, finalView, depthView, handDepthView, maskView, terrainDepthView, fixedMaskView, fullDepthView}) {
             if (v != null) v.close();
         }
-        for (GpuTexture t : new GpuTexture[]{world, noHand, finalImage, depth, handDepth, mask, terrainDepth, fixedMask}) {
+        for (GpuTexture t : new GpuTexture[]{world, noHand, finalImage, depth, handDepth, mask, terrainDepth, fixedMask, fullDepth}) {
             if (t != null) t.close();
         }
-        worldView = noHandView = finalView = depthView = handDepthView = maskView = terrainDepthView = fixedMaskView = null;
-        world = noHand = finalImage = depth = handDepth = mask = terrainDepth = fixedMask = null;
+        worldView = noHandView = finalView = depthView = handDepthView = maskView = terrainDepthView = fixedMaskView = fullDepthView = null;
+        world = noHand = finalImage = depth = handDepth = mask = terrainDepth = fixedMask = fullDepth = null;
+        hasFullDepth = false;
         hasTerrainDepth = false;
         valid = false;
         hasFinal = false;

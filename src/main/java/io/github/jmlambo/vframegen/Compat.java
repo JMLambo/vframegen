@@ -75,6 +75,13 @@ public final class Compat {
         }
     }
 
+    private static final boolean FIRST_PERSON_MODEL = FabricLoader.getInstance().isModLoaded("firstperson");
+
+    /** First-person Model draws the player's own body in first person (vanilla draws only the hand). */
+    static boolean ownBodyDrawn() {
+        return FIRST_PERSON_MODEL;
+    }
+
     private static final boolean AETHERIUM = FabricLoader.getInstance().isModLoaded("aetherium");
     private static MethodHandle aetheriumEngine;
     private static MethodHandle aetheriumWorldActive;

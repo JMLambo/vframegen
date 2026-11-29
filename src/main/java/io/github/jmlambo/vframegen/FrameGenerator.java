@@ -94,7 +94,7 @@ public final class FrameGenerator {
     private GpuTextureView outView;
     private GpuBuffer ubo;
     private GpuBuffer maskUbo;
-    private static final int MASK_UBO_SIZE = 2 * 16;
+    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 2 * 16;
     private RenderPipeline maskPipeline;
     // Motion blur (motionblur.fsh): its output, and the camera of the frame shown before.
     private GpuTexture blurTex;
@@ -792,7 +792,7 @@ public final class FrameGenerator {
         boolean zeroToOne = device.getDeviceInfo().isZZeroToOne();
         boolean reversedZ = ndcDepthAt(src.proj, 1.0f) > ndcDepthAt(src.proj, 100.0f);
         boolean handBuffer = src.hasHand && !Compat.shaderPackActive();
-        boolean nearLock = !handBuffer && src.firstPerson;
+        boolean nearLock = (!handBuffer && src.firstPerson) || ownBodyLock(src);
         Matrix4f srcInvViewProj = new Matrix4f(src.proj).mul(src.viewRot).invert();
         Matrix4f curViewProj = new Matrix4f(proj).mul(viewRot).translate(
                 (float) (src.pos.x - pos.x), (float) (src.pos.y - pos.y), (float) (src.pos.z - pos.z));
@@ -1634,10 +1634,42 @@ public final class FrameGenerator {
         return Math.max(pad, -0.05); // slightly inside the hitbox when it touches the block
     }
 
+    /**
+     * First-person Model draws the player's body in first person. It moves with the camera (and the
+     * mod shifts it with the view), not like a mob, and warping it as world or as an entity shook its
+     * limbs: so its pixels are kept like the held item's (lockmask.fsh finds them in this box).
+     */
+    private static void captureOwnBody(FrameSlot c, Minecraft mc, boolean firstPerson) {
+        c.ownBody = false;
+        net.minecraft.world.entity.Entity e = mc.getCameraEntity();
+        if (!firstPerson || e == null || mc.level == null || !Compat.ownBodyDrawn()) return;
+        float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(!mc.level.tickRateManager().isEntityFrozen(e));
+        double px = net.minecraft.util.Mth.lerp(pt, e.xo, e.getX()) - c.pos.x;
+        double py = net.minecraft.util.Mth.lerp(pt, e.yo, e.getY()) - c.pos.y;
+        double pz = net.minecraft.util.Mth.lerp(pt, e.zo, e.getZ()) - c.pos.z;
+        net.minecraft.world.phys.AABB hit = e.getBoundingBox().move(-e.getX(), -e.getY(), -e.getZ());
+        // Wide: the mod moves the body back as the player looks down, and arms swing out.
+        c.ownBox[0] = (float) (px + hit.minX - OWN_BODY_PAD);
+        c.ownBox[1] = (float) (py + hit.minY - 0.1);
+        c.ownBox[2] = (float) (pz + hit.minZ - OWN_BODY_PAD);
+        c.ownBox[3] = (float) (px + hit.maxX + OWN_BODY_PAD);
+        c.ownBox[4] = (float) (py + hit.maxY + 0.3);
+        c.ownBox[5] = (float) (pz + hit.maxZ + OWN_BODY_PAD);
+        c.ownBody = true;
+    }
+
+    private static final double OWN_BODY_PAD = 0.8;
+
+    /** Own-body pixels are found by depth before and after entities: needs that depth. */
+    private static boolean ownBodyLock(FrameSlot s) {
+        return s.ownBody && s.hasTerrainDepth && s.hasFullDepth;
+    }
+
     /** The entities near the camera this frame, nearest first (FrameSlot.MAX_ENTITIES at most). */
     private void captureEntities(FrameSlot c, boolean firstPerson) {
         c.entityCount = 0;
         Minecraft mc = Minecraft.getInstance();
+        captureOwnBody(c, mc, firstPerson);
         // Only interpolation uses them (low latency has no next frame to take motion from).
         if (mc.level == null || !interpolated()) return;
         var ticks = mc.level.tickRateManager();
@@ -1760,8 +1792,11 @@ public final class FrameGenerator {
         CommandEncoder encoder = device.createCommandEncoder();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer data = Std140Builder.onStack(stack, MASK_UBO_SIZE)
-                    .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(c.proj, LOCKED_DISTANCE, zeroToOne), 0f)
+                    .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(c.proj, LOCKED_DISTANCE, zeroToOne), ownBodyLock(c) ? 1f : 0f)
                     .putVec4(reversedZ ? 1f : 0f, c.hasHand && Compat.aetheriumShadersActive() ? 1f : 0f, 1f / width, 1f / height)
+                    .putMat4f(new Matrix4f(c.proj).mul(c.viewRot).invert())
+                    .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
+                    .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], 0f)
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }
@@ -1773,6 +1808,8 @@ public final class FrameGenerator {
                     .withBindGroupLayout(BindGroupLayout.builder()
                             .withUniform("Depth", UniformType.COMBINED_IMAGE_SAMPLER)
                             .withUniform("HandDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+                            .withUniform("Terrain", UniformType.COMBINED_IMAGE_SAMPLER)
+                            .withUniform("FullDepth", UniformType.COMBINED_IMAGE_SAMPLER)
                             .withUniform("MaskParams", UniformType.UNIFORM_BUFFER)
                             .build())
                     .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
@@ -1784,6 +1821,8 @@ public final class FrameGenerator {
             pass.setPipeline(RenderSystem.getCompiledPipeline(maskPipeline));
             pass.setUniform("Depth", c.depthView, nearest);
             pass.setUniform("HandDepth", c.handDepthView, nearest);
+            pass.setUniform("Terrain", c.terrainDepthView, nearest);
+            pass.setUniform("FullDepth", frameOpaqueDepthCaptured ? c.fullDepthView : c.depthView, nearest);
             pass.setUniform("MaskParams", maskUbo);
             pass.draw(3, 1, 0, 0);
         }
@@ -1800,7 +1839,7 @@ public final class FrameGenerator {
     private void buildFixedMask(FrameSlot c) {
         GpuDevice device = RenderSystem.getDevice();
         boolean handBuffer = c.hasHand && !Compat.shaderPackActive();
-        boolean nearLock = !handBuffer && c.firstPerson;
+        boolean nearLock = (!handBuffer && c.firstPerson) || ownBodyLock(c);
         CommandEncoder encoder = device.createCommandEncoder();
         if (fixedMaskUbo == null) {
             fixedMaskUbo = device.createBuffer(() -> "VFrameGen GUI mask uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 16);
@@ -1849,7 +1888,7 @@ public final class FrameGenerator {
         // A shader pack draws the held item itself, so vanilla's hand buffers mean nothing with one on.
         boolean handBuffer = s.hasHand && !shaderPack;
         // Needs the depth buffer, not depth reprojection: also on in rotation-only mode.
-        boolean nearLock = !handBuffer && s.firstPerson;
+        boolean nearLock = (!handBuffer && s.firstPerson) || ownBodyLock(s);
         ub.putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(s.proj, LOCKED_DISTANCE, zeroToOne), useDepth ? 1f : 0f);
     }
 
@@ -1996,6 +2035,8 @@ public final class FrameGenerator {
         if (c == null || Compat.aetheriumShadersActive()) return;
         RenderTarget main = gr.mainRenderTarget();
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
+        // The own body (First-person Model) is not in the depth from before translucents.
+        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : Compat.ownBodyDrawn() && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
