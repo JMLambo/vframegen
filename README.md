@@ -179,6 +179,10 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   water and moving mobs reproject correctly. Vitrail 0.13.0-beta needs Sodium 0.9.2; it does not
   apply against 0.9.3. Do not run Iris and Vitrail together in this instance: Sodium refuses to
   start with both registering the same option.
+- **Sulkan**: frames are generated (a short test of 0.6.0 with Sodium 0.9.2 and its built-in pack on
+  Vulkan; other Sulkan packs are untested).
+- **VulkanFlow**: frames are generated without Sodium (a short test of 1.1.2). With Sodium 0.9.2
+  installed the game crashes while compiling Sodium's terrain shader, also without VFrameGen.
 - **Distant Horizons**: works. LOD terrain reprojects with its depth (tested with 3.3.4, the
   official release, and 3.4.0 RC2). A few things to know:
   - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with the
