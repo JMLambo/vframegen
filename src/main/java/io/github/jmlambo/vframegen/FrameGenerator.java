@@ -161,6 +161,7 @@ public final class FrameGenerator {
     private boolean frameOpaqueDepthCaptured;
     /** The depth was also taken before entities were drawn (captureTerrainDepth). */
     private boolean frameTerrainDepthCaptured;
+    private boolean frameOwnBodyDrawn;
     private boolean frameHandCaptured;
     private boolean frameWorldCaptured;
     private Present present = Present.VANILLA;
@@ -400,6 +401,7 @@ public final class FrameGenerator {
         frameWorldDepthCaptured = false;
         frameOpaqueDepthCaptured = false;
         frameTerrainDepthCaptured = false;
+        frameOwnBodyDrawn = false;
         frameHandCaptured = false;
         frameWorldCaptured = false;
         building = null;
@@ -421,6 +423,7 @@ public final class FrameGenerator {
     public void afterExtract(Minecraft mc) {
         StallProbe.mark("extract");
         frameExtractNs = System.nanoTime();
+        frameOwnBodyDrawn = Compat.ownBodyDrawn() && cameraEntityListed(mc.gameRenderer);
         if (!active() || interpolated()) return;
         try {
             generateLowLatency(mc);
@@ -1639,10 +1642,11 @@ public final class FrameGenerator {
      * mod shifts it with the view), not like a mob, and warping it as world or as an entity shook its
      * limbs: so its pixels are kept like the held item's (lockmask.fsh finds them in this box).
      */
-    private static void captureOwnBody(FrameSlot c, Minecraft mc, boolean firstPerson) {
+    private void captureOwnBody(FrameSlot c, Minecraft mc, boolean firstPerson) {
         c.ownBody = false;
         net.minecraft.world.entity.Entity e = mc.getCameraEntity();
         if (!firstPerson || e == null || mc.level == null || !Compat.ownBodyDrawn()) return;
+        if (!frameOwnBodyDrawn) return;
         float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(!mc.level.tickRateManager().isEntityFrozen(e));
         double px = net.minecraft.util.Mth.lerp(pt, e.xo, e.getX()) - c.pos.x;
         double py = net.minecraft.util.Mth.lerp(pt, e.yo, e.getY()) - c.pos.y;
@@ -2041,6 +2045,20 @@ public final class FrameGenerator {
         FrameSlot c = prepare(gr);
         if (c == null) return;
         frameTerrainDepthCaptured = copy(gr.mainRenderTarget().getDepthTexture(), c.terrainDepth);
+    }
+
+    /**
+     * Whether the camera's own player is among this frame's entities: vanilla leaves it out in
+     * first person, and First-person Model adds it unless it is switched off or stands aside. Asked
+     * right after extraction: the list is empty by the time the level has been drawn.
+     */
+    private static boolean cameraEntityListed(GameRenderer gr) {
+        net.minecraft.world.entity.Entity e = Minecraft.getInstance().getCameraEntity();
+        if (e == null) return false;
+        for (var state : gr.gameRenderState().levelRenderState.entityRenderStates) {
+            if (state instanceof net.minecraft.client.renderer.entity.state.AvatarRenderState a && a.id == e.getId()) return true;
+        }
+        return false;
     }
 
     /** Right before the held item is drawn: the depth buffer still has the whole world in it. */
