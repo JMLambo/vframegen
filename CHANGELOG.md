@@ -3,9 +3,9 @@
 ## Unreleased
 
 - **Xaero's Minimap**: generated frames turn the map by the change in the camera's own yaw (the angle
-  Xaero draws it with) instead of the yaw read from the view matrix, which camera mods (camera roll,
-  offsets, freelook) change, so the map no longer turns too far with them or at a low base frame
-  rate. The F3 text over the map no longer turns with it either (the map is left as it is while F3 shows).
+  Xaero draws it with). Before, the turn came from the interpolated view matrix, which made the map
+  turn too far when the camera turned a lot between real frames, as at a low base frame rate. The F3
+  text over the map no longer turns with it either (the map is left as it is while F3 shows).
 
 ## 1.0.0-beta.10
 
