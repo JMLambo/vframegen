@@ -76,7 +76,7 @@ public final class FrameGenerator {
      */
     private static final float LOCKED_DISTANCE = 0.2f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
-    private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16;
+    private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16;
 
     /** What vanilla's blit + present show at the end of this loop. */
     public enum Present { VANILLA, HELD }
@@ -1553,6 +1553,9 @@ public final class FrameGenerator {
             ub.putVec4(lowRes ? (float) renderWidth / width : 1f,
                     lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL ? 1f : 0f,
                     TemporalUpscaler.wanted() ? 1f : 0f, 0f);
+            float dstYaw = yawOf(dstViewRot);
+            putMinimap(ub, a, dstYaw);
+            putMinimap(ub, bb, dstYaw);
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
         }
@@ -1575,6 +1578,36 @@ public final class FrameGenerator {
         }
         if (timer != null) encoder.writeTimestamp(timer, 1);
         return encoder;
+    }
+
+    /** The camera's yaw (degrees, the game's convention) for a view rotation matrix. */
+    private static float yawOf(Matrix4f viewRot) {
+        Vector3f f = new Matrix4f(viewRot).invert().transformDirection(new Vector3f(0f, 0f, -1f));
+        return (float) Math.toDegrees(Math.atan2(-f.x, f.z));
+    }
+
+    /**
+     * Xaero's rotating minimap in source s, turned to the output's yaw: its centre and half size
+     * (output pixels, y up; w = 1 when on), then the turn (radians) and the radius around the
+     * centre (the player arrow) kept as it is. Measured: the map turns on screen by exactly the
+     * camera's yaw change, about its centre.
+     */
+    private void putMinimap(Std140Builder ub, FrameSlot s, float dstYaw) {
+        float[] m = s.minimap;
+        boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0;
+        if (!on) {
+            ub.putVec4(0f, 0f, 0f, 0f).putVec4(0f, 0f, 0f, 0f);
+            return;
+        }
+        // MinimapPipRenderState: x0 = x - 20 * scale, y0 = y - 5 * scale, x1 = x + boxSize + 20 * scale.
+        float x = m[0] + (int) (20f * m[5]), y = m[1] + (int) (5f * m[5]);
+        float box = m[2] - x - (int) (20f * m[5]);
+        float gs = s.guiScale;
+        float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
+        // The map inside the box's frame (about 4.5 GUI units at minimap scale 2; measured).
+        float half = (box * 0.5f - 2.5f * m[5]) * gs;
+        float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstYaw - yawOf(s.viewRot)));
+        ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, 0f, 0f);
     }
 
     /**
@@ -2219,6 +2252,8 @@ public final class FrameGenerator {
         c.pos.set(cam.pos.x, cam.pos.y, cam.pos.z);
         c.viewRot.set(cam.viewRotationMatrix);
         c.firstPerson = cam.isFirstPerson;
+        c.hasMinimap = Compat.xaeroMinimapState(c.minimap);
+        c.guiScale = Minecraft.getInstance().getWindow().getGuiScale();
         captureEntities(c, cam.isFirstPerson);
         if (frameProjCaptured) c.projBob.set(frameProj);
         else currentProjection(gr, gr.gameRenderState(), cam, c.projBob);

@@ -222,4 +222,77 @@ public final class Compat {
             return null;
         }
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Xaero's Minimap
+    // ---------------------------------------------------------------------------------------------
+
+    private static final boolean XAERO_MINIMAP = FabricLoader.getInstance().isModLoaded("xaerominimap");
+    private static boolean xaeroLookupFailed;
+    private static Object xaeroModule;
+    private static java.lang.reflect.Method xaeroCurrentSession, xaeroProcessor, xaeroZoom, xaeroEnlarged, xaeroRenderState,
+            xaeroSize, xaeroMinimapScale, xaeroNorthLocked, xaeroConfigs, xaeroClientConfig, xaeroEffective;
+    private static Object xaeroShapeOption;
+
+    static boolean xaeroMinimapLoaded() {
+        return XAERO_MINIMAP;
+    }
+
+    /**
+     * The minimap as Xaero's Minimap last laid it out: out = x0, y0, x1, y1 (GUI units), PIP scale,
+     * minimap scale, size, zoom, enlarged (1/0), north locked (1/0). False when it is not shown or
+     * can't be read.
+     */
+    static boolean xaeroMinimapState(float[] out) {
+        if (!XAERO_MINIMAP || xaeroLookupFailed) return false;
+        try {
+            if (xaeroModule == null) {
+                Class<?> modules = Class.forName("xaero.hud.minimap.BuiltInHudModules");
+                xaeroModule = modules.getField("MINIMAP").get(null);
+                xaeroCurrentSession = xaeroModule.getClass().getMethod("getCurrentSession");
+                Class<?> session = Class.forName("xaero.hud.minimap.module.MinimapSession");
+                xaeroProcessor = session.getMethod("getProcessor");
+                Class<?> processor = Class.forName("xaero.common.minimap.MinimapProcessor");
+                xaeroZoom = processor.getMethod("getMinimapZoom");
+                xaeroEnlarged = processor.getMethod("isEnlargedMap");
+                xaeroRenderState = processor.getMethod("getRenderState");
+                Class<?> state = Class.forName("xaero.hud.minimap.render.MinimapPipRenderState");
+                xaeroSize = state.getMethod("getSize");
+                xaeroMinimapScale = state.getMethod("getMinimapScale");
+                xaeroNorthLocked = Class.forName("xaero.hud.minimap.config.util.MinimapConfigClientUtils")
+                        .getMethod("getEffectiveNorthLocked", int.class, int.class);
+                Class<?> hudMod = Class.forName("xaero.common.HudMod");
+                xaeroConfigs = hudMod.getMethod("getHudConfigs");
+                xaeroClientConfig = xaeroConfigs.getReturnType().getMethod("getClientConfigManager");
+                xaeroShapeOption = Class.forName("xaero.hud.minimap.common.config.option.MinimapProfiledConfigOptions")
+                        .getField("SHAPE").get(null);
+                xaeroEffective = xaeroClientConfig.getReturnType().getMethod("getEffective",
+                        Class.forName("xaero.lib.common.config.option.ConfigOption"));
+            }
+            Object session = xaeroCurrentSession.invoke(xaeroModule);
+            if (session == null) return false;
+            Object processor = xaeroProcessor.invoke(session);
+            if (processor == null) return false;
+            Object state = xaeroRenderState.invoke(processor);
+            if (!(state instanceof net.minecraft.client.renderer.state.gui.pip.PictureInPictureRenderState pip)) return false;
+            out[0] = pip.x0();
+            out[1] = pip.y0();
+            out[2] = pip.x1();
+            out[3] = pip.y1();
+            out[4] = pip.scale();
+            out[5] = (Float) xaeroMinimapScale.invoke(state);
+            out[6] = (Integer) xaeroSize.invoke(state);
+            out[7] = (float) (double) (Double) xaeroZoom.invoke(processor);
+            out[8] = (Boolean) xaeroEnlarged.invoke(processor) ? 1f : 0f;
+            // As Xaero decides it when drawing (MinimapRenderer.renderMinimap): from the size and shape.
+            Object mod = Class.forName("xaero.common.HudMod").getField("INSTANCE").get(null);
+            Object shape = xaeroEffective.invoke(xaeroClientConfig.invoke(xaeroConfigs.invoke(mod)), xaeroShapeOption);
+            out[9] = (Boolean) xaeroNorthLocked.invoke(null, (int) out[6] / 2, (Integer) shape) ? 1f : 0f;
+            return true;
+        } catch (Throwable t) {
+            xaeroLookupFailed = true;
+            VFrameGen.LOGGER.warn("Xaero's Minimap is installed but its minimap could not be read; its minimap won't move in generated frames", t);
+            return false;
+        }
+    }
 }

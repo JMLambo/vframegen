@@ -62,6 +62,12 @@ layout(std140) uniform FrameGen {
     vec4 Out;        // x: output pixels per full-resolution pixel (the render scale in the LOWRES pass, else 1),
                      // y: LOWRES reads NoHand, the image the real frames are upscaled from,
                      // z: World is the temporal upscaler's image (read with Catmull-Rom)
+    // Xaero's rotating minimap, per source: centre and half size (output pixels, y up; w: on), then
+    // the turn to the output frame (radians) and the radius at its centre (player arrow) kept still.
+    vec4 MapA;
+    vec4 MapA2;
+    vec4 MapB;
+    vec4 MapB2;
 };
 
 #ifdef COMPOSITE
@@ -289,6 +295,21 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     return Out.z > 0.5 ? catmullRom(world, uv) : texture(world, uv).rgb;
 }
 
+// Where to read the GUI image for output pixel uvDst: inside the minimap, turned with the camera.
+vec2 minimapUv(vec2 uvDst, bool fromB) {
+    vec4 m = fromB ? MapB : MapA;
+    if (m.w < 0.5) return uvDst;
+    vec4 m2 = fromB ? MapB2 : MapA2;
+    vec2 size = 1.0 / Params2.zw;
+    vec2 d = uvDst * size - m.xy;
+    if (abs(d.x) > m.z || abs(d.y) > m.z || dot(d, d) < m2.y * m2.y) return uvDst;
+    float c = cos(m2.x), s = sin(m2.x);
+    vec2 src = m.xy + vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
+    // Turned past the map's edge (its corners): that would read the frame around it.
+    if (abs(src.x - m.x) > m.z || abs(src.y - m.y) > m.z) return uvDst;
+    return src / size;
+}
+
 Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand, sampler2D finalTex,
           mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB) {
     Warp w;
@@ -298,11 +319,13 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
-    vec3 finalPx = texture(finalTex, uvDst).rgb;
+    vec2 guiUv = minimapUv(uvDst, fromB);
+    vec3 finalPx = texture(finalTex, guiUv).rgb;
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
-    vec3 diff = abs(finalPx - worldPx);
+    // The GUI against the world behind it at the same spot (the minimap's turned one).
+    vec3 diff = abs(finalPx - texture(world, guiUv).rgb);
     if (max(diff.r, max(diff.g, diff.b)) > Params.x) {
         w.color = finalPx;
         w.reason = R_GUI;
@@ -457,9 +480,11 @@ bool isFixed(int reason) {
 
 // Whether a source keeps this pixel as it is (GUI or held item): warp()'s first checks, without
 // its search.
-bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags) {
+bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
 #ifndef LOWRES
-    vec3 diff = abs(texture(finalTex, uvDst).rgb - texture(world, uvDst).rgb);
+    // The GUI where warp() reads it (the minimap turned with the camera).
+    vec2 guiUv = minimapUv(uvDst, fromB);
+    vec3 diff = abs(texture(finalTex, guiUv).rgb - texture(world, guiUv).rgb);
     if (max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
@@ -483,10 +508,10 @@ void main() {
     // resolution. Everything else: the upscaled world (already tinted / debug-coloured).
 #ifdef INTERPOLATE
     bool useB = Mix.x >= 0.5;
-    bool fixedHere = useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags);
+    bool fixedHere = useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false);
 #else
     bool useB = false;
-    bool fixedHere = fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags);
+    bool fixedHere = fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false);
 #endif
     if (!fixedHere) {
         fragColor = vec4(texture(Upscaled, uvDst).rgb, 1.0);
@@ -513,8 +538,8 @@ void main() {
     bool useB = t >= 0.5;
     Warp p = useB ? warpB(uvDst) : warpA(uvDst);
     bool pFixed = isFixed(p.reason);
-    bool oFixed = useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags)
-                       : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags);
+    bool oFixed = useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)
+                       : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true);
     if (pFixed || oFixed) {
         // GUI or held item in either source: the source nearer in time decides the whole pixel
         // (its hand, its GUI, or its world there). Mixing would show both hand positions at once.

@@ -48,6 +48,11 @@ final class FrameSlot {
     final float[] ownBox = new float[6];
     /** Height of the water surface around the own body, relative to the camera. */
     float ownWaterY;
+    /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
+    boolean hasMinimap;
+    final float[] minimap = new float[10];
+    /** GUI scale the minimap was laid out with. */
+    int guiScale;
     final Matrix4f viewRot = new Matrix4f();
     final Matrix4f proj = new Matrix4f();
     // Debug: both candidates for proj, with and without vanilla's view bobbing.

@@ -26,6 +26,11 @@
   generated frames were built from an image taken before the outline was drawn (tested with Iris
   1.12.1 and Complementary Reimagined on Vulkan).
 
+- **Xaero's Minimap**: with its rotating minimap, generated frames now turn the map with the camera, so it
+  turns as smoothly as the world (it used to update only on real frames). The map's picture is turned as
+  a whole, so icons on it turn with it. It does nothing with the north-locked or enlarged map. There is a
+  toggle in the config, shown only with Xaero's Minimap installed (tested with 26.6.2).
+
 - **OneClient**'s pause menu blur covers the whole screen with render scale or dynamic render scale
   on (it only covered the top left part).
 
