@@ -182,6 +182,7 @@ public final class FrameGenerator {
     // How long the frame limiter sleeps per loop (smoothed): low-latency mode without the present
     // thread may spend at most this much of the loop pacing its generated frames.
     private long limiterEnterNs;
+    private long loopStartNs;
     private double emaSleepNs;
     private boolean noAcquireAfterPresent;
     private boolean capture;
@@ -399,6 +400,10 @@ public final class FrameGenerator {
         VsyncGuard.enforce(mc);
         PackBlurCheck.tick(mc);
         Compat.aetheriumFrameStart();
+        // Vanilla skips its limiter at 260+ (unlimited, auto cap off): no sleep this time, so no
+        // time to pace low-latency frames in either (the old estimate would delay real frames).
+        if (loopStartNs != 0 && limiterExitNs < loopStartNs) emaSleepNs = 0;
+        loopStartNs = System.nanoTime();
         frameProjCaptured = false;
         frameDrawnViewCaptured = false;
         frameWorldDepthCaptured = false;
@@ -569,6 +574,9 @@ public final class FrameGenerator {
         }
         // A screen that stops generation: no frames to make room for (the adjustment is kept for later).
         boolean screenBlocks = VFrameGen.config().disableWhileScreenOpen && mc.gui.screen() != null;
+        // Fixed low latency only needs the cap while it generates (interpolated keeps it: changing
+        // the cap is a hitch, and the held frame needs a steady rate).
+        if (screenBlocks && !interpolated() && !VFrameGen.config().adaptive) return limit;
         int cap = presentThreadActive() || !interpolated() || screenBlocks ? full : Math.max(capFloor, full - capAdjust);
         if (cap != lastAutoCap) {
             lastAutoCap = cap;
