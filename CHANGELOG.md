@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Xaero's Minimap**: the F3 text over the minimap no longer turns with the map in generated frames
+  (the map is left as it is while the F3 screen is shown).
+
 ## 1.0.0-beta.10
 
 - **Low latency** frame generation no longer halves the real frame rate. It waited on the render

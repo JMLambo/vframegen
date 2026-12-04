@@ -2252,7 +2252,9 @@ public final class FrameGenerator {
         c.pos.set(cam.pos.x, cam.pos.y, cam.pos.z);
         c.viewRot.set(cam.viewRotationMatrix);
         c.firstPerson = cam.isFirstPerson;
-        c.hasMinimap = Compat.xaeroMinimapState(c.minimap);
+        // The map is turned as a picture of the GUI, so anything drawn over it (the F3 text sits
+        // on top of it by default) would be turned with it: leave the minimap alone while F3 shows.
+        c.hasMinimap = !Minecraft.getInstance().getDebugOverlay().showDebugScreen() && Compat.xaeroMinimapState(c.minimap);
         c.guiScale = Minecraft.getInstance().getWindow().getGuiScale();
         captureEntities(c, cam.isFirstPerson);
         if (frameProjCaptured) c.projBob.set(frameProj);
