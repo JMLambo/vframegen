@@ -319,11 +319,13 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
-    vec3 finalPx = texture(finalTex, minimapUv(uvDst, fromB)).rgb;
+    vec2 guiUv = minimapUv(uvDst, fromB);
+    vec3 finalPx = texture(finalTex, guiUv).rgb;
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
-    vec3 diff = abs(finalPx - worldPx);
+    // The GUI against the world behind it at the same spot (the minimap's turned one).
+    vec3 diff = abs(finalPx - texture(world, guiUv).rgb);
     if (max(diff.r, max(diff.g, diff.b)) > Params.x) {
         w.color = finalPx;
         w.reason = R_GUI;
@@ -481,7 +483,8 @@ bool isFixed(int reason) {
 bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
 #ifndef LOWRES
     // The GUI where warp() reads it (the minimap turned with the camera).
-    vec3 diff = abs(texture(finalTex, minimapUv(uvDst, fromB)).rgb - texture(world, uvDst).rgb);
+    vec2 guiUv = minimapUv(uvDst, fromB);
+    vec3 diff = abs(texture(finalTex, guiUv).rgb - texture(world, guiUv).rgb);
     if (max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
