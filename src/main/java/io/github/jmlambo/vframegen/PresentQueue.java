@@ -242,11 +242,18 @@ public final class PresentQueue {
      */
     private static void resetSlots() {
         // Every queue must be idle, and no thread may submit meanwhile (the present thread was drained).
+        int idle;
         PresentThread.LOCK.lock();
         try {
-            VK12.vkDeviceWaitIdle(device);
+            idle = VK12.vkDeviceWaitIdle(device);
         } finally {
             PresentThread.LOCK.unlock();
+        }
+        if (idle != VK_SUCCESS) {
+            // Without a confirmed idle device the old fences and semaphores may still be in use:
+            // keep them (slotsNeedReset stays set) and try again with the next swapchain.
+            VFrameGen.LOGGER.warn("Present queue: device wait failed ({}); generated frames stay off until the next swapchain", idle);
+            return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack).sType$Default().flags(0x1);
