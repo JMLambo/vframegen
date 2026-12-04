@@ -9,11 +9,6 @@
   have slept anyway. Like interpolated mode, it now caps real frames at refresh rate / multiplier
   when no frame limit is set.
 
-- Vulkan present queue: a generated frame waiting while the window is resized is dropped instead of
-  being shown on the new swapchain, a failed blit no longer leaves a buffer and swapchain image stuck
-  (the swapchain is recreated), and swapchain recreation never proceeds while the present thread is
-  still showing a frame.
-
 - **OneClient**'s pause menu blur covers the whole screen with render scale or dynamic render scale
   on (it only covered the top left part).
 
