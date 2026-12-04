@@ -81,6 +81,22 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
         }
     }
 
+    @Shadow
+    @Final
+    private RenderTarget entityOutlineTarget;
+    @Shadow
+    private boolean currentFrameRendersEntityOutline;
+
+    // The glowing outline is blended onto the finished world after the image without the held item
+    // was kept: draw it into that one as well, or generated frames at a render scale (which are
+    // built from it) lose the outline and it flickers.
+    @Inject(method = "blitEntityOutline", at = @At("TAIL"), require = 0)
+    private void vframegen$outlineIntoNoHand(CallbackInfo ci) {
+        if (currentFrameRendersEntityOutline) {
+            FrameGenerator.INSTANCE.blitOutlineIntoNoHand(entityOutlineTarget, Minecraft.getInstance().gameRenderer.mainRenderTarget());
+        }
+    }
+
     @Unique
     private FeatureRenderDispatcher.PreparedFrame vframegen$deferredSolid;
     @Unique

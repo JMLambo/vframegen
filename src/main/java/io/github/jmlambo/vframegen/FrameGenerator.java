@@ -2146,6 +2146,22 @@ public final class FrameGenerator {
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
+    /**
+     * The glowing outline (vanilla draws it over the world after the held item's image was kept):
+     * also into that image, so frames generated from it have it.
+     */
+    public void blitOutlineIntoNoHand(RenderTarget outline, RenderTarget main) {
+        FrameSlot c = building;
+        if (c == null || !frameWorldDepthCaptured || c.noHandView == null || main.getDepthTextureView() == null) return;
+        try {
+            if (c.noHand.getWidth(0) == main.getColorTexture().getWidth(0) && c.noHand.getHeight(0) == main.getColorTexture().getHeight(0)) {
+                outline.blitAndBlendToTexture(c.noHandView, main.getDepthTextureView());
+            }
+        } catch (RuntimeException e) {
+            VFrameGen.LOGGER.warn("Could not draw the glowing outline into the frame copy", e);
+        }
+    }
+
     /** Right after the held item is drawn, into a depth buffer that was cleared for it. */
     public void captureHandDepth(GameRenderer gr, boolean usedHudTarget) {
         boolean aetherium = Compat.aetheriumShadersActive();
