@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Low latency** frame generation no longer halves the real frame rate. It waited on the render
+  thread before each real frame to space out its generated frames, which made every loop longer
+  and the next wait longer still. On Vulkan the present thread now shows them at their time (as in
+  interpolated mode) with no waiting; on OpenGL it only waits as long as the frame limiter would
+  have slept anyway. Like interpolated mode, it now caps real frames at refresh rate / multiplier
+  when no frame limit is set.
+
 - **First-person Model**: your own body no longer shakes in generated frames. It is kept in place
   like the held item instead of being warped as the ground behind it (tested with First-person
   Model 2.7.3 and Not Enough Animations 1.12.7).
