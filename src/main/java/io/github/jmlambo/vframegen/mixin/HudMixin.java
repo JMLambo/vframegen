@@ -2,7 +2,7 @@ package io.github.jmlambo.vframegen.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import net.minecraft.client.gui.GuiPipeline;
 import io.github.jmlambo.vframegen.FrameGenerator;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.Hud;
@@ -18,8 +18,8 @@ import org.spongepowered.asm.mixin.injection.At;
 @Mixin(Hud.class)
 public abstract class HudMixin {
     @WrapOperation(method = "extractVignette", require = 0, at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;blit(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIFFIIIII)V"))
-    private void vframegen$vignette(GuiGraphicsExtractor graphics, RenderPipeline pipeline, Identifier texture, int x, int y,
+            target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;blit(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIFFIIIII)V"))
+    private void vframegen$vignette(GuiGraphicsExtractor graphics, GuiPipeline pipeline, Identifier texture, int x, int y,
                                     float u, float v, int width, int height, int textureWidth, int textureHeight, int color,
                                     Operation<Void> original) {
         if (!FrameGenerator.INSTANCE.takeVignette(color)) {

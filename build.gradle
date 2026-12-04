@@ -12,6 +12,8 @@ base {
 loom {
     runs {
         client {
+            // A run folder of its own while the 26.4 port can't load the 26.3 mods in run/mods.
+            runDir project.findProperty('dev_run_dir') ?: 'run'
             // Generational ZGC: garbage collection pauses of about a millisecond instead of 10-20 ms
             // (those pauses showed up as hitches, very visible with frame generation on).
             vmArgs "-XX:+UseZGC"
@@ -41,19 +43,22 @@ dependencies {
     compileOnly("com.terraformersmc:modmenu:${project.modmenu_version}") {
         transitive = false
     }
-    // ...and loaded in the dev client (runClient) so the screen can be tested.
-    localRuntime("me.shedaniel.cloth:cloth-config-fabric:${project.cloth_config_version}") {
-        exclude group: 'net.fabricmc.fabric-api'
-    }
-    localRuntime("com.terraformersmc:modmenu:${project.modmenu_version}") {
-        transitive = false
-    }
-
-    // Optional: controller buttons through Controlify (its API at compile time; it and YACL,
-    // which it needs, in the dev client).
+    // Optional: controller buttons through Controlify (its API at compile time).
     compileOnly("maven.modrinth:controlify:${project.controlify_version}") { transitive = false }
-    localRuntime("maven.modrinth:controlify:${project.controlify_version}") { transitive = false }
-    localRuntime("maven.modrinth:yacl:${project.yacl_version}") { transitive = false }
+
+    // The config screen and Controlify (with YACL, which it needs) in the dev client, so they can
+    // be tested. Off (dev_runtime_mods=false) while they have no build for the game version.
+    if ((project.findProperty('dev_runtime_mods') ?: 'true').toBoolean()) {
+        localRuntime("me.shedaniel.cloth:cloth-config-fabric:${project.cloth_config_version}") {
+            exclude group: 'net.fabricmc.fabric-api'
+        }
+        localRuntime("com.terraformersmc:modmenu:${project.modmenu_version}") {
+            transitive = false
+        }
+
+        localRuntime("maven.modrinth:controlify:${project.controlify_version}") { transitive = false }
+        localRuntime("maven.modrinth:yacl:${project.yacl_version}") { transitive = false }
+    }
 
     // Optional: a VFrameGen page in Sodium's video settings (its config API at compile time;
     // the dev client loads Sodium from run/mods).

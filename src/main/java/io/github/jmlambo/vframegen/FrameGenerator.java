@@ -15,7 +15,7 @@ import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -388,7 +388,7 @@ public final class FrameGenerator {
         // A draw that failed while binding textures leaves the game's OpenGL texture unit selected out of
         // range, and the next texture upload of the game itself (text, say) crashed on it.
         try {
-            if ("OpenGL".equalsIgnoreCase(backendName())) com.mojang.renderpearl.backend.opengl.GlStateManager._activeTexture(33984);
+            if ("OpenGL".equalsIgnoreCase(backendName())) GlState.resetActiveTexture();
         } catch (Throwable ignored) {
         }
         VFrameGen.LOGGER.error("Frame generation failed and has been switched off for this session", e);
@@ -851,9 +851,9 @@ public final class FrameGenerator {
         }
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         // Before the pass: the first lookup loads (uploads) the texture, which can't happen inside one.
-        GpuTextureView vignette = vignetteOn ? Minecraft.getInstance().getTextureManager().getTexture(VIGNETTE).getTextureView() : color;
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen motion blur", blurView, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(blurPipeline(colorFormat)));
+        GpuTextureView vignette = vignetteOn ? Minecraft.getInstance().getTextureManager().getTexture(VIGNETTE).textureView() : color;
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen motion blur", Passes.color(blurView), blurView, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(blurPipeline(colorFormat), pass.activeSubpass()));
             // Nearest, like the GUI / hand tests: a filtered tap next to the GUI would blend it in.
             pass.setUniform("Color", color, nearest);
             pass.setUniform("Fixed", src.fixedMaskView, nearest);
@@ -956,7 +956,7 @@ public final class FrameGenerator {
     private RenderPipeline blurPipeline(GpuFormat format) {
         return blurPipelines.computeIfAbsent(format, f -> RenderPipeline.builder()
                 .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/motionblur_" + f.name().toLowerCase(Locale.ROOT)))
-                .withVertexShader("core/screenquad")
+                .withVertexShader("core/screentriangle")
                 .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/motionblur"))
                 .withBindGroupLayout(BindGroupLayout.builder()
                         .withUniform("Color", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -966,7 +966,7 @@ public final class FrameGenerator {
                         .withUniform("Vignette", UniformType.COMBINED_IMAGE_SAMPLER)
                         .withUniform("MotionBlur", UniformType.UNIFORM_BUFFER)
                         .build())
-                .withColorTargetState(new ColorTargetState(Optional.empty(), f, ColorTargetState.WRITE_ALL))
+                .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                 .build());
     }
@@ -1425,12 +1425,12 @@ public final class FrameGenerator {
     /** One reprojection draw into target. variant: 0 full resolution, 1 at the render scale (LOWRES), 2 the full-resolution GUI pass on top of its upscale (COMPOSITE). */
     private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b,
                                GpuSampler linear, GpuSampler nearest) {
-        try (RenderPass pass = encoder.createRenderPass(() -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen", target, Optional.empty())) {
+        try (RenderPass pass = encoder.createRenderPass(() -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen", Passes.color(target), target, Optional.empty())) {
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
             // the game's own OpenGL renderer has).
             boolean flowTex = b != null && variant != 2 && flow != null;
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, flowTex)));
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, flowTex), pass.activeSubpass()));
             bindSource(pass, "A", a, linear, nearest);
             if (b != null) {
                 bindSource(pass, "B", b, linear, nearest);
@@ -1926,7 +1926,7 @@ public final class FrameGenerator {
         if (maskPipeline == null) {
             maskPipeline = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/lockmask"))
-                    .withVertexShader("core/screenquad")
+                    .withVertexShader("core/screentriangle")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/lockmask"))
                     .withBindGroupLayout(BindGroupLayout.builder()
                             .withUniform("Depth", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -1935,13 +1935,13 @@ public final class FrameGenerator {
                             .withUniform("FullDepth", UniformType.COMBINED_IMAGE_SAMPLER)
                             .withUniform("MaskParams", UniformType.UNIFORM_BUFFER)
                             .build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
+                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                     .build();
         }
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen hand mask", c.maskView, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(maskPipeline));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen hand mask", Passes.color(c.maskView), c.maskView, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(maskPipeline, pass.activeSubpass()));
             pass.setUniform("Depth", c.depthView, nearest);
             pass.setUniform("HandDepth", c.handDepthView, nearest);
             pass.setUniform("Terrain", c.terrainDepthView, nearest);
@@ -1975,7 +1975,7 @@ public final class FrameGenerator {
         if (fixedMaskPipeline == null) {
             fixedMaskPipeline = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/guimask"))
-                    .withVertexShader("core/screenquad")
+                    .withVertexShader("core/screentriangle")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/guimask"))
                     .withBindGroupLayout(BindGroupLayout.builder()
                             .withUniform("World", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -1983,13 +1983,13 @@ public final class FrameGenerator {
                             .withUniform("Mask", UniformType.COMBINED_IMAGE_SAMPLER)
                             .withUniform("GuiMaskParams", UniformType.UNIFORM_BUFFER)
                             .build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
+                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                     .build();
         }
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen GUI mask", c.fixedMaskView, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(fixedMaskPipeline));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen GUI mask", Passes.color(c.fixedMaskView), c.fixedMaskView, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(fixedMaskPipeline, pass.activeSubpass()));
             pass.setUniform("World", c.worldView, nearest);
             pass.setUniform("Final", c.finalView, nearest);
             pass.setUniform("Mask", c.maskView, nearest);
@@ -2078,10 +2078,10 @@ public final class FrameGenerator {
             layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
-                    .withVertexShader("core/screenquad")
+                    .withVertexShader("core/screentriangle")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_ALL))
+                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
             if (interpolate) builder.withShaderDefine("INTERPOLATE");
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
@@ -2188,7 +2188,7 @@ public final class FrameGenerator {
         if (outlineBlitFailed || c == null || !frameWorldDepthCaptured || c.noHandView == null || main.getDepthTextureView() == null) return;
         try {
             if (c.noHand.getWidth(0) == main.getColorTexture().getWidth(0) && c.noHand.getHeight(0) == main.getColorTexture().getHeight(0)) {
-                outline.blitAndBlendToTexture(c.noHandView, main.getDepthTextureView());
+                outline.blitAndBlendToTexture(c.noHandView);
             }
         } catch (RuntimeException e) {
             // Once: it would fail the same way on every frame with an outline.
@@ -2302,10 +2302,9 @@ public final class FrameGenerator {
             irisDepthSource = src;
             irisDepthSourceView = RenderSystem.getDevice().createTextureView(src);
         }
-        var descriptor = com.mojang.renderpearl.api.commands.RenderPassDescriptor.builder(() -> "VFrameGen depth before translucents")
-                .withDepthAttachment(c.depthView, java.util.OptionalDouble.empty()).build();
-        try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(descriptor)) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(net.minecraft.client.renderer.RenderPipelines.INTEGRATE_DEPTH));
+        try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                () -> "VFrameGen depth before translucents", net.minecraft.client.renderer.RenderPassLayouts.DEPTH_ONLY, c.depthView)) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(net.minecraft.client.renderer.pipeline.RenderPipelines.INTEGRATE_DEPTH, pass.activeSubpass()));
             pass.setUniform("InSampler", irisDepthSourceView, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.draw(3, 1, 0, 0);
         }

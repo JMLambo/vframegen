@@ -11,7 +11,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -234,8 +234,8 @@ public final class RenderScale {
                     .get();
             encoder.writeToBuffer(ubo.slice(), data);
         }
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen sharpen", main.getColorTextureView(), Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("rcas", color.getFormat())));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen sharpen", Passes.color(main.getColorTextureView()), main.getColorTextureView(), Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("rcas", color.getFormat()), pass.activeSubpass()));
             pass.setUniform("Source", out, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
             pass.setUniform("Upscale", ubo);
             pass.draw(3, 1, 0, 0);
@@ -258,8 +258,8 @@ public final class RenderScale {
         // Temporal: the accumulated history, sharpened like the edge-adaptive upscaler's output.
         GpuTextureView temporal = TemporalUpscaler.resolve(gr, src, colorFormat, fullW, fullH);
         if (temporal != null) {
-            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen sharpen", displayView, Optional.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("rcas", colorFormat)));
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen sharpen", Passes.color(displayView), displayView, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("rcas", colorFormat), pass.activeSubpass()));
                 pass.setUniform("Source", temporal, nearest);
                 pass.setUniform("Upscale", ubo);
                 pass.draw(3, 1, 0, 0);
@@ -268,14 +268,14 @@ public final class RenderScale {
         }
         // Temporal falls back to edge-adaptive (shader packs, or a failure).
         boolean edgeAdaptive = VFrameGen.config().upscaler != FrameGenConfig.Upscaler.BICUBIC;
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen upscale", tempView, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "easu" : "upscale", colorFormat)));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen upscale", Passes.color(tempView), tempView, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "easu" : "upscale", colorFormat), pass.activeSubpass()));
             pass.setUniform("Source", src, edgeAdaptive ? nearest : linear);
             pass.setUniform("Upscale", ubo);
             pass.draw(3, 1, 0, 0);
         }
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen sharpen", displayView, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "rcas" : "sharpen", colorFormat)));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen sharpen", Passes.color(displayView), displayView, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "rcas" : "sharpen", colorFormat), pass.activeSubpass()));
             pass.setUniform("Source", tempView, nearest);
             pass.setUniform("Upscale", ubo);
             pass.draw(3, 1, 0, 0);
@@ -306,14 +306,14 @@ public final class RenderScale {
         }
         GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen generated upscale", tmp, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "easu" : "upscale", format)));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen generated upscale", Passes.color(tmp), tmp, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "easu" : "upscale", format), pass.activeSubpass()));
             pass.setUniform("Source", src, edgeAdaptive ? nearest : linear);
             pass.setUniform("Upscale", generatedUbo);
             pass.draw(3, 1, 0, 0);
         }
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen generated sharpen", dst, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "rcas" : "sharpen", format)));
+        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen generated sharpen", Passes.color(dst), dst, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(edgeAdaptive ? "rcas" : "sharpen", format), pass.activeSubpass()));
             pass.setUniform("Source", tmp, nearest);
             pass.setUniform("Upscale", generatedUbo);
             pass.draw(3, 1, 0, 0);
@@ -324,13 +324,13 @@ public final class RenderScale {
         String key = shader + "_" + format.name().toLowerCase(Locale.ROOT);
         return pipelines.computeIfAbsent(key, k -> RenderPipeline.builder()
                 .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/" + k))
-                .withVertexShader("core/screenquad")
+                .withVertexShader("core/screentriangle")
                 .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/" + shader))
                 .withBindGroupLayout(BindGroupLayout.builder()
                         .withUniform("Source", UniformType.COMBINED_IMAGE_SAMPLER)
                         .withUniform("Upscale", UniformType.UNIFORM_BUFFER)
                         .build())
-                .withColorTargetState(new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_ALL))
+                .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                 .build());
     }

@@ -5,7 +5,7 @@ import java.lang.reflect.Field;
 
 /**
  * How many texture slots one draw can read. Minecraft's own OpenGL renderer keeps a table of 12
- * (renderpearl's GlStateManager.TEXTURES) and fails with an ArrayIndexOutOfBoundsException on a
+ * (renderpearl's GlStateManager.TEXTURES, per device since 26.4) and fails with an ArrayIndexOutOfBoundsException on a
  * 13th; Sodium and Iris raise it. Other backends have no such table. A generated frame reads 12
  * textures (6 per real frame), 14 with optical flow, and 13 for the full-resolution pass on top of a
  * frame drawn at the render scale (interpolation only: with one real frame, low-latency mode, it is 7).
@@ -34,7 +34,8 @@ public final class TextureSlots {
             try {
                 Field f = Class.forName("com.mojang.renderpearl.backend.opengl.GlStateManager").getDeclaredField("TEXTURES");
                 f.setAccessible(true);
-                n = Array.getLength(f.get(null));
+                Object manager = java.lang.reflect.Modifier.isStatic(f.getModifiers()) ? null : GlState.manager();
+                if (manager != null || java.lang.reflect.Modifier.isStatic(f.getModifiers())) n = Array.getLength(f.get(manager));
             } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 VFrameGen.LOGGER.warn("Could not read the OpenGL texture slot count; assuming {}", n, e);
             }

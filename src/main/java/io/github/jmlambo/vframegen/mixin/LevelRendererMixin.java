@@ -12,6 +12,8 @@ import io.github.jmlambo.vframegen.TemporalUpscaler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LevelTargetBundle;
+import net.minecraft.client.renderer.RenderPassLayouts;
+import com.mojang.renderpearl.api.textures.FilterMode;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import org.spongepowered.asm.mixin.Final;
@@ -49,6 +51,10 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
     private ChunkSectionsToRender vframegen$deferredSections;
     @Unique
     private FeatureRenderDispatcher.PreparedFrame vframegen$deferredFeatures;
+    @Unique
+    private ChunkSectionsToRender.ImprovedFogTextures vframegen$deferredFog;
+    @Unique
+    private boolean vframegen$deferredWaterMask;
     // The call itself, so other mods' wrappers around it still run (once, with the new pass).
     @Unique
     private Operation<Void> vframegen$deferredCall;
@@ -134,9 +140,10 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
         FrameGenerator.INSTANCE.captureTerrainDepth(Minecraft.getInstance().gameRenderer);
         RenderTarget main = targets.main.get();
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                () -> "Solid features", main.getColorTextureView(), Optional.empty(),
+                () -> "Solid features", RenderPassLayouts.COLOR_DEPTH, main.getColorTextureView(), Optional.empty(),
                 main.getDepthTextureView(), OptionalDouble.empty())) {
             RenderSystem.bindDefaultUniforms(pass);
+            vframegen$bindWaterMask(pass);
             // Aetherium draws the translucent entity phases with these (see Compat.aetheriumLevelSolid).
             boolean aetherium = Compat.aetheriumShadersActive();
             if (aetherium) Compat.aetheriumLevelSolid(features);
@@ -157,11 +164,12 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
     }
 
     @WrapOperation(method = "lambda$addMainPass$0", require = 0, at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;executeClassicTransparency(Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;Lcom/mojang/renderpearl/api/commands/RenderPass;)V"))
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;executeClassicTransparency(Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender$ImprovedFogTextures;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;Lcom/mojang/renderpearl/api/commands/RenderPass;Z)V"))
     private void vframegen$deferClassicTransparency(LevelRenderer self, ChunkSectionsToRender sections,
-            FeatureRenderDispatcher.PreparedFrame features, RenderPass pass, Operation<Void> original) {
+            ChunkSectionsToRender.ImprovedFogTextures fog, FeatureRenderDispatcher.PreparedFrame features, RenderPass pass,
+            boolean hasWaterMask, Operation<Void> original) {
         if (!FrameGenerator.INSTANCE.wantsOpaqueDepth() || Compat.aetheriumShadersActive()) {
-            original.call(self, sections, features, pass);
+            original.call(self, sections, fog, features, pass, hasWaterMask);
             return;
         }
         if (Compat.vitrailShadersActive()) {
@@ -170,11 +178,13 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
             // the game's own pass. Deferring them into a pass of ours would make Vitrail open its
             // pack pass inside that one and crash.
             FrameGenerator.INSTANCE.captureOpaqueDepth(Minecraft.getInstance().gameRenderer);
-            original.call(self, sections, features, pass);
+            original.call(self, sections, fog, features, pass, hasWaterMask);
             return;
         }
         vframegen$deferredSections = sections;
         vframegen$deferredFeatures = features;
+        vframegen$deferredFog = fog;
+        vframegen$deferredWaterMask = hasWaterMask;
         vframegen$deferredCall = original;
     }
 
@@ -185,18 +195,33 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
         vframegen$runDeferredSolid();
         ChunkSectionsToRender sections = vframegen$deferredSections;
         FeatureRenderDispatcher.PreparedFrame features = vframegen$deferredFeatures;
+        ChunkSectionsToRender.ImprovedFogTextures fog = vframegen$deferredFog;
+        boolean hasWaterMask = vframegen$deferredWaterMask;
         Operation<Void> call = vframegen$deferredCall;
         if (sections == null) return;
         vframegen$deferredSections = null;
         vframegen$deferredFeatures = null;
+        vframegen$deferredFog = null;
         vframegen$deferredCall = null;
         FrameGenerator.INSTANCE.captureOpaqueDepth(Minecraft.getInstance().gameRenderer);
         RenderTarget main = targets.main.get();
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                () -> "Main (translucent)", main.getColorTextureView(), Optional.empty(),
+                () -> "Main (translucent)", RenderPassLayouts.COLOR_DEPTH, main.getColorTextureView(), Optional.empty(),
                 main.getDepthTextureView(), OptionalDouble.empty())) {
             RenderSystem.bindDefaultUniforms(pass);
-            call.call((LevelRenderer) (Object) this, sections, features, pass);
+            vframegen$bindWaterMask(pass);
+            call.call((LevelRenderer) (Object) this, sections, fog, features, pass, hasWaterMask);
+        }
+    }
+
+    // 26.4: the chunk shaders read the water mask; vanilla binds it on the main pass, so the passes
+    // the solid features and translucents are moved into need it too.
+    @Unique
+    private void vframegen$bindWaterMask(RenderPass pass) {
+        RenderTarget waterMask = targets.waterMask == null ? null : targets.waterMask.get();
+        if (waterMask != null && waterMask.getColorTextureView() != null) {
+            pass.setUniform("WaterMaskSampler", waterMask.getColorTextureView(),
+                    RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
         }
     }
 }
