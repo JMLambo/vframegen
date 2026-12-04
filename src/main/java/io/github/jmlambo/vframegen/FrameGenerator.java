@@ -406,7 +406,9 @@ public final class FrameGenerator {
         // Vanilla skips its limiter at 260+ (unlimited, auto cap off): no sleep this time, so no
         // time to pace low-latency frames in either (the old estimate would delay real frames).
         if (loopStartNs != 0 && limiterExitNs < loopStartNs) lastSleepNs = 0;
-        idleNs = lastSleepNs + paceWaitedNs;
+        // A limiter that (almost) did not sleep: the loop had no idle time left, pacing's wait
+        // included. Nothing next loop, which then measures the limiter's real sleep again.
+        idleNs = lastSleepNs > 500_000L ? lastSleepNs + paceWaitedNs : 0;
         paceWaitedNs = 0;
         loopStartNs = System.nanoTime();
         frameProjCaptured = false;
