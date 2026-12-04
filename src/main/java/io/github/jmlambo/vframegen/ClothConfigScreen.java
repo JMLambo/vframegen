@@ -157,6 +157,11 @@ final class ClothConfigScreen {
         quality.addEntry(e.startBooleanToggle(t("entityRotation"), cfg.entityRotation)
                 .setDefaultValue(def.entityRotation).setTooltip(tip("entityRotation"))
                 .setSaveConsumer(v -> cfg.entityRotation = v).build());
+        if (Compat.xaeroMinimapLoaded()) {
+            quality.addEntry(e.startBooleanToggle(t("xaeroMinimapRotation"), cfg.xaeroMinimapRotation)
+                    .setDefaultValue(def.xaeroMinimapRotation).setTooltip(tip("xaeroMinimapRotation"))
+                    .setSaveConsumer(v -> cfg.xaeroMinimapRotation = v).build());
+        }
         quality.addEntry(e.startFloatField(t("guiDiffThreshold"), cfg.guiDiffThreshold)
                 .setDefaultValue(def.guiDiffThreshold).setMin(0).setMax(0.5f).setTooltip(tip("guiDiffThreshold"))
                 .setSaveConsumer(v -> cfg.guiDiffThreshold = v).build());
