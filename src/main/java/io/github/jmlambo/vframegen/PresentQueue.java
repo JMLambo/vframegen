@@ -52,6 +52,8 @@ public final class PresentQueue {
 
     private static final int VK_SUCCESS = 0;
     private static final int VK_TIMEOUT = 2;
+    /** show(): the frame was queued under an older swapchain; nothing was acquired or submitted. */
+    public static final int STALE = Integer.MIN_VALUE;
     private static final int VK_SUBOPTIMAL_KHR = 1000001003;
     private static final int VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
     private static final int LAYOUT_GENERAL = 1;
@@ -82,6 +84,11 @@ public final class PresentQueue {
     // monitor there (waitIdle takes the monitor, then LOCK; the opposite order deadlocked).
     private static final java.util.concurrent.atomic.AtomicIntegerArray slotSubmitted = new java.util.concurrent.atomic.AtomicIntegerArray(SLOTS);
     private static int nextSlot;
+    // Bumped whenever the swapchain is (re)created: a pending frame queued under another one is dropped.
+    private static volatile int generation;
+    // A blit submit failed after an image was acquired: the slots' fences and acquire semaphores may be
+    // in an unknown state, so they are remade with the next swapchain (which this failure requests).
+    private static volatile boolean slotsNeedReset;
 
     // The window's swapchain (VulkanSurfaceMixin), and one present semaphore per image of it.
     private static long swapchain;
@@ -203,9 +210,47 @@ public final class PresentQueue {
                 presentSemaphores[i] = h.get(0);
             }
         }
+        if (slotsNeedReset) resetSlots();
         swapchain = handle;
         swapchainWidth = width;
         swapchainHeight = height;
+        generation++;
+    }
+
+    /** The swapchain generation a pending frame is queued under (see {@link #show}). */
+    public static int generation() {
+        return generation;
+    }
+
+    /**
+     * After a failed blit submit: the old swapchain (and the image it left acquired) is gone and the
+     * queue is idle, so every slot gets a fresh signalled fence and a fresh acquire semaphore.
+     */
+    private static void resetSlots() {
+        // Every queue must be idle, and no thread may submit meanwhile (the present thread was drained).
+        PresentThread.LOCK.lock();
+        try {
+            VK12.vkDeviceWaitIdle(device);
+        } finally {
+            PresentThread.LOCK.unlock();
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack).sType$Default().flags(0x1);
+            VkSemaphoreCreateInfo binary = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
+            LongBuffer h = stack.mallocLong(1);
+            for (int i = 0; i < SLOTS; i++) {
+                VK12.vkDestroyFence(device, slotFence[i], null);
+                VK12.vkDestroySemaphore(device, slotAcquire[i], null);
+                VK12.vkCreateFence(device, fenceInfo, null, h);
+                slotFence[i] = h.get(0);
+                VK12.vkCreateSemaphore(device, binary, null, h);
+                slotAcquire[i] = h.get(0);
+                slotBusy[i] = false;
+                slotSubmitted.set(i, 0);
+            }
+        }
+        slotsNeedReset = false;
+        VFrameGen.LOGGER.info("Present queue: slots reset after a failed submit");
     }
 
     /** Before the swapchain is recreated or destroyed: nothing of this queue may still use it. */
@@ -264,7 +309,7 @@ public final class PresentQueue {
      * it (flipped, as the game's own blit does) once the game's queue has drawn it, and present it.
      * Returns the VkResult: VK_SUCCESS (or SUBOPTIMAL) when shown, VK_TIMEOUT when no image was free.
      */
-    static int show(int slot, long drawnValue, VkQueue gameQueue) {
+    static int show(int slot, long drawnValue, int queuedGeneration, VkQueue gameQueue) {
         long sc;
         long[] imgs;
         long[] presentSems;
@@ -282,6 +327,9 @@ public final class PresentQueue {
             h = Math.min(swapchainHeight, srcH);
         }
         if (sc == 0 || slotImage[slot] == 0) return VK_ERROR_OUT_OF_DATE_KHR;
+        // Queued under a swapchain that has since been replaced (a resize while it waited): never
+        // show it on the new one. The caller drops it and frees its buffer.
+        if (queuedGeneration != generation || slotsNeedReset) return STALE;
         PresentThread.LOCK.lock();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // The fence of this slot's last blit was waited for before the slot was handed out.
@@ -325,7 +373,13 @@ public final class PresentQueue {
             VkSubmitInfo2.Buffer submit = VkSubmitInfo2.calloc(1, stack);
             submit.get(0).sType$Default().pWaitSemaphoreInfos(waits).pCommandBufferInfos(cmds).pSignalSemaphoreInfos(signal);
             int submitted = KHRSynchronization2.vkQueueSubmit2KHR(queue, submit, slotFence[slot]);
-            if (submitted != VK_SUCCESS) return submitted;
+            if (submitted != VK_SUCCESS) {
+                // The image stays acquired and the fence unsignalled: have the swapchain recreated
+                // (which releases the image) and the slots remade with it (see resetSlots).
+                VFrameGen.LOGGER.warn("Present queue: blit submit failed ({}), recreating the swapchain", submitted);
+                slotsNeedReset = true;
+                return VK_ERROR_OUT_OF_DATE_KHR;
+            }
 
             VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
                     .pWaitSemaphores(stack.longs(presentSems[i]))

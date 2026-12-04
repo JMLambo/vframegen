@@ -44,7 +44,7 @@ public final class PresentThread {
     // drawn once the game's queue signals PresentQueue.timeline() at drawnValue.
     private record Job(Kind kind, VkQueue queue, long swapchain, int imageIndex, long waitSemaphore,
                        int k, int of, VkDevice device, long timeline, long timelineValue,
-                       int pendingSlot, long drawnValue) {
+                       int pendingSlot, long drawnValue, int generation) {
     }
 
     private static final ArrayDeque<Job> jobs = new ArrayDeque<>();
@@ -192,7 +192,7 @@ public final class PresentThread {
     public static int defer(VkQueue queue, VkPresentInfoKHR info) {
         Job job = new Job(nextKind, queue, info.pSwapchains().get(0), info.pImageIndices().get(0),
                 info.waitSemaphoreCount() > 0 ? info.pWaitSemaphores().get(0) : 0L, nextK, nextOf,
-                device, timeline, timelineValue, -1, 0L);
+                device, timeline, timelineValue, -1, 0L, 0);
         nextKind = Kind.ASAP;
         start();
         synchronized (signal) {
@@ -208,7 +208,7 @@ public final class PresentThread {
      * present queue's timeline at drawnValue); shown at its time with an image taken only then.
      */
     public static void deferPending(int slot, long drawnValue, int k, int of) {
-        Job job = new Job(Kind.GENERATED, null, 0L, -1, 0L, k, of, null, 0L, 0L, slot, drawnValue);
+        Job job = new Job(Kind.GENERATED, null, 0L, -1, 0L, k, of, null, 0L, 0L, slot, drawnValue, PresentQueue.generation());
         start();
         synchronized (signal) {
             jobs.addLast(job);
@@ -228,14 +228,17 @@ public final class PresentThread {
                 PresentQueue.release(job.pendingSlot);
                 return true;
             });
+            // Never return while a pending frame is still being shown: the caller closes its buffer
+            // next. (show() is bounded: a 4 ms acquire and a submit.) An interrupt is kept for later.
+            boolean interrupted = false;
             while (busy && busyPending) {
                 try {
                     signal.wait(5);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
+                    interrupted = true;
                 }
             }
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -253,14 +256,35 @@ public final class PresentThread {
             draining = true;
             signal.notifyAll();
             long end = System.nanoTime() + 2_000_000_000L;
+            boolean interrupted = false;
             while ((!jobs.isEmpty() || busy) && System.nanoTime() < end) {
                 try {
                     signal.wait(5);
                 } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                    interrupted = true;
                     break;
                 }
             }
+            // Timed out or interrupted: nothing still queued may touch the swapchain about to be
+            // replaced. Pending frames are dropped (they would be stale anyway); queued presents of
+            // images from this swapchain are dropped too, and the one being shown is waited for
+            // (bounded: draining skips every wait in handle()).
+            if (!jobs.isEmpty() || busy) {
+                int dropped = jobs.size();
+                jobs.removeIf(job -> {
+                    if (job.pendingSlot >= 0) PresentQueue.release(job.pendingSlot);
+                    return true;
+                });
+                while (busy) {
+                    try {
+                        signal.wait(5);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                VFrameGen.LOGGER.warn("Present thread: drain did not finish in time, dropped {} queued frame(s)", dropped);
+            }
+            if (interrupted) Thread.currentThread().interrupt();
             draining = false;
         }
     }
@@ -355,7 +379,11 @@ public final class PresentThread {
                 PresentQueue.release(job.pendingSlot);
                 return;
             }
-            int result = PresentQueue.show(job.pendingSlot, job.drawnValue, gameQueue);
+            int result = PresentQueue.show(job.pendingSlot, job.drawnValue, job.generation, gameQueue);
+            if (result == PresentQueue.STALE) {
+                PresentQueue.release(job.pendingSlot);
+                return;
+            }
             if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
                 surfaceLost = true;
             } else if (result != VK_SUCCESS) {
