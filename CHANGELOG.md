@@ -6,6 +6,10 @@
   like the held item instead of being warped as the ground behind it (tested with First-person
   Model 2.7.3 and Not Enough Animations 1.12.7).
 
+- With **Aetherium** 0.1.4 shader packs, players, slimes and other see-through entities are shaded by
+  the pack again while frame generation is on, and the First-person Model body is kept in place
+  there too (it was drawn after the pack's lighting and not found by the lock).
+
 - **OneClient**'s pause menu blur covers the whole screen with render scale or dynamic render scale
   on (it only covered the top left part).
 

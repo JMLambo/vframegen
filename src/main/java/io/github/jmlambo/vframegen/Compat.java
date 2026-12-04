@@ -152,6 +152,36 @@ public final class Compat {
         }
     }
 
+    private static MethodHandle aetheriumLevelSolid;
+    private static boolean aetheriumLevelSolidMissing;
+
+    /**
+     * Tells Aetherium which frame's solid features the level is drawing (EntityPhases.levelSolid,
+     * Aetherium 0.1.4 on), or null when done. With a pack on, Aetherium draws the translucent
+     * entity phases (player skins, so also First-person Model's body) right after the level's
+     * solid features, but only for the frame it was told about, and only while it is told: its
+     * own wrapper of executeSolid says so around the call VFrameGen defers, and has said null again
+     * by the time the deferred features are drawn. Without this they were left to the translucent
+     * pass, after the pack had shaded the world (and after the opaque depth was taken).
+     */
+    public static void aetheriumLevelSolid(Object frame) {
+        if (!AETHERIUM || aetheriumLevelSolidMissing) return;
+        try {
+            if (aetheriumLevelSolid == null) {
+                Class<?> phases = Class.forName("dev.spacebod.aetherium.shaders.engine.EntityPhases");
+                Class<?> prepared = Class.forName("net.minecraft.client.renderer.feature.FeatureRenderDispatcher$PreparedFrame");
+                aetheriumLevelSolid = MethodHandles.publicLookup().findStatic(phases, "levelSolid",
+                        MethodType.methodType(void.class, prepared));
+            }
+            aetheriumLevelSolid.invoke(frame);
+        } catch (Throwable t) {
+            // Aetherium 0.1.3 and older draw them from their own wrapper, before the deferred features.
+            aetheriumLevelSolidMissing = true;
+            VFrameGen.LOGGER.info("Aetherium has no EntityPhases.levelSolid (older than 0.1.4); "
+                    + "translucent entities stay where Aetherium draws them");
+        }
+    }
+
     private static java.lang.reflect.Method irisPipelineManager;
     private static java.lang.reflect.Method irisPipelineNullable;
     private static java.lang.reflect.Field irisRenderTargets;

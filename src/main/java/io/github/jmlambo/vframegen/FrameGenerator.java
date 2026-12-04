@@ -1840,7 +1840,8 @@ public final class FrameGenerator {
             pass.setUniform("Depth", c.depthView, nearest);
             pass.setUniform("HandDepth", c.handDepthView, nearest);
             pass.setUniform("Terrain", c.terrainDepthView, nearest);
-            pass.setUniform("FullDepth", frameOpaqueDepthCaptured ? c.fullDepthView : c.depthView, nearest);
+            // With Aetherium the body is drawn before the depth from before translucents is taken.
+            pass.setUniform("FullDepth", frameOpaqueDepthCaptured && !Compat.aetheriumShadersActive() ? c.fullDepthView : c.depthView, nearest);
             pass.setUniform("MaskParams", maskUbo);
             pass.draw(3, 1, 0, 0);
         }
@@ -2101,6 +2102,11 @@ public final class FrameGenerator {
                 c.valid = false;
                 return;
             }
+            // That depth has the own body (First-person Model) in it: Aetherium draws the
+            // translucent entity phases with the solid entities (Compat.aetheriumLevelSolid), and
+            // those before it is taken (AetheriumEngineMixin). Without it the depth here is the
+            // finished one, with the held item in it as well.
+            c.hasFullDepth = frameOpaqueDepthCaptured && Compat.ownBodyDrawn();
         } else if (!frameWorldDepthCaptured) {
             // render3dHud did not run (or another mod replaced it): no separate hand pass. With
             // render scale the world's own (smaller) textures are the swapped-out ones.
