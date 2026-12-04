@@ -66,7 +66,8 @@ final class FrameSlot {
         GpuDevice device = RenderSystem.getDevice();
         int sampled = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC;
         world = device.createTexture("VFrameGen " + name + " world", sampled, color, w, h, 1, 1);
-        noHand = device.createTexture("VFrameGen " + name + " world without hand", sampled, color, rw, rh, 1, 1);
+        // Also a render target: the glowing outline is drawn into it (FrameGenerator.blitOutlineIntoNoHand).
+        noHand = device.createTexture("VFrameGen " + name + " world without hand", sampled | GpuTexture.USAGE_RENDER_ATTACHMENT, color, rw, rh, 1, 1);
         finalImage = device.createTexture("VFrameGen " + name + " final", sampled, color, w, h, 1, 1);
         // Also a render target: with a shader pack it is drawn from Iris' depth (not copyable).
         depth = device.createTexture("VFrameGen " + name + " depth", sampled | GpuTexture.USAGE_RENDER_ATTACHMENT, depthFormat, rw, rh, 1, 1);

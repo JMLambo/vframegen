@@ -22,6 +22,10 @@
   (the swapchain is recreated), and swapchain recreation never proceeds while the present thread is
   still showing a frame.
 
+- The glowing outline (spectral arrows, the glowing effect) no longer flickers with a render scale on:
+  generated frames were built from an image taken before the outline was drawn (tested with Iris
+  1.12.1 and Complementary Reimagined on Vulkan).
+
 - **OneClient**'s pause menu blur covers the whole screen with render scale or dynamic render scale
   on (it only covered the top left part).
 
