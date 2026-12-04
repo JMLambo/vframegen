@@ -179,11 +179,14 @@ public final class FrameGenerator {
     private double realDoneLagNs;          // from vanilla's present() returning to the GPU finishing it
     private com.mojang.renderpearl.api.commands.GpuFence realFence;
     private long limiterExitNs;
-    // How long the frame limiter sleeps per loop (smoothed): low-latency mode without the present
-    // thread may spend at most this much of the loop pacing its generated frames.
+    // Idle time in the last loop: the frame limiter's sleep (0 if it did not run) plus low-latency
+    // pacing's own wait, which the limiter then did not have to sleep. Low-latency mode without
+    // the present thread may spend at most this much of the loop pacing its generated frames.
     private long limiterEnterNs;
     private long loopStartNs;
-    private double emaSleepNs;
+    private long lastSleepNs;
+    private long paceWaitedNs;
+    private long idleNs;
     private boolean noAcquireAfterPresent;
     private boolean capture;
 
@@ -402,7 +405,9 @@ public final class FrameGenerator {
         Compat.aetheriumFrameStart();
         // Vanilla skips its limiter at 260+ (unlimited, auto cap off): no sleep this time, so no
         // time to pace low-latency frames in either (the old estimate would delay real frames).
-        if (loopStartNs != 0 && limiterExitNs < loopStartNs) emaSleepNs = 0;
+        if (loopStartNs != 0 && limiterExitNs < loopStartNs) lastSleepNs = 0;
+        idleNs = lastSleepNs + paceWaitedNs;
+        paceWaitedNs = 0;
         loopStartNs = System.nanoTime();
         frameProjCaptured = false;
         frameDrawnViewCaptured = false;
@@ -576,7 +581,7 @@ public final class FrameGenerator {
         boolean screenBlocks = VFrameGen.config().disableWhileScreenOpen && mc.gui.screen() != null;
         // Fixed low latency only needs the cap while it generates (interpolated keeps it: changing
         // the cap is a hitch, and the held frame needs a steady rate).
-        if (screenBlocks && !interpolated() && !VFrameGen.config().adaptive) return limit;
+        if (!interpolated() && !VFrameGen.config().adaptive && (screenBlocks || lowLatencyEffectBlocks(mc))) return limit;
         int cap = presentThreadActive() || !interpolated() || screenBlocks ? full : Math.max(capFloor, full - capAdjust);
         if (cap != lastAutoCap) {
             lastAutoCap = cap;
@@ -585,12 +590,20 @@ public final class FrameGenerator {
         return cap;
     }
 
+    /** Nausea or a portal: low-latency mode generates nothing (see generateLowLatency). */
+    private static boolean lowLatencyEffectBlocks(Minecraft mc) {
+        var level = mc.gameRenderer.gameRenderState().levelRenderState;
+        PlayerRenderState player = level == null ? null : level.playerRenderState;
+        return player != null && (player.nauseaEffectIntensity > 0 || player.portalEffectIntensity > 0);
+    }
+
     /** The frame limiter's sleep is over: the next loop starts. */
     public void afterLimiterSleep() {
         limiterExitNs = System.nanoTime();
         if (limiterEnterNs != 0) {
             long slept = limiterExitNs - limiterEnterNs;
-            if (slept >= 0 && slept < 250_000_000L) emaSleepNs += (slept - emaSleepNs) * 0.1;
+            // The latest sleep, not an average: when it shrinks, waiting longer would delay the real frame.
+            if (slept >= 0 && slept < 250_000_000L) lastSleepNs = slept;
         }
     }
 
@@ -1251,7 +1264,7 @@ public final class FrameGenerator {
         // - otherwise: wait only for as long as the frame limiter would have slept anyway.
         boolean presentThread = presentThreadActive();
         boolean queue = presentThread && PresentQueue.ready();
-        long budget = presentThread ? 0 : (long) Math.min(emaSleepNs, emaLoopNs * 0.5);
+        long budget = presentThread ? 0 : (long) Math.min(idleNs, emaLoopNs * 0.5);
         capture = DebugCapture.begin();
         if (capture) {
             captureLog.setLength(0);
@@ -1263,7 +1276,9 @@ public final class FrameGenerator {
         for (int k = 1; k < m; k++) {
             double f = k / (double) m;
             if (!presentThread && budget > 0 && cfg.pacing == FrameGenConfig.Pacing.BALANCED && emaLoopNs > 0) {
-                budget -= waitUntil(lastRealPresentNs + (long) (emaLoopNs * f), budget);
+                long waited = waitUntil(lastRealPresentNs + (long) (emaLoopNs * f), budget);
+                budget -= waited;
+                paceWaitedNs += waited;
             }
             dstPos = new Vector3d(a.pos).lerp(curPos, f);
             q0.slerp(q1, (float) f, q2);
