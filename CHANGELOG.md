@@ -6,6 +6,12 @@
   screen image only right before the blit, and low latency skipped every frame because it found
   none at the start of the loop. With the present thread on and its queue ready, it no longer needs one.
 
+- **Kangetsu Lyrics**: the lyrics it places in the world now move smoothly in generated frames, with
+  the camera and with the lines' own motion, instead of stepping at the real frame rate. Kangetsu draws
+  them over the finished frame like the HUD, so generated frames used to keep them where the real frame
+  had them. On by default; toggle in the config, shown only with Kangetsu Lyrics installed (tested with
+  1.3.0). Only whole lines move: the beat animation of single words still updates on real frames.
+
 - **Xaero's Minimap**: generated frames turn the map by the change in the camera's own yaw (the angle
   Xaero draws it with). Before, the turn came from the interpolated view matrix, which made the map
   turn too far when the camera turned a lot between real frames, as at a low base frame rate. The F3
