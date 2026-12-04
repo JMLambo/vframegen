@@ -51,6 +51,8 @@ final class FrameSlot {
     /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
     boolean hasMinimap;
     final float[] minimap = new float[10];
+    /** Camera.yRot of this frame (what Xaero's minimap turns with). */
+    float camYaw;
     /** GUI scale the minimap was laid out with. */
     int guiScale;
     final Matrix4f viewRot = new Matrix4f();
