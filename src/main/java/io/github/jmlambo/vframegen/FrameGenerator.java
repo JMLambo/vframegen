@@ -588,6 +588,12 @@ public final class FrameGenerator {
         // the cap is a hitch, and the held frame needs a steady rate).
         if (!interpolated() && !VFrameGen.config().adaptive && (screenBlocks || lowLatencyEffectBlocks(mc))) return limit;
         int cap = presentThreadActive() || !interpolated() || screenBlocks ? full : Math.max(capFloor, full - capAdjust);
+        if (!interpolated() && !VFrameGen.config().adaptive) {
+            // Fixed low latency skips real frames older than maxRealFrameAgeMs: never cap below that
+            // rate (with 25% margin), or a high multiplier on a low-refresh display would leave gaps.
+            int ageMs = Math.max(1, VFrameGen.config().maxRealFrameAgeMs);
+            cap = Math.max(cap, (int) Math.ceil(1250.0 / ageMs));
+        }
         if (cap != lastAutoCap) {
             lastAutoCap = cap;
             if (VFrameGen.config().debugPacingLog) VFrameGen.LOGGER.info("Auto frame cap: {} real fps ({} Hz display / {}x, minus {} so generated frames fit)", cap, refresh, m, capAdjust);
