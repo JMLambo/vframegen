@@ -75,6 +75,13 @@ public final class Compat {
         }
     }
 
+    private static final boolean FIRST_PERSON_MODEL = FabricLoader.getInstance().isModLoaded("firstperson");
+
+    /** First-person Model draws the player's own body in first person (vanilla draws only the hand). */
+    static boolean ownBodyDrawn() {
+        return FIRST_PERSON_MODEL;
+    }
+
     private static final boolean AETHERIUM = FabricLoader.getInstance().isModLoaded("aetherium");
     private static MethodHandle aetheriumEngine;
     private static MethodHandle aetheriumWorldActive;
@@ -85,6 +92,7 @@ public final class Compat {
     /** A new frame: Aetherium has drawn nothing of it yet. */
     static void aetheriumFrameStart() {
         aetheriumDrewFrame = false;
+        aetheriumEntitiesWithSolids = false;
     }
 
     /**
@@ -142,6 +150,43 @@ public final class Compat {
             VFrameGen.LOGGER.warn("Aetherium is installed but its state could not be queried; "
                     + "assuming a shader pack is drawing", t);
             return true;
+        }
+    }
+
+    private static MethodHandle aetheriumLevelSolid;
+    private static boolean aetheriumLevelSolidMissing;
+    private static boolean aetheriumEntitiesWithSolids;
+
+    /** This frame, Aetherium was told about VFrameGen's deferred solid features (aetheriumLevelSolid). */
+    static boolean aetheriumEntitiesWithSolids() {
+        return aetheriumEntitiesWithSolids;
+    }
+
+    /**
+     * Tells Aetherium which frame's solid features the level is drawing (EntityPhases.levelSolid,
+     * Aetherium 0.1.4 on), or null when done. With a pack on, Aetherium draws the translucent
+     * entity phases (player skins, so also First-person Model's body) right after the level's
+     * solid features, but only for the frame it was told about, and only while it is told: its
+     * own wrapper of executeSolid says so around the call VFrameGen defers, and has said null again
+     * by the time the deferred features are drawn. Without this they were left to the translucent
+     * pass, after the pack had shaded the world (and after the opaque depth was taken).
+     */
+    public static void aetheriumLevelSolid(Object frame) {
+        if (!AETHERIUM || aetheriumLevelSolidMissing) return;
+        try {
+            if (aetheriumLevelSolid == null) {
+                Class<?> phases = Class.forName("dev.spacebod.aetherium.shaders.engine.EntityPhases");
+                Class<?> prepared = Class.forName("net.minecraft.client.renderer.feature.FeatureRenderDispatcher$PreparedFrame");
+                aetheriumLevelSolid = MethodHandles.publicLookup().findStatic(phases, "levelSolid",
+                        MethodType.methodType(void.class, prepared));
+            }
+            aetheriumLevelSolid.invoke(frame);
+            if (frame != null) aetheriumEntitiesWithSolids = true;
+        } catch (Throwable t) {
+            // Aetherium 0.1.3 and older draw them from their own wrapper, before the deferred features.
+            aetheriumLevelSolidMissing = true;
+            VFrameGen.LOGGER.info("Aetherium has no EntityPhases.levelSolid (older than 0.1.4); "
+                    + "translucent entities stay where Aetherium draws them");
         }
     }
 

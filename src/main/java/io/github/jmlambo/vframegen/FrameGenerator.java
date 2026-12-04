@@ -94,7 +94,7 @@ public final class FrameGenerator {
     private GpuTextureView outView;
     private GpuBuffer ubo;
     private GpuBuffer maskUbo;
-    private static final int MASK_UBO_SIZE = 2 * 16;
+    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 2 * 16;
     private RenderPipeline maskPipeline;
     // Motion blur (motionblur.fsh): its output, and the camera of the frame shown before.
     private GpuTexture blurTex;
@@ -161,6 +161,7 @@ public final class FrameGenerator {
     private boolean frameOpaqueDepthCaptured;
     /** The depth was also taken before entities were drawn (captureTerrainDepth). */
     private boolean frameTerrainDepthCaptured;
+    private boolean frameOwnBodyDrawn;
     private boolean frameHandCaptured;
     private boolean frameWorldCaptured;
     private Present present = Present.VANILLA;
@@ -416,6 +417,7 @@ public final class FrameGenerator {
         frameWorldDepthCaptured = false;
         frameOpaqueDepthCaptured = false;
         frameTerrainDepthCaptured = false;
+        frameOwnBodyDrawn = false;
         frameHandCaptured = false;
         frameWorldCaptured = false;
         building = null;
@@ -437,6 +439,7 @@ public final class FrameGenerator {
     public void afterExtract(Minecraft mc) {
         StallProbe.mark("extract");
         frameExtractNs = System.nanoTime();
+        frameOwnBodyDrawn = Compat.ownBodyDrawn() && cameraEntityListed(mc.gameRenderer);
         if (!active() || interpolated()) return;
         try {
             generateLowLatency(mc);
@@ -825,7 +828,7 @@ public final class FrameGenerator {
         boolean zeroToOne = device.getDeviceInfo().isZZeroToOne();
         boolean reversedZ = ndcDepthAt(src.proj, 1.0f) > ndcDepthAt(src.proj, 100.0f);
         boolean handBuffer = src.hasHand && !Compat.shaderPackActive();
-        boolean nearLock = !handBuffer && src.firstPerson;
+        boolean nearLock = (!handBuffer && src.firstPerson) || ownBodyLock(src);
         Matrix4f srcInvViewProj = new Matrix4f(src.proj).mul(src.viewRot).invert();
         Matrix4f curViewProj = new Matrix4f(proj).mul(viewRot).translate(
                 (float) (src.pos.x - pos.x), (float) (src.pos.y - pos.y), (float) (src.pos.z - pos.z));
@@ -1700,10 +1703,57 @@ public final class FrameGenerator {
         return Math.max(pad, -0.05); // slightly inside the hitbox when it touches the block
     }
 
+    /**
+     * First-person Model draws the player's body in first person. It moves with the camera (and the
+     * mod shifts it with the view), not like a mob, and warping it as world or as an entity shook its
+     * limbs: so its pixels are kept like the held item's (lockmask.fsh finds them in this box).
+     */
+    private void captureOwnBody(FrameSlot c, Minecraft mc, boolean firstPerson) {
+        c.ownBody = false;
+        net.minecraft.world.entity.Entity e = mc.getCameraEntity();
+        if (!firstPerson || e == null || mc.level == null || !Compat.ownBodyDrawn()) return;
+        if (!frameOwnBodyDrawn) return;
+        float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(!mc.level.tickRateManager().isEntityFrozen(e));
+        double px = net.minecraft.util.Mth.lerp(pt, e.xo, e.getX()) - c.pos.x;
+        double py = net.minecraft.util.Mth.lerp(pt, e.yo, e.getY()) - c.pos.y;
+        double pz = net.minecraft.util.Mth.lerp(pt, e.zo, e.getZ()) - c.pos.z;
+        net.minecraft.world.phys.AABB hit = e.getBoundingBox().move(-e.getX(), -e.getY(), -e.getZ());
+        // Wide: the mod moves the body back as the player looks down, and arms swing out.
+        c.ownBox[0] = (float) (px + hit.minX - OWN_BODY_PAD);
+        // Not below the feet: a translucent floor (glass, ice) would be locked with the body.
+        c.ownBox[1] = (float) (py + hit.minY + 0.02);
+        c.ownBox[2] = (float) (pz + hit.minZ - OWN_BODY_PAD);
+        c.ownBox[3] = (float) (px + hit.maxX + OWN_BODY_PAD);
+        c.ownBox[4] = (float) (py + hit.maxY + 0.3);
+        c.ownBox[5] = (float) (pz + hit.maxZ + OWN_BODY_PAD);
+        c.ownWaterY = fluidSurface(mc.level, px + c.pos.x, py + c.pos.y, pz + c.pos.z) - (float) c.pos.y;
+        c.ownBody = true;
+    }
+
+    /** Height of the water (or lava) surface the body stands in, or far below the world if none. */
+    private static float fluidSurface(net.minecraft.world.level.Level level, double x, double y, double z) {
+        var pos = net.minecraft.core.BlockPos.containing(x, y, z);
+        float surface = -1.0e6f;
+        // Up from the feet to above the head.
+        for (int i = 0; i < 3; i++, pos = pos.above()) {
+            var fluid = level.getFluidState(pos);
+            if (!fluid.isEmpty()) surface = pos.getY() + fluid.getHeight(level, pos);
+        }
+        return surface;
+    }
+
+    private static final double OWN_BODY_PAD = 0.8;
+
+    /** Own-body pixels are found by depth before and after entities: needs that depth. */
+    private static boolean ownBodyLock(FrameSlot s) {
+        return s.ownBody && s.hasTerrainDepth && s.hasFullDepth;
+    }
+
     /** The entities near the camera this frame, nearest first (FrameSlot.MAX_ENTITIES at most). */
     private void captureEntities(FrameSlot c, boolean firstPerson) {
         c.entityCount = 0;
         Minecraft mc = Minecraft.getInstance();
+        captureOwnBody(c, mc, firstPerson);
         // Only interpolation uses them (low latency has no next frame to take motion from).
         if (mc.level == null || !interpolated()) return;
         var ticks = mc.level.tickRateManager();
@@ -1826,8 +1876,11 @@ public final class FrameGenerator {
         CommandEncoder encoder = device.createCommandEncoder();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer data = Std140Builder.onStack(stack, MASK_UBO_SIZE)
-                    .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(c.proj, LOCKED_DISTANCE, zeroToOne), 0f)
+                    .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(c.proj, LOCKED_DISTANCE, zeroToOne), ownBodyLock(c) ? 1f : 0f)
                     .putVec4(reversedZ ? 1f : 0f, c.hasHand && Compat.aetheriumShadersActive() ? 1f : 0f, 1f / width, 1f / height)
+                    .putMat4f(new Matrix4f(c.proj).mul(c.viewRot).invert())
+                    .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
+                    .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }
@@ -1839,6 +1892,8 @@ public final class FrameGenerator {
                     .withBindGroupLayout(BindGroupLayout.builder()
                             .withUniform("Depth", UniformType.COMBINED_IMAGE_SAMPLER)
                             .withUniform("HandDepth", UniformType.COMBINED_IMAGE_SAMPLER)
+                            .withUniform("Terrain", UniformType.COMBINED_IMAGE_SAMPLER)
+                            .withUniform("FullDepth", UniformType.COMBINED_IMAGE_SAMPLER)
                             .withUniform("MaskParams", UniformType.UNIFORM_BUFFER)
                             .build())
                     .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
@@ -1850,6 +1905,9 @@ public final class FrameGenerator {
             pass.setPipeline(RenderSystem.getCompiledPipeline(maskPipeline));
             pass.setUniform("Depth", c.depthView, nearest);
             pass.setUniform("HandDepth", c.handDepthView, nearest);
+            pass.setUniform("Terrain", c.terrainDepthView, nearest);
+            // With Aetherium the body is drawn before the depth from before translucents is taken.
+            pass.setUniform("FullDepth", frameOpaqueDepthCaptured && !Compat.aetheriumShadersActive() && c.fullDepthView != null ? c.fullDepthView : c.depthView, nearest);
             pass.setUniform("MaskParams", maskUbo);
             pass.draw(3, 1, 0, 0);
         }
@@ -1866,7 +1924,7 @@ public final class FrameGenerator {
     private void buildFixedMask(FrameSlot c) {
         GpuDevice device = RenderSystem.getDevice();
         boolean handBuffer = c.hasHand && !Compat.shaderPackActive();
-        boolean nearLock = !handBuffer && c.firstPerson;
+        boolean nearLock = (!handBuffer && c.firstPerson) || ownBodyLock(c);
         CommandEncoder encoder = device.createCommandEncoder();
         if (fixedMaskUbo == null) {
             fixedMaskUbo = device.createBuffer(() -> "VFrameGen GUI mask uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 16);
@@ -1915,7 +1973,7 @@ public final class FrameGenerator {
         // A shader pack draws the held item itself, so vanilla's hand buffers mean nothing with one on.
         boolean handBuffer = s.hasHand && !shaderPack;
         // Needs the depth buffer, not depth reprojection: also on in rotation-only mode.
-        boolean nearLock = !handBuffer && s.firstPerson;
+        boolean nearLock = (!handBuffer && s.firstPerson) || ownBodyLock(s);
         ub.putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(s.proj, LOCKED_DISTANCE, zeroToOne), useDepth ? 1f : 0f);
     }
 
@@ -2005,14 +2063,15 @@ public final class FrameGenerator {
     }
 
     /**
-     * Whether the depth before entities is needed (captureTerrainDepth). Only interpolation moves
-     * entities. With Iris, entities are drawn in a pass of their own so the depth can be kept in
+     * Whether the depth before entities is needed (captureTerrainDepth): for interpolation, which
+     * moves entities, and for the own-body lock. With Iris, entities are drawn in a pass of their own so the depth can be kept in
      * between (IrisPipelineMixin draws them while its opaque targets are still in use). With
      * Vitrail, entities stay in the level's own pass — moving them makes them disappear — and the
      * depth is instead copied in place, just before that pass (LevelRendererMixin).
      */
     public boolean wantsTerrainDepth() {
-        return active() && interpolated();
+        // The own body (First-person Model) is found with it too, also in low latency mode.
+        return active() && (interpolated() || Compat.ownBodyDrawn());
     }
 
     /**
@@ -2055,6 +2114,20 @@ public final class FrameGenerator {
         frameTerrainDepthCaptured = copy(gr.mainRenderTarget().getDepthTexture(), c.terrainDepth);
     }
 
+    /**
+     * Whether the camera's own player is among this frame's entities: vanilla leaves it out in
+     * first person, and First-person Model adds it unless it is switched off or stands aside. Asked
+     * right after extraction: the list is empty by the time the level has been drawn.
+     */
+    private static boolean cameraEntityListed(GameRenderer gr) {
+        net.minecraft.world.entity.Entity e = Minecraft.getInstance().getCameraEntity();
+        if (e == null) return false;
+        for (var state : gr.gameRenderState().levelRenderState.entityRenderStates) {
+            if (state instanceof net.minecraft.client.renderer.entity.state.AvatarRenderState a && a.id == e.getId()) return true;
+        }
+        return false;
+    }
+
     /** Right before the held item is drawn: the depth buffer still has the whole world in it. */
     public void captureWorldDepth(GameRenderer gr) {
         FrameSlot c = prepare(gr);
@@ -2062,6 +2135,8 @@ public final class FrameGenerator {
         if (c == null || Compat.aetheriumShadersActive()) return;
         RenderTarget main = gr.mainRenderTarget();
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
+        // The own body (First-person Model) is not in the depth from before translucents.
+        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : Compat.ownBodyDrawn() && c.fullDepth != null && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
@@ -2093,6 +2168,12 @@ public final class FrameGenerator {
                 c.valid = false;
                 return;
             }
+            // That depth has the own body (First-person Model) in it: Aetherium draws the
+            // translucent entity phases with the solid entities (Compat.aetheriumLevelSolid), and
+            // those before it is taken (AetheriumEngineMixin). Without it the depth here is the
+            // finished one, with the held item in it as well. Older Aetherium draws the body before
+            // the terrain depth is taken, so the lock could not find it: it stays off there.
+            c.hasFullDepth = frameOpaqueDepthCaptured && Compat.ownBodyDrawn() && Compat.aetheriumEntitiesWithSolids();
         } else if (!frameWorldDepthCaptured) {
             // render3dHud did not run (or another mod replaced it): no separate hand pass. With
             // render scale the world's own (smaller) textures are the swapped-out ones.
@@ -2221,6 +2302,7 @@ public final class FrameGenerator {
             if (s != shown && s != held) {
                 s.valid = false;
                 s.hasFinal = false;
+                s.hasFullDepth = false;
                 building = s;
                 return s;
             }
