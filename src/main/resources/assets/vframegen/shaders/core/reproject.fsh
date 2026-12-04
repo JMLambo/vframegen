@@ -478,9 +478,10 @@ bool isFixed(int reason) {
 
 // Whether a source keeps this pixel as it is (GUI or held item): warp()'s first checks, without
 // its search.
-bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags) {
+bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
 #ifndef LOWRES
-    vec3 diff = abs(texture(finalTex, uvDst).rgb - texture(world, uvDst).rgb);
+    // The GUI where warp() reads it (the minimap turned with the camera).
+    vec3 diff = abs(texture(finalTex, minimapUv(uvDst, fromB)).rgb - texture(world, uvDst).rgb);
     if (max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
@@ -504,10 +505,10 @@ void main() {
     // resolution. Everything else: the upscaled world (already tinted / debug-coloured).
 #ifdef INTERPOLATE
     bool useB = Mix.x >= 0.5;
-    bool fixedHere = useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags);
+    bool fixedHere = useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false);
 #else
     bool useB = false;
-    bool fixedHere = fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags);
+    bool fixedHere = fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false);
 #endif
     if (!fixedHere) {
         fragColor = vec4(texture(Upscaled, uvDst).rgb, 1.0);
@@ -534,8 +535,8 @@ void main() {
     bool useB = t >= 0.5;
     Warp p = useB ? warpB(uvDst) : warpA(uvDst);
     bool pFixed = isFixed(p.reason);
-    bool oFixed = useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags)
-                       : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags);
+    bool oFixed = useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)
+                       : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true);
     if (pFixed || oFixed) {
         // GUI or held item in either source: the source nearer in time decides the whole pixel
         // (its hand, its GUI, or its world there). Mixing would show both hand positions at once.
