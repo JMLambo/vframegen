@@ -121,7 +121,14 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
                 () -> "Solid features", main.getColorTextureView(), Optional.empty(),
                 main.getDepthTextureView(), OptionalDouble.empty())) {
             RenderSystem.bindDefaultUniforms(pass);
-            call.call(features, pass);
+            // Aetherium draws the translucent entity phases with these (see Compat.aetheriumLevelSolid).
+            boolean aetherium = Compat.aetheriumShadersActive();
+            if (aetherium) Compat.aetheriumLevelSolid(features);
+            try {
+                call.call(features, pass);
+            } finally {
+                if (aetherium) Compat.aetheriumLevelSolid(null);
+            }
         }
     }
 
