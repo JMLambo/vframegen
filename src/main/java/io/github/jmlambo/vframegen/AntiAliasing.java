@@ -11,7 +11,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -122,8 +122,8 @@ public final class AntiAliasing {
             // Fetched before any pass is open: the first fetch uploads the texture.
             GpuTextureView area = null, search = null;
             if (smaa) {
-                area = Minecraft.getInstance().getTextureManager().getTexture(AREA).getTextureView();
-                search = Minecraft.getInstance().getTextureManager().getTexture(SEARCH).getTextureView();
+                area = Minecraft.getInstance().getTextureManager().getTexture(AREA).textureView();
+                search = Minecraft.getInstance().getTextureManager().getTexture(SEARCH).textureView();
             }
             ensure(color.getWidth(0), color.getHeight(0), color.getFormat(), smaa);
             CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
@@ -134,31 +134,31 @@ public final class AntiAliasing {
             var linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
             if (smaa) {
                 var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen SMAA edges", edgesView,
+                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen SMAA edges", Passes.color(edgesView), edgesView,
                         Optional.of(new Vector4f(0f)))) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("smaa_edges", GpuFormat.RGBA8_UNORM, q)));
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("smaa_edges", GpuFormat.RGBA8_UNORM, q), pass.activeSubpass()));
                     pass.setUniform("Source", colorView, nearest);
                     pass.setUniform("Smaa", ubo);
                     pass.draw(3, 1, 0, 0);
                 }
-                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen SMAA weights", weightsView, Optional.empty())) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("smaa_weights", GpuFormat.RGBA8_UNORM, q)));
+                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen SMAA weights", Passes.color(weightsView), weightsView, Optional.empty())) {
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("smaa_weights", GpuFormat.RGBA8_UNORM, q), pass.activeSubpass()));
                     pass.setUniform("Edges", edgesView, linear);
                     pass.setUniform("Area", area, linear);
                     pass.setUniform("Search", search, linear);
                     pass.setUniform("Smaa", ubo);
                     pass.draw(3, 1, 0, 0);
                 }
-                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen SMAA blend", tempView, Optional.empty())) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("smaa_blend", format, q)));
+                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen SMAA blend", Passes.color(tempView), tempView, Optional.empty())) {
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("smaa_blend", format, q), pass.activeSubpass()));
                     pass.setUniform("Source", colorView, linear);
                     pass.setUniform("Weights", weightsView, linear);
                     pass.setUniform("Smaa", ubo);
                     pass.draw(3, 1, 0, 0);
                 }
             } else {
-                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen FXAA", tempView, Optional.empty())) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("fxaa", format, q)));
+                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen FXAA", Passes.color(tempView), tempView, Optional.empty())) {
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline("fxaa", format, q), pass.activeSubpass()));
                     pass.setUniform("Source", colorView, linear);
                     pass.setUniform("Fxaa", ubo);
                     pass.draw(3, 1, 0, 0);
@@ -242,10 +242,10 @@ public final class AntiAliasing {
             else builder.withShaderDefine("QUALITY", quality);
             return builder
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/" + key))
-                    .withVertexShader("core/screenquad")
+                    .withVertexShader("core/screentriangle")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/" + shader))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), target, ColorTargetState.WRITE_ALL))
+                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                     .build();
         });

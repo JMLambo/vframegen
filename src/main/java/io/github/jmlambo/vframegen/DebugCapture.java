@@ -210,7 +210,8 @@ public final class DebugCapture {
             created = RenderSystem.getDevice().createBuffer(() -> "VFrameGen capture " + name,
                     GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, (long) w * h * bpp);
             GpuBuffer buffer = created;
-            RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(texture, buffer, 0, () -> {
+            RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(texture, buffer, 0L, 0);
+            RenderSystem.queueFencedTask(() -> {
                 try (GpuBufferSlice.MappedView view = buffer.map(true, false);
                      NativeImage image = new NativeImage(w, h, false)) {
                     ByteBuffer data = view.data().order(ByteOrder.LITTLE_ENDIAN);
@@ -244,7 +245,7 @@ public final class DebugCapture {
                     buffer.close();
                     if (closeTexture) texture.close();
                 }
-            }, 0);
+            });
         } catch (RuntimeException e) {
             // The copy was never scheduled, so the callback will not run: free both here and skip
             // only this image (a burst goes on with its other frames).

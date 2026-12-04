@@ -11,7 +11,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -238,8 +238,8 @@ public final class ShaderFlow {
     }
 
     private static void pass(CommandEncoder encoder, String name, RenderPipeline pipeline, GpuTextureView target, Binder binder) {
-        try (RenderPass pass = encoder.createRenderPass(() -> name, target, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
+        try (RenderPass pass = encoder.createRenderPass(() -> name, Passes.color(target), target, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline, pass.activeSubpass()));
             binder.bind(pass);
             pass.draw(3, 1, 0, 0);
         }
@@ -334,10 +334,10 @@ public final class ShaderFlow {
     private static RenderPipeline pipeline(String shader, GpuFormat format, BindGroupLayout layout) {
         return RenderPipeline.builder()
                 .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/" + shader))
-                .withVertexShader("core/screenquad")
+                .withVertexShader("core/screentriangle")
                 .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/" + shader))
                 .withBindGroupLayout(layout)
-                .withColorTargetState(new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_ALL))
+                .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                 .build();
     }

@@ -11,7 +11,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -269,8 +269,8 @@ public final class TemporalUpscaler {
             }
             GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
-            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen TAAU", historyView[dst], Optional.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat)));
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen TAAU", Passes.color(historyView[dst]), historyView[dst], Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat), pass.activeSubpass()));
                 pass.setUniform("Color", colorLow, linear);
                 pass.setUniform("Depth", depthViews[depthIndex], nearest);
                 pass.setUniform("PrevDepth", depthViews[depthIndex ^ 1], nearest);
@@ -363,7 +363,7 @@ public final class TemporalUpscaler {
     private static RenderPipeline pipeline(GpuFormat format) {
         return pipelines.computeIfAbsent(format, f -> RenderPipeline.builder()
                 .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/taau_" + f.name().toLowerCase(Locale.ROOT)))
-                .withVertexShader("core/screenquad")
+                .withVertexShader("core/screentriangle")
                 .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/taau"))
                 .withBindGroupLayout(BindGroupLayout.builder()
                         .withUniform("Color", UniformType.COMBINED_IMAGE_SAMPLER)
@@ -373,7 +373,7 @@ public final class TemporalUpscaler {
                         .withUniform("History", UniformType.COMBINED_IMAGE_SAMPLER)
                         .withUniform("Taau", UniformType.UNIFORM_BUFFER)
                         .build())
-                .withColorTargetState(new ColorTargetState(Optional.empty(), f, ColorTargetState.WRITE_ALL))
+                .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                 .build());
     }
