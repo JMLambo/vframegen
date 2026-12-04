@@ -940,6 +940,7 @@ public final class FrameGenerator {
      */
     private void putBlurEntities(Std140Builder ub, FrameSlot src, float dt, boolean on) {
         int n = on ? src.entityCount : 0;
+        while (n > 0 && src.entityIds[n - 1] < 0) n--; // Kangetsu Lyrics' lines (last): not entities
         ub.putVec4(n, src.hasTerrainDepth ? 1f : 0f, 0f, 0f);
         for (int i = 0; i < FrameSlot.MAX_ENTITIES; i++) {
             if (i < n) {
@@ -1643,11 +1644,14 @@ public final class FrameGenerator {
                 double dx = other.entityPos[j * 3] - src.entityPos[i * 3];
                 double dy = other.entityPos[j * 3 + 1] - src.entityPos[i * 3 + 1];
                 double dz = other.entityPos[j * 3 + 2] - src.entityPos[i * 3 + 2];
+                // A line of Kangetsu Lyrics (id below zero): drawn as GUI, so it is moved on screen even
+                // when it stays put in the world (the camera moved).
+                boolean lyric = src.entityIds[i] < 0;
                 // Body rotation too (setting entityRotation, experimental): it turns the mob as well.
-                float turn = VFrameGen.config().entityRotation
+                float turn = VFrameGen.config().entityRotation && !lyric
                         ? (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(other.entityYaw[j] - src.entityYaw[i])) : 0f;
                 double moved2 = dx * dx + dy * dy + dz * dz;
-                if ((moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f) || moved2 > 64.0) continue; // still, or teleported
+                if ((!lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f) || moved2 > 64.0) continue; // still, or teleported
                 if (ub != null) {
                     float ox = (float) (src.entityPos[i * 3] - src.pos.x);
                     float oy = (float) (src.entityPos[i * 3 + 1] - src.pos.y);
@@ -1694,7 +1698,7 @@ public final class FrameGenerator {
                     ub.putVec4(x1, y1, z1, sv);
                     ub.putVec4(mx, my, mz, rot);
                     ub.putVec4(rx0, ry0, rx1, ry1);
-                    ub.putVec4(ox, oy, oz, 0f);
+                    ub.putVec4(ox, oy, oz, lyric ? 1f : 0f);
                 }
                 n++;
             }
@@ -1804,6 +1808,10 @@ public final class FrameGenerator {
         var delta = mc.getDeltaTracker();
         net.minecraft.world.entity.Entity camera = mc.getCameraEntity();
         int n = 0;
+        // Kangetsu Lyrics' lines take the last slots, so the nearest mobs are still the ones listed.
+        int lyricLines = VFrameGen.config().kangetsuLyricMotion
+                ? KangetsuCompat.lines(lyricIds, lyricPos, lyricHalf) : 0;
+        int cap = FrameSlot.MAX_ENTITIES - lyricLines;
         for (net.minecraft.world.entity.Entity e : mc.level.entitiesForRendering()) {
             if (e == camera && firstPerson) continue;
             // The partial tick its renderer uses (frozen entities stay put during /tick freeze).
@@ -1813,8 +1821,8 @@ public final class FrameGenerator {
             double z = net.minecraft.util.Mth.lerp(pt, e.zo, e.getZ()) - c.pos.z;
             double d2 = x * x + y * y + z * z;
             if (d2 > 96.0 * 96.0) continue;
-            if (n == FrameSlot.MAX_ENTITIES && d2 >= nearDist[n - 1]) continue;
-            int k = n < FrameSlot.MAX_ENTITIES ? n++ : n - 1;
+            if (n == cap && d2 >= nearDist[n - 1]) continue;
+            int k = n < cap ? n++ : n - 1;
             while (k > 0 && nearDist[k - 1] > d2) {
                 nearDist[k] = nearDist[k - 1];
                 nearEntities[k] = nearEntities[k - 1];
@@ -1862,7 +1870,31 @@ public final class FrameGenerator {
                     ? net.minecraft.util.Mth.rotLerp(pt, le.yBodyRotO, le.yBodyRot)
                     : net.minecraft.util.Mth.rotLerp(pt, e.yRotO, e.getYRot());
         }
+        for (int k = 0; k < lyricLines; k++) {
+            int i = c.entityCount++;
+            c.entityIds[i] = lyricIds[k];
+            double px = lyricPos[k * 3], py = lyricPos[k * 3 + 1], pz = lyricPos[k * 3 + 2];
+            c.entityPos[i * 3] = px; // world position, like a mob's
+            c.entityPos[i * 3 + 1] = py;
+            c.entityPos[i * 3 + 2] = pz;
+            float hw = lyricHalf[k * 2], hh = lyricHalf[k * 2 + 1];
+            c.entityBox[i * 6] = -hw;
+            c.entityBox[i * 6 + 1] = -hh;
+            c.entityBox[i * 6 + 2] = -hw;
+            c.entityBox[i * 6 + 3] = hw;
+            c.entityBox[i * 6 + 4] = hh;
+            c.entityBox[i * 6 + 5] = hw;
+            c.entityVel[i * 3] = 0f; // only used by motion blur
+            c.entityVel[i * 3 + 1] = 0f;
+            c.entityVel[i * 3 + 2] = 0f;
+            c.entityYaw[i] = 0f;
+        }
     }
+
+    // Scratch for Kangetsu Lyrics' lines (render thread only).
+    private final int[] lyricIds = new int[KangetsuCompat.MAX_LINES];
+    private final double[] lyricPos = new double[KangetsuCompat.MAX_LINES * 3];
+    private final float[] lyricHalf = new float[KangetsuCompat.MAX_LINES * 2];
 
     private GpuQueryPool startGpuTimer(GpuDevice device, CommandEncoder encoder) {
         readGpuTimers();
