@@ -238,13 +238,31 @@ public final class PresentQueue {
             VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack).sType$Default().flags(0x1);
             VkSemaphoreCreateInfo binary = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
             LongBuffer h = stack.mallocLong(1);
+            // Make every replacement first; the old objects are destroyed and the slots swapped only
+            // when all of them exist, so a failed allocation never leaves a slot with a bad handle.
+            long[] fences = new long[SLOTS];
+            long[] acquires = new long[SLOTS];
+            boolean ok = true;
+            for (int i = 0; i < SLOTS && ok; i++) {
+                ok = VK12.vkCreateFence(device, fenceInfo, null, h) == VK_SUCCESS;
+                if (ok) fences[i] = h.get(0);
+                if (ok) ok = VK12.vkCreateSemaphore(device, binary, null, h) == VK_SUCCESS;
+                if (ok) acquires[i] = h.get(0);
+            }
+            if (!ok) {
+                for (int i = 0; i < SLOTS; i++) {
+                    if (fences[i] != 0) VK12.vkDestroyFence(device, fences[i], null);
+                    if (acquires[i] != 0) VK12.vkDestroySemaphore(device, acquires[i], null);
+                }
+                // slotsNeedReset stays set: show() keeps returning STALE and the next swapchain tries again.
+                VFrameGen.LOGGER.warn("Present queue: could not remake the slots after a failed submit; generated frames stay off until the next swapchain");
+                return;
+            }
             for (int i = 0; i < SLOTS; i++) {
                 VK12.vkDestroyFence(device, slotFence[i], null);
                 VK12.vkDestroySemaphore(device, slotAcquire[i], null);
-                VK12.vkCreateFence(device, fenceInfo, null, h);
-                slotFence[i] = h.get(0);
-                VK12.vkCreateSemaphore(device, binary, null, h);
-                slotAcquire[i] = h.get(0);
+                slotFence[i] = fences[i];
+                slotAcquire[i] = acquires[i];
                 slotBusy[i] = false;
                 slotSubmitted.set(i, 0);
             }

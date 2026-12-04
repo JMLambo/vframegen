@@ -53,7 +53,7 @@ public final class PresentThread {
     private static volatile boolean busy;
     private static volatile Kind busyKind;
     private static volatile boolean busyPending;
-    private static volatile boolean surfaceLost;
+    private static final java.util.concurrent.atomic.AtomicBoolean surfaceLost = new java.util.concurrent.atomic.AtomicBoolean();
 
     // Set by the render thread for the present() it is about to make.
     private static Kind nextKind = Kind.ASAP;
@@ -180,9 +180,7 @@ public final class PresentThread {
 
     /** True once if a deferred present found the swapchain out of date: vanilla reconfigures it. */
     public static boolean takeSurfaceLost() {
-        boolean lost = surfaceLost;
-        surfaceLost = false;
-        return lost;
+        return surfaceLost.getAndSet(false);
     }
 
     /**
@@ -265,24 +263,27 @@ public final class PresentThread {
                     break;
                 }
             }
-            // Timed out or interrupted: nothing still queued may touch the swapchain about to be
-            // replaced. Pending frames are dropped (they would be stale anyway); queued presents of
-            // images from this swapchain are dropped too, and the one being shown is waited for
-            // (bounded: draining skips every wait in handle()).
+            // Timed out or interrupted: the swapchain is about to be replaced. Frames waiting in a
+            // pending buffer are dropped (they would be stale anyway); the rest is presented without
+            // any pacing wait, and waited for.
             if (!jobs.isEmpty() || busy) {
-                int dropped = jobs.size();
+                // Only frames still waiting in a pending buffer: they hold no swapchain image. Presents of
+                // acquired images stay queued (as before) and go out now that draining skips every wait.
+                int[] dropped = {0};
                 jobs.removeIf(job -> {
-                    if (job.pendingSlot >= 0) PresentQueue.release(job.pendingSlot);
+                    if (job.pendingSlot < 0) return false;
+                    PresentQueue.release(job.pendingSlot);
+                    dropped[0]++;
                     return true;
                 });
-                while (busy) {
+                while (busy || !jobs.isEmpty()) {
                     try {
                         signal.wait(5);
                     } catch (InterruptedException e) {
                         interrupted = true;
                     }
                 }
-                VFrameGen.LOGGER.warn("Present thread: drain did not finish in time, dropped {} queued frame(s)", dropped);
+                VFrameGen.LOGGER.warn("Present thread: drain did not finish in time, dropped {} pending frame(s)", dropped[0]);
             }
             if (interrupted) Thread.currentThread().interrupt();
             draining = false;
@@ -385,7 +386,7 @@ public final class PresentThread {
                 return;
             }
             if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-                surfaceLost = true;
+                surfaceLost.set(true);
             } else if (result != VK_SUCCESS) {
                 droppedPending++;
                 droppedForAdaptive.incrementAndGet();
@@ -433,10 +434,10 @@ public final class PresentThread {
             LOCK.unlock();
         }
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-            surfaceLost = true;
+            surfaceLost.set(true);
         } else if (result != VK_SUCCESS) {
             VFrameGen.LOGGER.warn("Present thread: vkQueuePresentKHR returned {}", result);
-            surfaceLost = true;
+            surfaceLost.set(true);
         }
     }
 
