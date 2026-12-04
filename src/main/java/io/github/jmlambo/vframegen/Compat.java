@@ -92,6 +92,7 @@ public final class Compat {
     /** A new frame: Aetherium has drawn nothing of it yet. */
     static void aetheriumFrameStart() {
         aetheriumDrewFrame = false;
+        aetheriumEntitiesWithSolids = false;
     }
 
     /**
@@ -154,6 +155,12 @@ public final class Compat {
 
     private static MethodHandle aetheriumLevelSolid;
     private static boolean aetheriumLevelSolidMissing;
+    private static boolean aetheriumEntitiesWithSolids;
+
+    /** This frame, Aetherium was told about VFrameGen's deferred solid features (aetheriumLevelSolid). */
+    static boolean aetheriumEntitiesWithSolids() {
+        return aetheriumEntitiesWithSolids;
+    }
 
     /**
      * Tells Aetherium which frame's solid features the level is drawing (EntityPhases.levelSolid,
@@ -174,6 +181,7 @@ public final class Compat {
                         MethodType.methodType(void.class, prepared));
             }
             aetheriumLevelSolid.invoke(frame);
+            if (frame != null) aetheriumEntitiesWithSolids = true;
         } catch (Throwable t) {
             // Aetherium 0.1.3 and older draw them from their own wrapper, before the deferred features.
             aetheriumLevelSolidMissing = true;

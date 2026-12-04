@@ -1841,7 +1841,7 @@ public final class FrameGenerator {
             pass.setUniform("HandDepth", c.handDepthView, nearest);
             pass.setUniform("Terrain", c.terrainDepthView, nearest);
             // With Aetherium the body is drawn before the depth from before translucents is taken.
-            pass.setUniform("FullDepth", frameOpaqueDepthCaptured && !Compat.aetheriumShadersActive() ? c.fullDepthView : c.depthView, nearest);
+            pass.setUniform("FullDepth", frameOpaqueDepthCaptured && !Compat.aetheriumShadersActive() && c.fullDepthView != null ? c.fullDepthView : c.depthView, nearest);
             pass.setUniform("MaskParams", maskUbo);
             pass.draw(3, 1, 0, 0);
         }
@@ -2070,7 +2070,7 @@ public final class FrameGenerator {
         RenderTarget main = gr.mainRenderTarget();
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
         // The own body (First-person Model) is not in the depth from before translucents.
-        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : Compat.ownBodyDrawn() && copy(main.getDepthTexture(), c.fullDepth);
+        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : Compat.ownBodyDrawn() && c.fullDepth != null && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
@@ -2105,8 +2105,9 @@ public final class FrameGenerator {
             // That depth has the own body (First-person Model) in it: Aetherium draws the
             // translucent entity phases with the solid entities (Compat.aetheriumLevelSolid), and
             // those before it is taken (AetheriumEngineMixin). Without it the depth here is the
-            // finished one, with the held item in it as well.
-            c.hasFullDepth = frameOpaqueDepthCaptured && Compat.ownBodyDrawn();
+            // finished one, with the held item in it as well. Older Aetherium draws the body before
+            // the terrain depth is taken, so the lock could not find it: it stays off there.
+            c.hasFullDepth = frameOpaqueDepthCaptured && Compat.ownBodyDrawn() && Compat.aetheriumEntitiesWithSolids();
         } else if (!frameWorldDepthCaptured) {
             // render3dHud did not run (or another mod replaced it): no separate hand pass. With
             // render scale the world's own (smaller) textures are the swapped-out ones.

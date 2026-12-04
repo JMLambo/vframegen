@@ -16,7 +16,7 @@ final class FrameSlot {
 
     GpuTexture world, noHand, depth, handDepth, finalImage, mask, terrainDepth, fixedMask, fullDepth;
     GpuTextureView worldView, noHandView, depthView, handDepthView, finalView, maskView, terrainDepthView, fixedMaskView;
-    /** Depth right before the held item, with everything drawn (own-body test); fullDepthView may be depthView. */
+    /** Depth right before the held item, with everything drawn (own-body test). Null without First-person Model. */
     GpuTextureView fullDepthView;
     boolean hasFullDepth;
     /** fixedMask was drawn for this frame (it is skipped when no effect reads it). */
@@ -73,8 +73,18 @@ final class FrameSlot {
         handDepth = device.createTexture("VFrameGen " + name + " hand depth", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepth = device.createTexture("VFrameGen " + name + " depth before entities", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepthView = device.createTextureView(terrainDepth);
-        fullDepth = device.createTexture("VFrameGen " + name + " depth before hand", sampled, depthFormat, rw, rh, 1, 1);
-        fullDepthView = device.createTextureView(fullDepth);
+        if (Compat.ownBodyDrawn()) {
+            // Only for the own-body lock (First-person Model). Without it the lock is just off.
+            try {
+                fullDepth = device.createTexture("VFrameGen " + name + " depth before hand", sampled, depthFormat, rw, rh, 1, 1);
+                fullDepthView = device.createTextureView(fullDepth);
+            } catch (RuntimeException e) {
+                if (fullDepth != null) fullDepth.close();
+                fullDepth = null;
+                fullDepthView = null;
+                VFrameGen.LOGGER.warn("Could not allocate the depth for the First-person Model body lock; it stays off", e);
+            }
+        }
         mask = device.createTexture("VFrameGen " + name + " hand mask",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);
