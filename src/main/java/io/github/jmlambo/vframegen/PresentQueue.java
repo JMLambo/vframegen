@@ -156,7 +156,9 @@ public final class PresentQueue {
 
     /** Whether generated frames can wait in pending buffers (a queue, a swapchain, buffers). */
     public static synchronized boolean ready() {
-        if (queue == null || swapchain == 0 || images.length == 0 || !plainFormat) return false;
+        // slotsNeedReset: a failed reset leaves the queue off (frames go through the swapchain as before)
+        // until the next swapchain remakes the slots.
+        if (queue == null || swapchain == 0 || images.length == 0 || !plainFormat || slotsNeedReset) return false;
         // The buffers are remade for a new window size a little after the swapchain is.
         if (slotWidth != swapchainWidth || slotHeight != swapchainHeight) return false;
         for (long image : slotImage) if (image == 0) return false;
