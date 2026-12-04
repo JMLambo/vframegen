@@ -3,6 +3,7 @@ build/
 out/
 run/
 run-26.4/
+run-26.4-test/
 .idea/
 *.iml
 .vscode/
