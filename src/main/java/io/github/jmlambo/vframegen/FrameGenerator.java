@@ -301,6 +301,8 @@ public final class FrameGenerator {
     // --- scratch --------------------------------------------------------------------------------
     private final Matrix4f dstProj = new Matrix4f();
     private final Matrix4f dstViewRot = new Matrix4f();
+    /** The camera's yaw (as the game's Camera reports it, degrees) at the frame being generated. */
+    private float dstCamYaw;
     private final Matrix4f curProj = new Matrix4f();
     private final Quaternionf q0 = new Quaternionf();
     private final Quaternionf q1 = new Quaternionf();
@@ -1180,6 +1182,7 @@ public final class FrameGenerator {
         if (a == null || b == null) return;
         Matrix4f aProj = new Matrix4f(a.proj), bProj = new Matrix4f(b.proj);
         dstViewRot.set(b.viewRot);
+        dstCamYaw = b.camYaw;
         for (int v = 0; v < 2; v++) {
             a.proj.set(v == 0 ? a.projBob : a.projPlain);
             b.proj.set(v == 0 ? b.projBob : b.projPlain);
@@ -1202,6 +1205,7 @@ public final class FrameGenerator {
         lastGenPos.set(dstPos);
         a.rotation(q0).slerp(b.rotation(q1), (float) f, q2);
         viewBetween(a.viewRot, b.viewRot, (float) f, q2, dstViewRot);
+        dstCamYaw = a.camYaw + (float) f * net.minecraft.util.Mth.wrapDegrees(b.camYaw - a.camYaw);
         lerp(a.proj, b.proj, (float) f, dstProj);
         return renderPass(dstPos, a, b, (float) f);
     }
@@ -1257,6 +1261,7 @@ public final class FrameGenerator {
         long loopNs = frameExtractNs - a.extractNs;
         if (loopNs <= 0 || loopNs > cfg.maxRealFrameAgeMs * 1_000_000L) { skip("slow-frame"); return; }
         Vector3d curPos = new Vector3d(cam.pos.x, cam.pos.y, cam.pos.z);
+        float curCamYaw = gr.mainCamera().yRot();
         if (curPos.distance(a.pos) > cfg.maxCameraJumpBlocks) { skip("jump"); return; }
         a.rotation(q0);
         cam.viewRotationMatrix.getNormalizedRotation(q1);
@@ -1294,6 +1299,7 @@ public final class FrameGenerator {
             dstPos = new Vector3d(a.pos).lerp(curPos, f);
             q0.slerp(q1, (float) f, q2);
             viewBetween(a.viewRot, cam.viewRotationMatrix, (float) f, q2, dstViewRot);
+            dstCamYaw = a.camYaw + (float) f * net.minecraft.util.Mth.wrapDegrees(curCamYaw - a.camYaw);
             lerp(a.proj, curProj, (float) f, dstProj);
             if (capture) {
                 captureLog.append(String.format(Locale.ROOT, "gen %d: f=%.3f, %.2f ms after the last real frame%n",
@@ -1553,9 +1559,8 @@ public final class FrameGenerator {
             ub.putVec4(lowRes ? (float) renderWidth / width : 1f,
                     lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL ? 1f : 0f,
                     TemporalUpscaler.wanted() ? 1f : 0f, 0f);
-            float dstYaw = yawOf(dstViewRot);
-            putMinimap(ub, a, dstYaw);
-            putMinimap(ub, bb, dstYaw);
+            putMinimap(ub, a);
+            putMinimap(ub, bb);
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
         }
@@ -1580,19 +1585,14 @@ public final class FrameGenerator {
         return encoder;
     }
 
-    /** The camera's yaw (degrees, the game's convention) for a view rotation matrix. */
-    private static float yawOf(Matrix4f viewRot) {
-        Vector3f f = new Matrix4f(viewRot).invert().transformDirection(new Vector3f(0f, 0f, -1f));
-        return (float) Math.toDegrees(Math.atan2(-f.x, f.z));
-    }
-
     /**
      * Xaero's rotating minimap in source s, turned to the output's yaw: its centre and half size
      * (output pixels, y up; w = 1 when on), then the turn (radians) and the radius around the
      * centre (the player arrow) kept as it is. Measured: the map turns on screen by exactly the
-     * camera's yaw change, about its centre.
+     * camera's yaw change (Camera.yRot, the angle Xaero draws it with, not the view matrix's:
+     * mods that roll or offset the view change that), about its centre.
      */
-    private void putMinimap(Std140Builder ub, FrameSlot s, float dstYaw) {
+    private void putMinimap(Std140Builder ub, FrameSlot s) {
         float[] m = s.minimap;
         boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0;
         if (!on) {
@@ -1606,7 +1606,7 @@ public final class FrameGenerator {
         float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
         // The map inside the box's frame (about 4.5 GUI units at minimap scale 2; measured).
         float half = (box * 0.5f - 2.5f * m[5]) * gs;
-        float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstYaw - yawOf(s.viewRot)));
+        float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstCamYaw - s.camYaw));
         ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, 0f, 0f);
     }
 
@@ -2251,8 +2251,12 @@ public final class FrameGenerator {
         CameraRenderState cam = gr.gameRenderState().levelRenderState.cameraRenderState;
         c.pos.set(cam.pos.x, cam.pos.y, cam.pos.z);
         c.viewRot.set(cam.viewRotationMatrix);
+        c.camYaw = gr.mainCamera().yRot();
         c.firstPerson = cam.isFirstPerson;
-        c.hasMinimap = Compat.xaeroMinimapState(c.minimap);
+        // The map is turned as a picture of the GUI, so anything drawn over it (the F3 screen's text
+        // sits on top of it by default) would be turned with it: leave the minimap alone while F3 shows (the
+        // always-on entries, such as the fps line, are one line above it and stay).
+        c.hasMinimap = !Minecraft.getInstance().debugEntries.isOverlayVisible() && Compat.xaeroMinimapState(c.minimap);
         c.guiScale = Minecraft.getInstance().getWindow().getGuiScale();
         captureEntities(c, cam.isFirstPerson);
         if (frameProjCaptured) c.projBob.set(frameProj);
