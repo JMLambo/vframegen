@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.0-beta.10
+
 - **Low latency** frame generation no longer halves the real frame rate. It waited on the render
   thread before each real frame to space out its generated frames, which made every loop longer
   and the next wait longer still. On Vulkan the present thread now shows them at their time (as in
