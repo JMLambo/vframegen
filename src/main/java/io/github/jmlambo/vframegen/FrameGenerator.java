@@ -2379,23 +2379,30 @@ public final class FrameGenerator {
         if (slot < 0) return false;
         nextFrame = k;
         long t0 = System.nanoTime();
-        CommandEncoder encoder = draw.get();
-        if (VFrameGen.config().debugFrameLog) {
-            DebugCapture.sequenceFrame(outTex, "gen", String.format(Locale.ROOT, "f=%.3f (%s, pending %d) pos %.4f %.4f %.4f",
-                    lastGenF, where, slot, lastGenPos.x, lastGenPos.y, lastGenPos.z));
-        }
-        GpuTextureView shownView = genSrc != null ? motionBlur(encoder, outView, genSrc, genPos, dstViewRot, dstProj) : outView;
-        encoder.copyTextureToTexture(shownView.texture(), pendingTex[slot], 0, 0, 0, 0, 0, width, height);
-        long value = PresentQueue.nextTimelineValue();
-        ((com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder) ((com.mojang.renderpearl.frontend.FrontendCommandEncoder) encoder).backend())
-                .signalSemaphore(PresentQueue.timeline(), value, 0x10000L);
-        submittingGenerated = true;
+        boolean handedOff = false;
         try {
-            encoder.submit();
+            CommandEncoder encoder = draw.get();
+            if (VFrameGen.config().debugFrameLog) {
+                DebugCapture.sequenceFrame(outTex, "gen", String.format(Locale.ROOT, "f=%.3f (%s, pending %d) pos %.4f %.4f %.4f",
+                        lastGenF, where, slot, lastGenPos.x, lastGenPos.y, lastGenPos.z));
+            }
+            GpuTextureView shownView = genSrc != null ? motionBlur(encoder, outView, genSrc, genPos, dstViewRot, dstProj) : outView;
+            encoder.copyTextureToTexture(shownView.texture(), pendingTex[slot], 0, 0, 0, 0, 0, width, height);
+            long value = PresentQueue.nextTimelineValue();
+            ((com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder) ((com.mojang.renderpearl.frontend.FrontendCommandEncoder) encoder).backend())
+                    .signalSemaphore(PresentQueue.timeline(), value, 0x10000L);
+            submittingGenerated = true;
+            try {
+                encoder.submit();
+            } finally {
+                submittingGenerated = false;
+            }
+            PresentThread.deferPending(slot, value, k, of);
+            handedOff = true;
         } finally {
-            submittingGenerated = false;
+            // Drawing or submitting threw before the job was queued: nobody else owns the buffer.
+            if (!handedOff) PresentQueue.release(slot);
         }
-        PresentThread.deferPending(slot, value, k, of);
         long t1 = System.nanoTime();
         costSubmitNs += t1 - t0;
         genCostNs += t1 - t0;
