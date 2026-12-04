@@ -207,9 +207,21 @@ public final class PresentQueue {
             presentSemaphores = new long[images.length];
             VkSemaphoreCreateInfo binary = VkSemaphoreCreateInfo.calloc(stack).sType$Default();
             LongBuffer h = stack.mallocLong(1);
+            boolean semaphoresOk = true;
             for (int i = 0; i < images.length; i++) {
-                VK12.vkCreateSemaphore(device, binary, null, h);
+                if (VK12.vkCreateSemaphore(device, binary, null, h) != VK_SUCCESS) {
+                    semaphoresOk = false;
+                    break;
+                }
                 presentSemaphores[i] = h.get(0);
+            }
+            if (!semaphoresOk) {
+                // An incomplete set must never be used: keep the queue off (ready() needs images) until
+                // the next swapchain tries again.
+                for (long sem : presentSemaphores) if (sem != 0) VK12.vkDestroySemaphore(device, sem, null);
+                presentSemaphores = new long[0];
+                images = new long[0];
+                VFrameGen.LOGGER.warn("Present queue off: could not create the present semaphores for this swapchain");
             }
         }
         if (slotsNeedReset) resetSlots();
