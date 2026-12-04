@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Low latency** frame generation no longer halves the real frame rate. It waited on the render
+  thread before each real frame to space out its generated frames, which made every loop longer
+  and the next wait longer still. On Vulkan the present thread now shows them at their time (as in
+  interpolated mode) with no waiting; on OpenGL it only waits as long as the frame limiter would
+  have slept anyway. Like interpolated mode, it now caps real frames at refresh rate / multiplier
+  when no frame limit is set.
+
 - **OneClient**'s pause menu blur covers the whole screen with render scale or dynamic render scale
   on (it only covered the top left part).
 

@@ -179,6 +179,10 @@ public final class FrameGenerator {
     private double realDoneLagNs;          // from vanilla's present() returning to the GPU finishing it
     private com.mojang.renderpearl.api.commands.GpuFence realFence;
     private long limiterExitNs;
+    // How long the frame limiter sleeps per loop (smoothed): low-latency mode without the present
+    // thread may spend at most this much of the loop pacing its generated frames.
+    private long limiterEnterNs;
+    private double emaSleepNs;
     private boolean noAcquireAfterPresent;
     private boolean capture;
 
@@ -435,6 +439,7 @@ public final class FrameGenerator {
      * out here, each at its time.
      */
     public void beforeLimiterSleep(Minecraft mc, int limit) {
+        limiterEnterNs = System.nanoTime();
         if (!active() || !interpolated() || !genPlanned || presentThreadActive()) return;
         long nominal = 1_000_000_000L / Math.max(1, limit);
         long sleepEnd = limiterExitNs != 0 ? limiterExitNs + nominal : System.nanoTime();
@@ -539,8 +544,9 @@ public final class FrameGenerator {
 
     public int frameLimit(Minecraft mc, int limit) {
         if (limit < 260 || !active() || !VFrameGen.config().autoCap) return limit;
-        // Fixed multiplier: only interpolation needs the cap. Adaptive caps at the target in both modes.
-        if (!interpolated() && !VFrameGen.config().adaptive) return limit;
+        // Both modes are capped: generated frames past what the display can show are wasted (and with
+        // the present thread they queue up behind each other), and low-latency mode without the
+        // present thread paces its generated frames in the limiter's idle time.
         if (mc.level == null || mc.isPaused()) return limit;
         float refresh = VFrameGen.config().displayHz > 0 ? VFrameGen.config().displayHz : detectedRefreshHz(mc);
         int m = Math.clamp(VFrameGen.config().multiplier, 2, FrameGenConfig.MAX_MULTIPLIER);
@@ -574,6 +580,10 @@ public final class FrameGenerator {
     /** The frame limiter's sleep is over: the next loop starts. */
     public void afterLimiterSleep() {
         limiterExitNs = System.nanoTime();
+        if (limiterEnterNs != 0) {
+            long slept = limiterExitNs - limiterEnterNs;
+            if (slept >= 0 && slept < 250_000_000L) emaSleepNs += (slept - emaSleepNs) * 0.1;
+        }
     }
 
     private void showGenerated(Minecraft mc, boolean loopStart) {
@@ -1224,7 +1234,16 @@ public final class FrameGenerator {
         currentProjection(gr, state, cam, curProj);
         int m = framesPerReal(loopNs);
         if (m < 2) { skip("target"); return; }
-        long budget = (long) (emaLoopNs * 0.5);
+        // Generated frames go out before this loop's real frame renders, so every wait here delays
+        // the real frame. It used to wait up to half a loop, which made the loop longer, which made
+        // the next wait longer: real frames settled at about half their rate. Now:
+        // - present thread (Vulkan): no waiting at all. The frames are drawn at once and handed
+        //   over as generated frame k of m; the present thread shows each at its time after the
+        //   last real frame reached the screen, like interpolated mode's.
+        // - otherwise: wait only for as long as the frame limiter would have slept anyway.
+        boolean presentThread = presentThreadActive();
+        boolean queue = presentThread && PresentQueue.ready();
+        long budget = presentThread ? 0 : (long) Math.min(emaSleepNs, emaLoopNs * 0.5);
         capture = DebugCapture.begin();
         if (capture) {
             captureLog.setLength(0);
@@ -1235,7 +1254,7 @@ public final class FrameGenerator {
         Vector3d dstPos = null;
         for (int k = 1; k < m; k++) {
             double f = k / (double) m;
-            if (cfg.pacing == FrameGenConfig.Pacing.BALANCED && emaLoopNs > 0) {
+            if (!presentThread && budget > 0 && cfg.pacing == FrameGenConfig.Pacing.BALANCED && emaLoopNs > 0) {
                 budget -= waitUntil(lastRealPresentNs + (long) (emaLoopNs * f), budget);
             }
             dstPos = new Vector3d(a.pos).lerp(curPos, f);
@@ -1245,6 +1264,28 @@ public final class FrameGenerator {
             if (capture) {
                 captureLog.append(String.format(Locale.ROOT, "gen %d: f=%.3f, %.2f ms after the last real frame%n",
                         k, f, (System.nanoTime() - lastRealPresentNs) / 1e6));
+            }
+            final Vector3d pos = dstPos;
+            if (queue) {
+                // Keep the present thread about one real frame's worth deep (see generateAfterPresent).
+                if (PresentThread.queued() > m + 1) {
+                    statsSkips.merge("queue-full", m - k, Integer::sum);
+                    break;
+                }
+                if (!stageGenerated(mc, k, m, () -> renderPass(pos, a, null, 0f), "low latency")) {
+                    statsSkips.merge("no-buffer", m - k, Integer::sum);
+                    break;
+                }
+                continue;
+            }
+            if (presentThread) {
+                // The present below gives this loop's image away and takes another for the real
+                // frame: never wait for one, or the real frame waits for the generated frames.
+                if (!PresentThread.imageFree()) {
+                    statsSkips.merge("no-image", m - k, Integer::sum);
+                    break;
+                }
+                PresentThread.setNext(PresentThread.Kind.GENERATED, k, m);
             }
             boolean ok = presentGenerated(mc, surface, renderPass(dstPos, a, null, 0f), "low latency");
             if (capture) DebugCapture.save(outTex, k + "-generated");
@@ -2216,11 +2257,16 @@ public final class FrameGenerator {
      * buffer is free (all still waiting to be shown): the rest of the pair is skipped.
      */
     private boolean stageGenerated(Minecraft mc, int k, String where) {
+        return stageGenerated(mc, k, frames, () -> renderInterpolated(k / (double) frames), where);
+    }
+
+    /** As above, for generated frame k of `of`, drawn by draw (interpolated or low-latency). */
+    private boolean stageGenerated(Minecraft mc, int k, int of, java.util.function.Supplier<CommandEncoder> draw, String where) {
         int slot = PresentQueue.takeSlot();
         if (slot < 0) return false;
         nextFrame = k;
         long t0 = System.nanoTime();
-        CommandEncoder encoder = renderInterpolated(k / (double) frames);
+        CommandEncoder encoder = draw.get();
         if (VFrameGen.config().debugFrameLog) {
             DebugCapture.sequenceFrame(outTex, "gen", String.format(Locale.ROOT, "f=%.3f (%s, pending %d) pos %.4f %.4f %.4f",
                     lastGenF, where, slot, lastGenPos.x, lastGenPos.y, lastGenPos.z));
@@ -2236,7 +2282,7 @@ public final class FrameGenerator {
         } finally {
             submittingGenerated = false;
         }
-        PresentThread.deferPending(slot, value, k, frames);
+        PresentThread.deferPending(slot, value, k, of);
         long t1 = System.nanoTime();
         costSubmitNs += t1 - t0;
         genCostNs += t1 - t0;
