@@ -6,7 +6,8 @@
   turned with it, and the corners the turn uncovers showed the unturned picture as slanted seams: the
   turn now covers only the picture, and the corners are filled with the picture mirrored back in. The
   map is also left as it is while debug text (the F3 screen, or the fps line and VFrameGen's line under
-  it) is over it, so that text no longer turns with the map. With mods that cache or space out the HUD
+  it) is over it, so that text no longer turns with the map. A large square map that Xaero keeps north
+  locked (it does not rotate) is no longer turned either: the check used a different size than Xaero's. With mods that cache or space out the HUD
   (Polydium, Gnetum), the map picture in some real frames is older than the camera, so the map is turned
   only while the real frames' pictures are changing every frame (checked with a small read of the map).
   Gnetum's `xaerohud:hud` entry and `numberOfPasses` (and Polydium's `xaeroMinimapHudCache`) decide how
