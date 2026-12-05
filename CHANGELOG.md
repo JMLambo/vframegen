@@ -10,7 +10,7 @@
   the camera and with the lines' own motion, instead of stepping at the real frame rate. Kangetsu draws
   them over the finished frame like the HUD, so generated frames used to keep them where the real frame
   had them. On by default; toggle in the config, shown only with Kangetsu Lyrics installed (tested with
-  1.3.0). Only whole lines move: the beat animation of single words still updates on real frames, and the
+  1.3.0), in interpolated mode. HUD that stays in place (hotbar, minimap) is never moved with them. Only whole lines move: the beat animation of single words still updates on real frames, and the
   motion blur and vignette still treat the text as it was in the real frame.
 
 - **Xaero's Minimap**: generated frames turn the map by the change in the camera's own yaw (the angle

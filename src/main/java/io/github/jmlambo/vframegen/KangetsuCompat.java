@@ -24,7 +24,6 @@ public final class KangetsuCompat {
     private static Field current;
     private static Field trail;
     private static Field place;
-    private static Field index;
     private static Field height;
     private static Field at;
     private static Field lift;
@@ -69,14 +68,15 @@ public final class KangetsuCompat {
         float sc = Math.max(size.getFloat(p), 0.01f);
         float hw = (float) halfWidth.invoke(shown) * UNIT * sc;
         float hh = Math.max(height.getFloat(shown), 14f) * UNIT * sc * 0.5f;
-        // Ids below zero: never an entity's id.
-        ids[n] = -1 - index.getInt(shown);
+        // Ids below zero: never an entity's id. Per line object, not its lyric line number: a long
+        // line is split into chunks that share the number.
+        ids[n] = -1 - (System.identityHashCode(shown) & 0x3fffffff);
         pos[n * 3] = v.x;
         pos[n * 3 + 1] = v.y + lift.getFloat(p);
         pos[n * 3 + 2] = v.z;
         // Padded: words bounce and scale with the beat, and glow past their letters.
-        half[n * 2] = Math.min(hw + 0.25f, 6f);
-        half[n * 2 + 1] = Math.min(hh * 1.5f + 0.2f, 3f);
+        half[n * 2] = Math.min(hw * 1.15f + 0.4f, 6f);
+        half[n * 2 + 1] = Math.min(hh * 2f + 0.3f, 3f);
         return n + 1;
     }
 
@@ -87,7 +87,6 @@ public final class KangetsuCompat {
         current = acc(r.getDeclaredField("current"));
         trail = acc(r.getDeclaredField("TRAIL"));
         place = acc(shown.getDeclaredField("place"));
-        index = acc(shown.getDeclaredField("index"));
         height = acc(shown.getDeclaredField("height"));
         halfWidth = shown.getDeclaredMethod("halfWidth");
         halfWidth.setAccessible(true);

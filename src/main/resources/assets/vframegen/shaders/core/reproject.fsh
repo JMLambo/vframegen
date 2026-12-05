@@ -304,18 +304,43 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
 // taken by a line (vacated), the source's GUI is the old text: the warped world is shown there.
 // Lines (Ent slot 2 w > 5): slot 3 the output rectangle, slot 4 the source rectangle, slot 0/1 w the
 // screen motion.
+bool guiIn(sampler2D finalTex, sampler2D world, vec2 uv) {
+    vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
+    return max(diff.r, max(diff.g, diff.b)) > Params.x;
+}
+
+// HUD that stays put (hotbar, minimap, Kangetsu's own lyric bar): GUI at this spot in both real
+// frames. Lyric lines move, so they are never moved over it, it is never cleared as an old line, and
+// it is never moved as a line.
+bool staticHud(vec2 uv) {
+#ifdef INTERPOLATE
+    if (!guiIn(FinalA, WorldA, uv) || !guiIn(FinalB, WorldB, uv)) return false;
+    // ...and the same there: a lyric that hardly moved also covers this spot in both, in another colour.
+    vec3 d = abs(texture(FinalA, uv).rgb - texture(FinalB, uv).rgb);
+    return max(d.r, max(d.g, d.b)) < 0.02;
+#else
+    return true; // (no lines without a next frame)
+#endif
+}
+
 bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out vec2 lyricFrom, out bool vacated) {
     vacated = false;
     lyricFrom = uvDst;
     int n = int(fromB ? EntCount.y : EntCount.x);
+    if (n == 0 || staticHud(uvDst)) return false;
     for (int e = 0; e < n; e++) {
         if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) < 5.0) continue;
         vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
         vec4 srcRect = fromB ? EntB[e * 5 + 4] : EntA[e * 5 + 4];
+        // A line right next to the camera covers much of the screen: left as it is.
+        if ((rect.z - rect.x) * (rect.w - rect.y) > 0.25 || (srcRect.z - srcRect.x) * (srcRect.w - srcRect.y) > 0.25) continue;
         if (uvDst.x >= rect.x && uvDst.y >= rect.y && uvDst.x <= rect.z && uvDst.y <= rect.w) {
             vec2 from = uvDst - vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
-            vec3 diff = abs(texture(finalTex, from).rgb - texture(world, from).rgb);
-            if (max(diff.r, max(diff.g, diff.b)) > Params.x) {
+            // On a pixel's centre, as the GUI test reads it: between pixels the world and the final
+            // image (other resolutions, other filtering) differ on every detailed texture.
+            vec2 size = 1.0 / Params2.zw;
+            from = (floor(from * size) + 0.5) / size;
+            if (guiIn(finalTex, world, from) && !staticHud(from)) {
                 lyricFrom = from;
                 return true;
             }
@@ -503,6 +528,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     }
 #ifndef LOWRES
     if (lyric) c = overLyric(c, lyricFrom, finalTex, world);
+    // debugTint: lyric moved here blue, old lyric cleared green.
+    if (Params.y > 0.5 && lyric) c = mix(c, vec3(0.0, 0.3, 1.0), 0.5);
+    if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
 #endif
     w.color = c;
     return w;
