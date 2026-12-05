@@ -1661,8 +1661,10 @@ public final class FrameGenerator {
         float box = m[2] - x - (int) (20f * m[5]);
         float gs = s.guiScale;
         float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
-        // The map inside the box's frame (about 4.5 GUI units at minimap scale 2; measured).
-        float half = (box * 0.5f - 2.5f * m[5]) * gs;
+        // The picture inside the box's frame: the frame takes 4.5 * minimap scale off each side (measured at
+        // scale 2: box 75 GUI units, picture 114 px wide at GUI scale 2). Taking only 2.5 included the frame's own
+        // ring, which then turned with the map.
+        float half = (box * 0.5f - 4.5f * m[5]) * gs;
         float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstCamYaw - s.camYaw));
         ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, 0f, 0f);
     }
