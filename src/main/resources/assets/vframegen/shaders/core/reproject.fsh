@@ -362,7 +362,10 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             // image (other resolutions, other filtering) differ on every detailed texture.
             vec2 size = 1.0 / Params2.zw;
             from = (floor(from * size) + 0.5) / size;
-            if (guiIn(finalTex, world, from) && !staticHud(from)) {
+            // Off the source frame (a line coming in from the screen's edge): nothing was captured
+            // there, and clamping would smear the edge pixels into a stripe of text.
+            bool offSource = from.x < 0.0 || from.y < 0.0 || from.x > 1.0 || from.y > 1.0;
+            if (!offSource && guiIn(finalTex, world, from) && !staticHud(from)) {
                 lyricFrom = from;
                 return true;
             }
