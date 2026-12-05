@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Adaptive mode** no longer stops generating frames until you turn it off and on again. Its GPU
+  budget learns what a generated frame costs only while frames are generated, so one spike (joining
+  a world, switching mode) could hold generation near 1x for good. The learned cost now starts over
+  on a new world or mode switch, single samples are capped, and the estimate fades when nothing is
+  measured so frames are tried again.
+
 - **Low latency** generates frames again with Polydium (OneClient) on Vulkan. Polydium acquires the
   screen image only right before the blit, and low latency skipped every frame because it found
   none at the start of the loop. With the present thread on and its queue ready, it no longer needs one.
