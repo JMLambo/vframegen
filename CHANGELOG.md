@@ -9,6 +9,8 @@
   it) is over it, so that text no longer turns with the map. With mods that cache or space out the HUD
   (Polydium, Gnetum), the map picture in some real frames is older than the camera, so the map is turned
   only while the real frames' pictures are changing every frame (checked with a small read of the map).
+  Gnetum's `xaerohud:hud` entry and `numberOfPasses` (and Polydium's `xaeroMinimapHudCache`) decide how
+  often the map is redrawn: with them caching it, the map stays still in generated frames.
 
 - **Polydium** (OneClient): frame generation no longer depends on the order the mods load in. Polydium
   skips vanilla's present call when it shows the frame from its own present thread, and VFrameGen's
