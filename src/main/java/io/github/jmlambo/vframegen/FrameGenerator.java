@@ -370,7 +370,7 @@ public final class FrameGenerator {
     }
 
     // What adaptive mode's learned state belongs to: a new world or a mode switch starts it over.
-    private Object adaptiveLevel;
+    private java.lang.ref.WeakReference<Object> adaptiveLevel = new java.lang.ref.WeakReference<>(null);
     private FrameGenConfig.Mode adaptiveMode;
 
 
@@ -1121,8 +1121,8 @@ public final class FrameGenerator {
         FrameGenConfig cfg = VFrameGen.config();
         if (!cfg.adaptive) return Math.clamp(cfg.multiplier, 2, FrameGenConfig.MAX_MULTIPLIER);
         net.minecraft.client.multiplayer.ClientLevel level = Minecraft.getInstance().level;
-        if (level != adaptiveLevel || cfg.mode != adaptiveMode) {
-            adaptiveLevel = level;
+        if (level != adaptiveLevel.get() || cfg.mode != adaptiveMode) {
+            adaptiveLevel = new java.lang.ref.WeakReference<>(level);
             adaptiveMode = cfg.mode;
             resetAdaptiveBudget();
         }
@@ -1982,13 +1982,14 @@ public final class FrameGenerator {
             if (t0.isEmpty() || t1.isEmpty()) return;
             gpuTimers.poll();
             pool.close();
-            long pass = Math.clamp(t1.getAsLong() - t0.getAsLong(), 0L, COST_SAMPLE_MAX_NS);
+            long pass = Math.max(0, t1.getAsLong() - t0.getAsLong());
             gpuPassNs += pass;
             gpuPassCount++;
             if (gpuPassStale > 0) gpuPassStale--; // measured before invalidate(): the old workload
             else {
                 costSampleNs = System.nanoTime();
-                gpuPassAvgNs = gpuPassAvgNs <= 0 ? pass : gpuPassAvgNs + (pass - gpuPassAvgNs) * 0.05;
+                long sample = Math.min(pass, COST_SAMPLE_MAX_NS); // raw pass stays in the stats
+                gpuPassAvgNs = gpuPassAvgNs <= 0 ? sample : gpuPassAvgNs + (sample - gpuPassAvgNs) * 0.05;
             }
         }
     }
