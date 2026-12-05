@@ -1250,7 +1250,10 @@ public final class FrameGenerator {
         // The present queue draws into images of its own: only the other ways of presenting need this
         // loop's swapchain image. (Polydium acquires it only right before the blit, so it is never
         // there yet at this point.)
-        if (!(presentThreadActive() && PresentQueue.ready()) && !surface.isAcquired()) { skip("not-acquired"); return; }
+        // Decided once: the same answer must pick the path below, or a queue that went away in
+        // between would blit to an image this loop never acquired.
+        final boolean queue = presentThreadActive() && PresentQueue.ready();
+        if (!queue && !surface.isAcquired()) { skip("not-acquired"); return; }
 
         GameRenderer gr = mc.gameRenderer;
         GameRenderState state = gr.gameRenderState();
@@ -1282,7 +1285,6 @@ public final class FrameGenerator {
         //   last real frame reached the screen, like interpolated mode's.
         // - otherwise: wait only for as long as the frame limiter would have slept anyway.
         boolean presentThread = presentThreadActive();
-        boolean queue = presentThread && PresentQueue.ready();
         long budget = presentThread ? 0 : (long) Math.min(idleNs, emaLoopNs * 0.5);
         capture = DebugCapture.begin();
         if (capture) {
