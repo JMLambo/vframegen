@@ -1247,7 +1247,10 @@ public final class FrameGenerator {
         if (mc.isPaused()) { skip("paused"); return; }
         if (cfg.disableWhileScreenOpen && mc.gui.screen() != null) { skip("screen"); return; }
         GpuSurface surface = mc.windowSurface();
-        if (!surface.isAcquired()) { skip("not-acquired"); return; }
+        // The present queue draws into images of its own: only the other ways of presenting need this
+        // loop's swapchain image. (Polydium acquires it only right before the blit, so it is never
+        // there yet at this point.)
+        if (!(presentThreadActive() && PresentQueue.ready()) && !surface.isAcquired()) { skip("not-acquired"); return; }
 
         GameRenderer gr = mc.gameRenderer;
         GameRenderState state = gr.gameRenderState();

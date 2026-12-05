@@ -195,6 +195,9 @@ Frame generation makes motion smoother; it does not make the game itself run fas
 - **Controlify**: optional. It adds controller bindings for the toggle and the debug capture.
 - **Reflex**: works with the present thread, and recommended: it noticeably cuts input lag with
   frame generation on.
+- **Polydium** (installed with OneClient): keep VFrameGen's present thread on. With VSync off on
+  Vulkan, Polydium acquires the screen image only right before the blit and shows frames from a
+  present thread of its own, so with VFrameGen's present thread off nothing is generated.
 
 ## Presets
 
