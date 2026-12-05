@@ -1696,9 +1696,31 @@ public final class FrameGenerator {
                     }
                     ub.putVec4(x0, y0, z0, su);
                     ub.putVec4(x1, y1, z1, sv);
-                    ub.putVec4(mx, my, mz, rot);
+                    // A lyric line: w 10 marks it (no turn is that large); its last vec4 is its rectangle
+                    // in the source, where the old text is (reproject.fsh lyricAt).
+                    ub.putVec4(mx, my, mz, lyric ? 10f : rot);
                     ub.putVec4(rx0, ry0, rx1, ry1);
-                    ub.putVec4(ox, oy, oz, lyric ? 1f : 0f);
+                    if (lyric) {
+                        float sx0 = 2f, sy0 = 2f, sx1 = -1f, sy1 = -1f;
+                        boolean front = true;
+                        for (int k = 0; k < 8; k++) {
+                            org.joml.Vector4f c = srcViewProj.transform(entCorner.set(
+                                    (k & 1) == 0 ? x0 : x1, (k & 2) == 0 ? y0 : y1, (k & 4) == 0 ? z0 : z1, 1f));
+                            if (c.w <= 1.0e-4f) {
+                                front = false;
+                                break;
+                            }
+                            float u = c.x / c.w * 0.5f + 0.5f, v = c.y / c.w * 0.5f + 0.5f;
+                            sx0 = Math.min(sx0, u);
+                            sy0 = Math.min(sy0, v);
+                            sx1 = Math.max(sx1, u);
+                            sy1 = Math.max(sy1, v);
+                        }
+                        if (front) ub.putVec4(sx0, sy0, sx1, sy1);
+                        else ub.putVec4(2f, 2f, -1f, -1f);
+                    } else {
+                        ub.putVec4(ox, oy, oz, 0f);
+                    }
                 }
                 n++;
             }
