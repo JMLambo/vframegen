@@ -7,6 +7,7 @@
   hook around that call then never ran in setups where VFrameGen's mixin was applied first, so
   nothing was generated. VFrameGen's hooks around the frame's blit and present now always enclose
   other mods' wrappers.
+
 - The **vignette** (darkened screen edges) no longer flickers with Gnetum (OneClient). Gnetum draws
   the HUD in layers on only some frames, so the vignette was drawn on one frame in a few. The last
   vignette is now kept for half a second after vanilla last drew it.
