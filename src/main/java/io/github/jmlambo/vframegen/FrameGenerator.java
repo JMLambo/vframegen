@@ -110,6 +110,10 @@ public final class FrameGenerator {
     // start of a loop (present thread off) keep the previous real frame's vignette.
     private boolean vignetteOn;
     private boolean vignetteNext;
+    // A mod that caches the HUD in layers (Gnetum) draws the vignette on only some loops, so the
+    // last vignette is kept this long instead of vanishing on the loops that skip it.
+    private static final long VIGNETTE_HOLD_NS = 500_000_000L;
+    private long vignetteLastNs;
     private int vignetteNextArgb;
     private boolean vignetteLogged;
     private float vignetteR, vignetteG, vignetteB;
@@ -794,11 +798,18 @@ public final class FrameGenerator {
                     "newest frame directly, pos %.4f %.4f %.4f (held was %s)", f.pos.x, f.pos.y, f.pos.z, heldBefore == null ? "none" : "dropped"));
         }
         // This loop's GUI has been extracted: its vignette (or none) applies from this real frame on.
-        vignetteOn = vignetteNext;
+        long vignetteNow = System.nanoTime();
+        if (vignetteNext) {
+            vignetteOn = true;
+            vignetteLastNs = vignetteNow;
+            vignetteR = ((vignetteNextArgb >> 16) & 0xFF) / 255f;
+            vignetteG = ((vignetteNextArgb >> 8) & 0xFF) / 255f;
+            vignetteB = (vignetteNextArgb & 0xFF) / 255f;
+        } else if (vignetteOn && vignetteNow - vignetteLastNs > VIGNETTE_HOLD_NS) {
+            // Not drawn for a while: switched off, or the GUI is hidden.
+            vignetteOn = false;
+        }
         vignetteNext = false;
-        vignetteR = ((vignetteNextArgb >> 16) & 0xFF) / 255f;
-        vignetteG = ((vignetteNextArgb >> 8) & 0xFF) / 255f;
-        vignetteB = (vignetteNextArgb & 0xFF) / 255f;
         return blurReal(shownView, vanillaView);
     }
 
@@ -2435,7 +2446,7 @@ public final class FrameGenerator {
         c.fixedMaskValid = false;
         try {
             // Only what reads it needs it: motion blur, the vignette and the F3 crosshair.
-            if (VFrameGen.config().motionBlur || vignetteNext || crosshairOn) buildFixedMask(c);
+            if (VFrameGen.config().motionBlur || vignetteNext || vignetteOn || crosshairOn) buildFixedMask(c);
         } catch (RuntimeException e) {
             fail(e);
         }
