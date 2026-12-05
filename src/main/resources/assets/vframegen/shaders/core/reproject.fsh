@@ -123,7 +123,7 @@ vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
-        if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) continue; // a lyric line: GUI, see lyricUv
+        if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) continue; // a lyric line: GUI, see guiLookup
         vec3 lo = fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz;
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
         if (all(greaterThanEqual(p, lo)) && all(lessThanEqual(p, hi))) {
@@ -296,23 +296,34 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     return Out.z > 0.5 ? catmullRom(world, uv) : texture(world, uv).rgb;
 }
 
-// Where to read the GUI image for output pixel uvDst: inside the minimap, turned with the camera.
+vec2 minimapUv(vec2 uvDst, bool fromB);
+
 // Kangetsu Lyrics draws its lyrics in the world as GUI (over the finished frame, at the place in the
 // world each line is). A generated frame takes the GUI from its source as it was, so the lines would
-// only move on real frames. Inside a line's rectangle in the output, read the source's GUI where the
-// line was: the line slides with its own motion and the camera's. Outside the text the source shows
-// no GUI there, so the world is warped as usual (also where the line was).
-vec2 lyricUv(vec2 uvDst, bool fromB) {
+// only move on real frames. Inside a line's rectangle in the output, the GUI is read where the line
+// was (when the source shows GUI there; other HUD in the rectangle stays where it is). Where the line
+// was in the source, and is no longer, the source's GUI there is the old text: vacated is set and the
+// caller treats the pixel as world, so the text is not shown twice. Returns where to read the GUI.
+vec2 guiLookup(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out bool vacated) {
+    vacated = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int e = 0; e < n; e++) {
         if ((fromB ? EntB[e * 5 + 4].w : EntA[e * 5 + 4].w) < 0.5) continue;
         vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
-        if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
-        return uvDst - vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+        vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+        if (uvDst.x >= rect.x && uvDst.y >= rect.y && uvDst.x <= rect.z && uvDst.y <= rect.w) {
+            vec2 from = minimapUv(uvDst - motion, fromB);
+            vec3 diff = abs(texture(finalTex, from).rgb - texture(world, from).rgb);
+            if (max(diff.r, max(diff.g, diff.b)) > Params.x) return from;
+            continue;
+        }
+        vec2 srcLo = rect.xy - motion, srcHi = rect.zw - motion;
+        if (uvDst.x >= srcLo.x && uvDst.y >= srcLo.y && uvDst.x <= srcHi.x && uvDst.y <= srcHi.y) vacated = true;
     }
-    return uvDst;
+    return minimapUv(uvDst, fromB);
 }
 
+// Where to read the GUI image for output pixel uvDst: inside the minimap, turned with the camera.
 vec2 minimapUv(vec2 uvDst, bool fromB) {
     vec4 m = fromB ? MapB : MapA;
     if (m.w < 0.5) return uvDst;
@@ -336,14 +347,15 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
-    vec2 guiUv = minimapUv(lyricUv(uvDst, fromB), fromB);
+    bool vacated;
+    vec2 guiUv = guiLookup(uvDst, finalTex, world, fromB, vacated);
     vec3 finalPx = texture(finalTex, guiUv).rgb;
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
     // The GUI against the world behind it at the same spot (the minimap's turned one).
     vec3 diff = abs(finalPx - texture(world, guiUv).rgb);
-    if (max(diff.r, max(diff.g, diff.b)) > Params.x) {
+    if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) {
         w.color = finalPx;
         w.reason = R_GUI;
         return w;
@@ -501,9 +513,10 @@ bool isFixed(int reason) {
 bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
 #ifndef LOWRES
     // The GUI where warp() reads it (the minimap turned with the camera).
-    vec2 guiUv = minimapUv(lyricUv(uvDst, fromB), fromB);
+    bool vacated;
+    vec2 guiUv = guiLookup(uvDst, finalTex, world, fromB, vacated);
     vec3 diff = abs(texture(finalTex, guiUv).rgb - texture(world, guiUv).rgb);
-    if (max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
+    if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
     return (flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.g > 0.5);
