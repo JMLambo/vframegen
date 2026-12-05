@@ -63,6 +63,8 @@
   "vframegen.config.antiAliasing.smaa": "SMAA",
   "vframegen.config.opticalFlow": "Optical flow (beta)",
   "vframegen.config.entityRotation": "Follow mobs turning (experimental)",
+  "vframegen.config.kangetsuLyricMotion": "Move Kangetsu lyrics smoothly",
+  "vframegen.config.kangetsuLyricMotion.tooltip": "Generated frames move the lyrics Kangetsu Lyrics draws in the world along their own path, so they move as smoothly as the world. Off: they only move on real frames.",
   "vframegen.config.xaeroMinimapRotation": "Turn Xaero's minimap smoothly",
   "vframegen.config.xaeroMinimapRotation.tooltip": "Generated frames turn Xaero's rotating minimap with the camera, so it turns as smoothly as the world. Off: it only updates on real frames. Icons on the map turn with it.",
   "vframegen.config.entityRotation.tooltip": "Experimental. Generated frames also turn moving mobs with their body, not only move them. Heads and legs are not followed. Uses the game's own body rotation, so it works with model mods such as Entity Model Features. In tests it made no visible difference yet.",

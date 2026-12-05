@@ -123,6 +123,7 @@ vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
+        if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line: GUI, see lyricAt
         vec3 lo = fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz;
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
         if (all(greaterThanEqual(p, lo)) && all(lessThanEqual(p, hi))) {
@@ -295,6 +296,95 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     return Out.z > 0.5 ? catmullRom(world, uv) : texture(world, uv).rgb;
 }
 
+// Kangetsu Lyrics draws its lyrics in the world as GUI (over the finished frame, at the place in the
+// world each line is). A generated frame takes the GUI from its source as it was, so the lines would
+// only move on real frames. They are handled as a layer of their own instead: inside a line's
+// rectangle in the output, where the source shows GUI at the line's old spot, the lyric is laid over
+// the warped world (lyricFrom: where to read it). Inside the line's rectangle in the source and not
+// taken by a line (vacated), the source's GUI is the old text: the warped world is shown there.
+// Lines (Ent slot 2 w > 5): slot 3 the output rectangle, slot 4 the source rectangle, slot 0/1 w the
+// screen motion.
+bool guiIn(sampler2D finalTex, sampler2D world, vec2 uv) {
+    vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
+    return max(diff.r, max(diff.g, diff.b)) > Params.x;
+}
+
+// HUD that stays put (hotbar, minimap, Kangetsu's own lyric bar): GUI at this spot in both real
+// frames. Lyric lines move, so they are never moved over it, it is never cleared as an old line, and
+// it is never moved as a line.
+bool staticHud(vec2 uv) {
+#ifdef INTERPOLATE
+    if (!guiIn(FinalA, WorldA, uv) || !guiIn(FinalB, WorldB, uv)) return false;
+    // ...and the same there: a lyric that hardly moved also covers this spot in both, in another colour.
+    vec3 d = abs(texture(FinalA, uv).rgb - texture(FinalB, uv).rgb);
+    return max(d.r, max(d.g, d.b)) < 0.02;
+#else
+    return true; // (no lines without a next frame)
+#endif
+}
+
+bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out vec2 lyricFrom, out bool vacated) {
+    vacated = false;
+    lyricFrom = uvDst;
+    int n = int(fromB ? EntCount.y : EntCount.x);
+    // Lines come last in the list (captureEntities): none without one in the last place. The common
+    // case (no Kangetsu, or no lyrics shown) ends here, before any texture read.
+    if (n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0) return false;
+    bool hudChecked = false;
+    for (int e = 0; e < n; e++) {
+        if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) < 5.0) continue;
+        vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
+        vec4 srcRect = fromB ? EntB[e * 5 + 4] : EntA[e * 5 + 4];
+        // A line right next to the camera covers much of the screen: left as it is.
+        if ((rect.z - rect.x) * (rect.w - rect.y) > 0.25 || (srcRect.z - srcRect.x) * (srcRect.w - srcRect.y) > 0.25) continue;
+        bool inDst = uvDst.x >= rect.x && uvDst.y >= rect.y && uvDst.x <= rect.z && uvDst.y <= rect.w;
+        bool inSrc = uvDst.x >= srcRect.x && uvDst.y >= srcRect.y && uvDst.x <= srcRect.z && uvDst.y <= srcRect.w;
+        if (!inDst && !inSrc) continue;
+        // Texture reads only inside a line's rectangles: HUD that stays put is never touched.
+        if (!hudChecked) {
+            if (staticHud(uvDst)) return false;
+            hudChecked = true;
+        }
+        if (inDst) {
+            // Around the line's anchor (its centre): where it is in the output and in the source (the
+            // output's minus the screen motion), scaled by how much larger its box is in the source.
+            // The anchor, not the box's rectangle: the box has depth, and its rectangle's middle shifts
+            // differently from the text's own during a strafe.
+            vec3 lo = fromB ? EntB[e * 5].xyz : EntA[e * 5].xyz;
+            vec3 hi = fromB ? EntB[e * 5 + 1].xyz : EntA[e * 5 + 1].xyz;
+            vec3 mv = fromB ? EntB[e * 5 + 2].xyz : EntA[e * 5 + 2].xyz;
+            vec4 anchor = (fromB ? BDstViewProj : ADstViewProj) * vec4((lo + hi) * 0.5 + mv, 1.0);
+            vec2 dstAnchor = anchor.w > 1.0e-4 ? anchor.xy / anchor.w * 0.5 + 0.5 : (rect.xy + rect.zw) * 0.5;
+            vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+            vec2 scale = (srcRect.zw - srcRect.xy) / max(rect.zw - rect.xy, vec2(1.0e-6));
+            vec2 from = dstAnchor - motion + (uvDst - dstAnchor) * scale;
+            // On a pixel's centre, as the GUI test reads it: between pixels the world and the final
+            // image (other resolutions, other filtering) differ on every detailed texture.
+            vec2 size = 1.0 / Params2.zw;
+            from = (floor(from * size) + 0.5) / size;
+            // Off the source frame (a line coming in from the screen's edge): nothing was captured
+            // there, and clamping would smear the edge pixels into a stripe of text.
+            bool offSource = from.x < 0.0 || from.y < 0.0 || from.x > 1.0 || from.y > 1.0;
+            if (!offSource && guiIn(finalTex, world, from) && !staticHud(from)) {
+                lyricFrom = from;
+                return true;
+            }
+        }
+        if (inSrc) vacated = true;
+    }
+    return false;
+}
+
+// The lyric laid over the warped world c: what the GUI added at its old spot, added to the world here
+// (faint glow and backdrops tint the right background), and the source's own pixel where the text is
+// solid (an added difference would carry the old background's colour into it).
+vec3 overLyric(vec3 c, vec2 from, sampler2D finalTex, sampler2D world) {
+    vec3 f = texture(finalTex, from).rgb;
+    vec3 d = f - texture(world, from).rgb;
+    float k = smoothstep(0.15, 0.45, max(abs(d.r), max(abs(d.g), abs(d.b))));
+    return mix(clamp(c + d, 0.0, 1.0), f, k);
+}
+
 // Where to read the GUI image for output pixel uvDst: inside the minimap, turned with the camera.
 vec2 minimapUv(vec2 uvDst, bool fromB) {
     vec4 m = fromB ? MapB : MapA;
@@ -323,10 +413,14 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec3 finalPx = texture(finalTex, guiUv).rgb;
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
+    bool lyric = false;
+    vec2 lyricFrom = uvDst;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
+    bool vacated;
+    lyric = lyricAt(uvDst, finalTex, world, fromB, lyricFrom, vacated);
     // The GUI against the world behind it at the same spot (the minimap's turned one).
     vec3 diff = abs(finalPx - texture(world, guiUv).rgb);
-    if (max(diff.r, max(diff.g, diff.b)) > Params.x) {
+    if (!lyric && !vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) {
         w.color = finalPx;
         w.reason = R_GUI;
         return w;
@@ -336,6 +430,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec2 m = texture(mask, uvDst).rg;
     if ((flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.g > 0.5)) {
         w.color = worldPx;
+#ifndef LOWRES
+        // The lyrics are drawn over the held item as well.
+        if (lyric) w.color = overLyric(worldPx, lyricFrom, finalTex, world);
+#endif
         w.reason = flags.x > 0.5 ? R_HAND : R_LOCKED;
         return w;
     }
@@ -367,6 +465,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         int seedCount = 0;
         int ents = int(fromB ? EntCount.y : EntCount.x);
         for (int e = 0; e < ents && seedCount < 4; e++) {
+            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
             if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
@@ -456,6 +555,17 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                   + sceneColor(world, noHand, mask, uv - vec2(0.0, px.y), flags);
         c = clamp(c + (c - blur * 0.25) * Params.z, 0.0, 1.0);
     }
+#ifndef LOWRES
+    if (lyric) {
+        c = overLyric(c, lyricFrom, finalTex, world);
+        // The lyric is as good as GUI: a miss of the world warp behind it must not replace the text
+        // with another frame's world (main()).
+        w.reason = R_GUI;
+    }
+    // debugTint: lyric moved here blue, old lyric cleared green.
+    if (Params.y > 0.5 && lyric) c = mix(c, vec3(0.0, 0.3, 1.0), 0.5);
+    if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
+#endif
     w.color = c;
     return w;
 }
@@ -483,9 +593,13 @@ bool isFixed(int reason) {
 bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
 #ifndef LOWRES
     // The GUI where warp() reads it (the minimap turned with the camera).
+    // A lyric line here: warp() lays it over the world (at full resolution, after a render scale).
+    bool vacated;
+    vec2 lyricFrom;
+    if (lyricAt(uvDst, finalTex, world, fromB, lyricFrom, vacated)) return true;
     vec2 guiUv = minimapUv(uvDst, fromB);
     vec3 diff = abs(texture(finalTex, guiUv).rgb - texture(world, guiUv).rgb);
-    if (max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
+    if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
     return (flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.g > 0.5);
