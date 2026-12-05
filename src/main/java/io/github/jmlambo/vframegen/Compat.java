@@ -231,7 +231,7 @@ public final class Compat {
     private static boolean xaeroLookupFailed;
     private static Object xaeroModule;
     private static java.lang.reflect.Method xaeroCurrentSession, xaeroProcessor, xaeroZoom, xaeroEnlarged, xaeroRenderState,
-            xaeroSize, xaeroMinimapScale, xaeroNorthLocked, xaeroConfigs, xaeroClientConfig, xaeroEffective;
+            xaeroSize, xaeroProcessorSize, xaeroMinimapScale, xaeroNorthLocked, xaeroConfigs, xaeroClientConfig, xaeroEffective;
     private static Object xaeroShapeOption;
 
     static boolean xaeroMinimapLoaded() {
@@ -254,6 +254,7 @@ public final class Compat {
                 xaeroProcessor = session.getMethod("getProcessor");
                 Class<?> processor = Class.forName("xaero.common.minimap.MinimapProcessor");
                 xaeroZoom = processor.getMethod("getMinimapZoom");
+                xaeroProcessorSize = processor.getMethod("getMinimapSize");
                 xaeroEnlarged = processor.getMethod("isEnlargedMap");
                 xaeroRenderState = processor.getMethod("getRenderState");
                 Class<?> state = Class.forName("xaero.hud.minimap.render.MinimapPipRenderState");
@@ -287,7 +288,9 @@ public final class Compat {
             // As Xaero decides it when drawing (MinimapRenderer.renderMinimap): from the size and shape.
             Object mod = Class.forName("xaero.common.HudMod").getField("INSTANCE").get(null);
             Object shape = xaeroEffective.invoke(xaeroClientConfig.invoke(xaeroConfigs.invoke(mod)), xaeroShapeOption);
-            out[9] = (Boolean) xaeroNorthLocked.invoke(null, (int) out[6] / 2, (Integer) shape) ? 1f : 0f;
+            // Exactly the call Xaero makes (MinimapRenderer.renderMinimap): the processor's own size over 2 (the
+            // pip state's size is not the same number, and a large square map is north locked from 180 up).
+            out[9] = (Boolean) xaeroNorthLocked.invoke(null, (Integer) xaeroProcessorSize.invoke(processor) / 2, (Integer) shape) ? 1f : 0f;
             return true;
         } catch (Throwable t) {
             xaeroLookupFailed = true;
