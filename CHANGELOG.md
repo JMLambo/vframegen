@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Polydium** (OneClient): frame generation no longer depends on the order the mods load in. Polydium
+  skips vanilla's present call when it shows the frame from its own present thread, and VFrameGen's
+  hook around that call then never ran in setups where VFrameGen's mixin was applied first, so
+  nothing was generated. VFrameGen's hooks around the frame's blit and present now always enclose
+  other mods' wrappers.
+
 - **Adaptive mode** no longer stops generating frames until you turn it off and on again. Its GPU
   budget learns what a generated frame costs only while frames are generated, so one spike (joining
   a world, switching mode) could hold generation near 1x for good. The learned cost now starts over
