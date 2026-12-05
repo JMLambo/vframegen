@@ -14,7 +14,13 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /** Hooks into the main loop's frame: loop start, what gets blitted and presented, the frame limiter. */
-@Mixin(Minecraft.class)
+// Priority above the default (1000) so that our wrappers around the frame's blit and present
+// calls apply after, and therefore enclose, other mods' wrappers of the same calls: Polydium
+// skips vanilla's present() when it hands the frame to its own present thread, and a wrapper of
+// ours inside its wrapper never ran, so no real frame was ever counted or followed by generated
+// frames. (Which mod's mixin applies first depends on the load order, which differs between a
+// dev client and a launcher's instance.)
+@Mixin(value = Minecraft.class, priority = 1500)
 public abstract class MinecraftMixin {
     private static final String ACQUIRE = "Lcom/mojang/renderpearl/api/device/GpuSurface;acquireNextTexture()V";
     private static final String BLIT = "Lcom/mojang/renderpearl/api/device/GpuSurface;blitFromTexture(Lcom/mojang/renderpearl/api/commands/CommandEncoder;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V";
