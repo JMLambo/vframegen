@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Low latency** generates frames again with Polydium (OneClient) on Vulkan. Polydium acquires the
+  screen image only right before the blit, and low latency skipped every frame because it found
+  none at the start of the loop. With the present thread on and its queue ready, it no longer needs one.
+
 - **Minecraft 26.4**: VFrameGen now builds for and runs on Minecraft 26.4 (release candidate 1 so far).
   The 26.3 version continues on the `26.3` branch.
 
