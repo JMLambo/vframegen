@@ -395,9 +395,11 @@ vec2 minimapUv(vec2 uvDst, bool fromB) {
     if (abs(d.x) > m.z || abs(d.y) > m.z || dot(d, d) < m2.y * m2.y) return uvDst;
     float c = cos(m2.x), s = sin(m2.x);
     vec2 src = m.xy + vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
-    // Turned past the map's edge (its corners): that would read the frame around it.
-    if (abs(src.x - m.x) > m.z || abs(src.y - m.y) > m.z) return uvDst;
-    return src / size;
+    // Turned past the map's edge (its corners): there is no picture there. Mirror the picture back in
+    // instead of reading the frame around it (or the unturned picture, which showed as a seam).
+    vec2 q = src - m.xy;
+    q = sign(q) * (m.z - abs(m.z - abs(q)));
+    return (m.xy + q) / size;
 }
 
 Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand, sampler2D finalTex,

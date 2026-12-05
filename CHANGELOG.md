@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Xaero's Minimap**: the map no longer shakes on fast turns. The corners the turn uncovers are filled
+  with the picture mirrored back in instead of the unturned picture, which left slanted seams, and the
+  map is left as it is while debug text (the F3 screen, or the fps line and VFrameGen's line under
+  it) is over it, so that text no longer turns with the map.
+
 - **Polydium** (OneClient): frame generation no longer depends on the order the mods load in. Polydium
   skips vanilla's present call when it shows the frame from its own present thread, and VFrameGen's
   hook around that call then never ran in setups where VFrameGen's mixin was applied first, so
