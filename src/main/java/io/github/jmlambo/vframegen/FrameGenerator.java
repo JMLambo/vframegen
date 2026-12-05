@@ -138,7 +138,15 @@ public final class FrameGenerator {
     // copies, presents and other programs' GPU work (a screen recorder) the pass timer can't see.
     private double genWallAvgNs;
 
+    // Last time either cost average got a sample; the budget decays them when none comes (below).
+    private long costSampleNs;
+    // No single sample may be worth more than this: a bad timestamp or a one-off stall (a world
+    // loading) must not push the budget to "no generated frames" for long.
+    private static final long COST_SAMPLE_MAX_NS = 50_000_000L;
+
     private void noteGenWall(long ns) {
+        ns = Math.min(ns, COST_SAMPLE_MAX_NS);
+        costSampleNs = System.nanoTime();
         genWallAvgNs = genWallAvgNs <= 0 ? ns : genWallAvgNs + (ns - genWallAvgNs) * 0.05;
     }
     private final Map<String, RenderPipeline> pipelines = new HashMap<>();
@@ -344,10 +352,26 @@ public final class FrameGenerator {
         sliding = false;
         minSlackMs = Double.MAX_VALUE;
         // A settings change can change what a generated frame costs: measure it again.
+        resetAdaptiveBudget();
+    }
+
+    /**
+     * Forget what adaptive mode learned (the cost of a generated frame, the drop ceiling, the
+     * carry). They are only updated while frames are generated, so a bad estimate (a spike while a
+     * world loaded) that held generation near 1x was never corrected: adaptive mode stayed off
+     * until a settings change called this.
+     */
+    private void resetAdaptiveBudget() {
         gpuPassAvgNs = 0;
         genWallAvgNs = 0;
         gpuPassStale = gpuTimers.size();
+        dropCeiling = FrameGenConfig.ADAPTIVE_MAX_MULTIPLIER;
+        adaptiveCarry = 0;
     }
+
+    // What adaptive mode's learned state belongs to: a new world or a mode switch starts it over.
+    private Object adaptiveLevel;
+    private FrameGenConfig.Mode adaptiveMode;
 
 
     /** Frames are shown by {@link PresentThread} (Vulkan): no cap, no sleeping on the render thread. */
@@ -1096,6 +1120,18 @@ public final class FrameGenerator {
     private int framesPerReal(long intervalNs) {
         FrameGenConfig cfg = VFrameGen.config();
         if (!cfg.adaptive) return Math.clamp(cfg.multiplier, 2, FrameGenConfig.MAX_MULTIPLIER);
+        net.minecraft.client.multiplayer.ClientLevel level = Minecraft.getInstance().level;
+        if (level != adaptiveLevel || cfg.mode != adaptiveMode) {
+            adaptiveLevel = level;
+            adaptiveMode = cfg.mode;
+            resetAdaptiveBudget();
+        }
+        // Nothing measures the cost while (almost) no frames are generated, so a high estimate
+        // would hold them off for good: with no sample for a second, let it fade so they are tried.
+        if (costSampleNs != 0 && System.nanoTime() - costSampleNs > 1_000_000_000L) {
+            gpuPassAvgNs *= 0.98;
+            genWallAvgNs *= 0.98;
+        }
         double most = adaptiveCeiling();
         if (intervalNs > 0 && intervalNs < 250_000_000L) {
             adaptiveIntervalNs = adaptiveIntervalNs <= 0 ? intervalNs
@@ -1946,11 +1982,14 @@ public final class FrameGenerator {
             if (t0.isEmpty() || t1.isEmpty()) return;
             gpuTimers.poll();
             pool.close();
-            long pass = Math.max(0, t1.getAsLong() - t0.getAsLong());
+            long pass = Math.clamp(t1.getAsLong() - t0.getAsLong(), 0L, COST_SAMPLE_MAX_NS);
             gpuPassNs += pass;
             gpuPassCount++;
             if (gpuPassStale > 0) gpuPassStale--; // measured before invalidate(): the old workload
-            else gpuPassAvgNs = gpuPassAvgNs <= 0 ? pass : gpuPassAvgNs + (pass - gpuPassAvgNs) * 0.05;
+            else {
+                costSampleNs = System.nanoTime();
+                gpuPassAvgNs = gpuPassAvgNs <= 0 ? pass : gpuPassAvgNs + (pass - gpuPassAvgNs) * 0.05;
+            }
         }
     }
 
