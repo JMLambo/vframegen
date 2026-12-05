@@ -1651,7 +1651,8 @@ public final class FrameGenerator {
      */
     private void putMinimap(Std140Builder ub, FrameSlot s) {
         float[] m = s.minimap;
-        boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0;
+        boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0
+                && MinimapProbe.fresh();
         if (!on) {
             ub.putVec4(0f, 0f, 0f, 0f).putVec4(0f, 0f, 0f, 0f);
             return;
@@ -2449,6 +2450,12 @@ public final class FrameGenerator {
             return null;
         }
         c.hasFinal = true;
+        // Is the minimap picture up to date? (HUD-caching mods keep an older one in some frames.)
+        if (c.hasMinimap && VFrameGen.config().xaeroMinimapRotation) {
+            MinimapProbe.sample(c.finalImage, c.minimap, c.guiScale, height);
+        } else {
+            MinimapProbe.reset();
+        }
         c.fixedMaskValid = false;
         try {
             // Only what reads it needs it: motion blur, the vignette and the F3 crosshair.
