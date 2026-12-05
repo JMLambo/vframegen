@@ -192,6 +192,12 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   Voxygen, at 100% and 67% render scale). With a shader pack on, Voxy 0.2.20-beta itself crashes
   with the official Iris 1.11.7 (inside Voxy's own Iris support), which VFrameGen can't change.
   Voxy only supports OpenGL.
+- **Xaero's Minimap**: generated frames turn a rotating minimap with the camera (a setting, shown only
+  with Xaero's Minimap installed; tested with 26.6.2). It turns only while the map picture changes every
+  real frame, and is left still while debug text (F3, the fps line) is over it. HUD mods that spread or
+  cache the HUD over several frames keep the map picture older than the camera, so the map then stays
+  still: **Gnetum** (OneClient) does this with its `xaerohud:hud` entry and `numberOfPasses` (set the
+  entry to OFF, or the passes to 1, to let the map turn), and **Polydium** with `xaeroMinimapHudCache`.
 - **Controlify**: optional. It adds controller bindings for the toggle and the debug capture.
 - **Reflex**: works with the present thread, and recommended: it noticeably cuts input lag with
   frame generation on.

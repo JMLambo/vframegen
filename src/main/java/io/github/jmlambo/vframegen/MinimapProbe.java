@@ -14,12 +14,14 @@ import java.nio.ByteBuffer;
  * of each real frame's minimap is copied out and hashed (read back a frame later, without waiting).
  */
 final class MinimapProbe {
-    private static final int MAX_SIDE = 96;
+    /** A small square is enough: the hash only has to tell a changed picture from the same one. */
+    private static final int SIDE = 32;
+    private static final int MAX_IN_FLIGHT = 3;
 
     private static GpuTexture probe;
-    private static int probeSide;
     private static GpuFormat probeFormat;
     private static volatile int changeBits;
+    private static volatile int inFlight;
     private static long previousHash;
     private static boolean havePrevious;
 
@@ -42,13 +44,14 @@ final class MinimapProbe {
      * its top). m is Compat.xaeroMinimapState, gs the GUI scale, height the frame's height in pixels.
      */
     static void sample(GpuTexture finalImage, float[] m, int gs, int height) {
+        boolean counted = false;
         try {
             float x = m[0] + (int) (20f * m[5]), y = m[1] + (int) (5f * m[5]);
             float box = m[2] - x - (int) (20f * m[5]);
             float half = (box * 0.5f - 4.5f * m[5]) * gs;
             float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
-            int side = Math.min(MAX_SIDE, (int) (half * 0.8f));
-            if (side < 16) {
+            int side = SIDE;
+            if (half * 0.8f < side) {
                 reset();
                 return;
             }
@@ -62,14 +65,22 @@ final class MinimapProbe {
             }
             var device = RenderSystem.getDevice();
             GpuFormat format = finalImage.getFormat();
-            if (probe == null || probeSide != side || probeFormat != format) {
-                if (probe != null) probe.close();
+            // Reads still queued use the texture: it is only replaced once they are done, and no more
+            // pile up (if a read never finishes, the map is simply left still).
+            if (inFlight >= MAX_IN_FLIGHT) return;
+            if (probe != null && probeFormat != format) {
+                if (inFlight > 0) return;
+                probe.close();
+                probe = null;
+            }
+            if (probe == null) {
                 probe = device.createTexture("VFrameGen minimap probe", GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_COPY_SRC,
                         format, side, side, 1, 1);
-                probeSide = side;
                 probeFormat = format;
                 reset();
             }
+            inFlight++;
+            counted = true;
             int bpp = format == GpuFormat.RGBA16_FLOAT ? 8 : 4;
             long size = (long) side * side * bpp;
             GpuBuffer buffer = device.createBuffer(() -> "VFrameGen minimap probe", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, size);
@@ -81,10 +92,12 @@ final class MinimapProbe {
                 } catch (RuntimeException e) {
                     reset();
                 } finally {
+                    inFlight--;
                     buffer.close();
                 }
             }, 0);
         } catch (RuntimeException e) {
+            if (counted) inFlight--;
             reset();
         }
     }
