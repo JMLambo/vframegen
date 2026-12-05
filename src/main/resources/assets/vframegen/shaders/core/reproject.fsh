@@ -346,9 +346,18 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             hudChecked = true;
         }
         if (inDst) {
-            // The line's rectangle in the output onto its rectangle in the source: moves the text and
-            // scales it as the camera comes nearer or goes away.
-            vec2 from = srcRect.xy + (uvDst - rect.xy) / max(rect.zw - rect.xy, vec2(1.0e-6)) * (srcRect.zw - srcRect.xy);
+            // Around the line's anchor (its centre): where it is in the output and in the source (the
+            // output's minus the screen motion), scaled by how much larger its box is in the source.
+            // The anchor, not the box's rectangle: the box has depth, and its rectangle's middle shifts
+            // differently from the text's own during a strafe.
+            vec3 lo = fromB ? EntB[e * 5].xyz : EntA[e * 5].xyz;
+            vec3 hi = fromB ? EntB[e * 5 + 1].xyz : EntA[e * 5 + 1].xyz;
+            vec3 mv = fromB ? EntB[e * 5 + 2].xyz : EntA[e * 5 + 2].xyz;
+            vec4 anchor = (fromB ? BDstViewProj : ADstViewProj) * vec4((lo + hi) * 0.5 + mv, 1.0);
+            vec2 dstAnchor = anchor.w > 1.0e-4 ? anchor.xy / anchor.w * 0.5 + 0.5 : (rect.xy + rect.zw) * 0.5;
+            vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+            vec2 scale = (srcRect.zw - srcRect.xy) / max(rect.zw - rect.xy, vec2(1.0e-6));
+            vec2 from = dstAnchor - motion + (uvDst - dstAnchor) * scale;
             // On a pixel's centre, as the GUI test reads it: between pixels the world and the final
             // image (other resolutions, other filtering) differ on every detailed texture.
             vec2 size = 1.0 / Params2.zw;
