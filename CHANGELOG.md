@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Low latency** generates frames again with Polydium (OneClient) on Vulkan. Polydium acquires the
+  screen image only right before the blit, and low latency skipped every frame because it found
+  none at the start of the loop. With the present thread on, it no longer needs one.
+
 - **Xaero's Minimap**: generated frames turn the map by the change in the camera's own yaw (the angle
   Xaero draws it with). Before, the turn came from the interpolated view matrix, which made the map
   turn too far when the camera turned a lot between real frames, as at a low base frame rate. The F3
