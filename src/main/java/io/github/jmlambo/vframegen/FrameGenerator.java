@@ -2065,10 +2065,13 @@ public final class FrameGenerator {
             // The label: an icon with the name under it (the name drawn at about a third of its
             // size, measured at GUI scale 3), a few units of margin. The box is axis-aligned in the
             // world, so its rectangle on screen grows with the yaw: a little less than the label's width.
-            float halfWpx = Math.max(8f, font.width(w.name()) * 0.34f * 0.5f + 4.5f) * gs;
-            float halfHpx = 6.5f * gs;
+            float halfWpx = Math.max(9f, font.width(w.name()) * 0.34f * 0.5f + 6f) * gs;
+            float halfHpx = 8f * gs;
             labelHalf[at * 2] = halfWpx * depth / focalPx / 1.25f;
             labelHalf[at * 2 + 1] = halfHpx * depth / focalPx;
+            // Xaero draws the icon above the waypoint's own place on screen: the box's middle is the
+            // label's middle (about 2.5 GUI units up), or the top of the icon is left outside it.
+            labelPos[at * 3 + 1] += 2.5f * gs * depth / focalPx;
             if (n < max) n++;
         }
         for (int k = 0; k < n; k++) {
