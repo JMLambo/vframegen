@@ -162,6 +162,11 @@ final class ClothConfigScreen {
                     .setDefaultValue(def.xaeroMinimapRotation).setTooltip(tip("xaeroMinimapRotation"))
                     .setSaveConsumer(v -> cfg.xaeroMinimapRotation = v).build());
         }
+        if (XaeroWaypoints.loaded()) {
+            quality.addEntry(e.startBooleanToggle(t("xaeroWaypointMotion"), cfg.xaeroWaypointMotion)
+                    .setDefaultValue(def.xaeroWaypointMotion).setTooltip(tip("xaeroWaypointMotion"))
+                    .setSaveConsumer(v -> cfg.xaeroWaypointMotion = v).build());
+        }
         if (KangetsuCompat.loaded()) {
             quality.addEntry(e.startBooleanToggle(t("kangetsuLyricMotion"), cfg.kangetsuLyricMotion)
                     .setDefaultValue(def.kangetsuLyricMotion).setTooltip(tip("kangetsuLyricMotion"))

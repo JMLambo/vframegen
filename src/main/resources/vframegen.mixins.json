@@ -27,7 +27,8 @@
     "VulkanSamplerMixin",
     "VulkanQueueMixin",
     "VulkanSurfaceMixin",
-    "VulkanTransientMemoryMixin"
+    "VulkanTransientMemoryMixin",
+    "XaeroWaypointDrawMixin"
   ],
   "injectors": {
     "defaultRequire": 1
