@@ -29,6 +29,9 @@ final class MinimapProbe {
     private static volatile int inFlight;
     /** Bumped by reset(): reads queued before it are ignored when they finish. */
     private static volatile int generation;
+    /** A longer gap than this between two sampled frames (paused, skipped, aborted) breaks the run. */
+    private static final long MAX_GAP_NS = 250_000_000L;
+    private static long lastSampleNs;
     private static long previousHash;
     private static boolean havePrevious;
 
@@ -52,6 +55,9 @@ final class MinimapProbe {
      * its top). m is Compat.xaeroMinimapState, gs the GUI scale, height the frame's height in pixels.
      */
     static void sample(GpuTexture finalImage, float[] m, int gs, int height) {
+        long now = System.nanoTime();
+        if (now - lastSampleNs > MAX_GAP_NS) reset();
+        lastSampleNs = now;
         boolean counted = false;
         GpuBuffer buffer = null;
         boolean[] released = {false};

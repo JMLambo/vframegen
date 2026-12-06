@@ -2437,15 +2437,18 @@ public final class FrameGenerator {
         building = null;
         if (c == null || !frameWorldCaptured || !active()) {
             if (c != null) c.valid = false;
+            MinimapProbe.reset();
             return null;
         }
         RenderTarget main = mc.gameRenderer.mainRenderTarget();
         if (main.width != width || main.height != height) {
             c.valid = false;
+            MinimapProbe.reset();
             return null;
         }
         if (!copy(main.getColorTexture(), c.finalImage)) {
             c.valid = false;
+            MinimapProbe.reset();
             return null;
         }
         c.hasFinal = true;
