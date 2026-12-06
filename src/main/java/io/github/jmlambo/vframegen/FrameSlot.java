@@ -36,6 +36,9 @@ final class FrameSlot {
     final int[] entityIds = new int[MAX_ENTITIES];
     final double[] entityPos = new double[MAX_ENTITIES * 3];
     final float[] entityBox = new float[MAX_ENTITIES * 6];
+    /** A waypoint label's key (XaeroWaypoints.key) and, once the GUI is drawn, its exact rectangle in GUI units (NaN: none). */
+    final long[] entityKey = new long[MAX_ENTITIES];
+    final float[] entityRect = new float[MAX_ENTITIES * 4];
     /** Each entity's velocity, blocks per second (motion blur). */
     final float[] entityVel = new float[MAX_ENTITIES * 3];
     /** Body rotation (yaw, degrees) the model is drawn with. */
