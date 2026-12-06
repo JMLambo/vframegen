@@ -364,6 +364,9 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             vec2 dstAnchor = anchor.w > 1.0e-4 ? anchor.xy / anchor.w * 0.5 + 0.5 : (rect.xy + rect.zw) * 0.5;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
             vec2 scale = (srcRect.zw - srcRect.xy) / max(rect.zw - rect.xy, vec2(1.0e-6));
+            // A waypoint label that hardly changed distance keeps its pixels exactly: a scale a hair off 1
+            // (the two projections differ slightly) re-samples the label on a grid and breaks it into squares.
+            if (kind > 10.5 && abs(scale.x - 1.0) < 0.04 && abs(scale.y - 1.0) < 0.04) scale = vec2(1.0);
             vec2 from = dstAnchor - motion + (uvDst - dstAnchor) * scale;
             // On a pixel's centre, as the GUI test reads it: between pixels the world and the final
             // image (other resolutions, other filtering) differ on every detailed texture.
