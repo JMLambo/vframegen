@@ -1,0 +1,72 @@
+package io.github.jmlambo.vframegen;
+
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Xaero's Minimap (soft, by reflection): the waypoints shown in the world (an icon with the name and
+ * the distance) are drawn as HUD over the finished frame, at the place the waypoint is on screen, so a
+ * generated frame would keep them where the real frame drew them. Each waypoint is handed to the
+ * generator like Kangetsu's lyric lines (an id, a world position and a box); reproject.fsh (lyricAt)
+ * then slides the label with the camera.
+ */
+public final class XaeroWaypoints {
+    /** At most this many labels are moved (the nearest, in front of the camera). */
+    public static final int MAX_LABELS = 8;
+
+    private static final boolean LOADED = FabricLoader.getInstance().isModLoaded("xaerominimap");
+    private static boolean failed;
+    private static Object module;
+    private static Method currentSession, waypointSession, collector, collect, getX, getY, getZ, isDisabled;
+
+    private XaeroWaypoints() {
+    }
+
+    public static boolean loaded() {
+        return LOADED;
+    }
+
+    /** The waypoints Xaero collects for the world (x, y, z of each); empty when none or on a failure. */
+    public static List<int[]> positions() {
+        List<int[]> out = new ArrayList<>();
+        if (!LOADED || failed) return out;
+        try {
+            if (module == null) init();
+            Object session = currentSession.invoke(module);
+            if (session == null) return out;
+            Object collectorObj = collector.invoke(waypointSession.invoke(session));
+            List<Object> list = new ArrayList<>();
+            collect.invoke(collectorObj, list);
+            for (Object w : list) {
+                if (w == null || (boolean) isDisabled.invoke(w)) continue;
+                out.add(new int[] {(int) getX.invoke(w), (int) getY.invoke(w), (int) getZ.invoke(w)});
+            }
+        } catch (Throwable t) {
+            failed = true;
+            VFrameGen.LOGGER.warn("Xaero's Minimap is installed but its waypoints could not be read; "
+                    + "generated frames leave their labels where the real frame drew them", t);
+            out.clear();
+        }
+        return out;
+    }
+
+    private static void init() throws Exception {
+        Class<?> modules = Class.forName("xaero.hud.minimap.BuiltInHudModules");
+        module = modules.getField("MINIMAP").get(null);
+        currentSession = module.getClass().getMethod("getCurrentSession");
+        Class<?> session = Class.forName("xaero.hud.minimap.module.MinimapSession");
+        waypointSession = session.getMethod("getWaypointSession");
+        Class<?> ws = Class.forName("xaero.hud.minimap.waypoint.WaypointSession");
+        collector = ws.getMethod("getCollector");
+        Class<?> col = Class.forName("xaero.hud.minimap.waypoint.WaypointCollector");
+        collect = col.getMethod("collect", List.class);
+        Class<?> wp = Class.forName("xaero.common.minimap.waypoints.Waypoint");
+        getX = wp.getMethod("getX");
+        getY = wp.getMethod("getY");
+        getZ = wp.getMethod("getZ");
+        isDisabled = wp.getMethod("isDisabled");
+    }
+}
