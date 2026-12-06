@@ -43,7 +43,7 @@ pacing.
    [Controlify](https://modrinth.com/mod/controlify) for controller bindings.
 4. In game, open **Video Settings → Graphics Backend** and select **Vulkan**, which gives the best
    experience (the most exact frame pacing, and everything works). **OpenGL** works too: use it if
-   you run an Iris shader pack (official Iris only supports OpenGL) or if Vulkan doesn't work on your
+   you run an Iris shader pack (Iris before 1.12.3 only supports OpenGL) or if Vulkan doesn't work on your
    PC. On OpenGL the pacing is less exact (on a GPU with no time to spare, motion can judder; see
    [Known issues](#known-issues)), and without Sodium optical flow is not available
    (see [Compatibility](#compatibility)).
@@ -169,9 +169,11 @@ Frame generation makes motion smoother; it does not make the game itself run fas
 - **Sodium**: works (tested with 0.9.2 and 0.9.3).
 - **Iris**: works with shader packs on OpenGL (tested with Complementary + Euphoria Patches and Mellow;
   official Iris 1.11.7 and a local 1.12 build). Depth reprojection works with packs. The held item is
-  masked by depth, because packs draw it themselves. Official Iris releases only support OpenGL: on
-  Vulkan, shader packs need an Iris build with Vulkan support. With shaders off, the official Iris
-  runs fine on both.
+  masked by depth, because packs draw it themselves. Iris 1.12.3, released on 5 December 2026,
+  officially adds shader packs on Vulkan, and VFrameGen works with it on both Vulkan and OpenGL
+  (tested with a local 1.12 build of the same code). Older Iris releases only support OpenGL, so
+  use 1.12.3 or newer to run shader packs on Vulkan. With shaders off, any Iris release runs fine
+  on both.
 - **Aetherium**: works with shader packs on Vulkan (tested with 0.1.3, Sodium 0.9.2 and
   Complementary Reimagined r5.10). It cannot be installed together with Iris or Vitrail.
 - **Vitrail**: works with shader packs on Vulkan (tested with 0.13.0-beta, Sodium 0.9.2 and
@@ -186,8 +188,8 @@ Frame generation makes motion smoother; it does not make the game itself run fas
 - **Distant Horizons**: works. LOD terrain reprojects with its depth (tested with 3.3.4, the
   official release, and 3.4.0 RC2). A few things to know:
   - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with the
-    official Iris: Distant Horizons switches itself to OpenGL to work with Iris, then refuses to run
-    on Vulkan. Use OpenGL, or an Iris build with Vulkan support.
+    Iris before 1.12.3: Distant Horizons switches itself to OpenGL to work with Iris, then refuses to
+    run on Vulkan. Use OpenGL, or Iris 1.12.3 or newer.
 - **Voxy**: works on OpenGL with shaders off (tested with Voxy 0.2.20-beta, with Voxy Extra and
   Voxygen, at 100% and 67% render scale). With a shader pack on, Voxy 0.2.20-beta itself crashes
   with the official Iris 1.11.7 (inside Voxy's own Iris support), which VFrameGen can't change.
