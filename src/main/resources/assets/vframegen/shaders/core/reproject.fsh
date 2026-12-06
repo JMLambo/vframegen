@@ -346,12 +346,11 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
         if (!inDst && !inSrc) continue;
         // A label that moves farther than its own size does not cover its own old spot: any HUD there is
         // other HUD, whatever its colour.
-        vec2 mot = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
-        vec2 sz = max(srcRect.zw - srcRect.xy, vec2(1.0e-6));
-        bool strict = kind > 10.5 && max(abs(mot.x) / sz.x, abs(mot.y) / sz.y) > 0.6;
+        // A waypoint label's rectangles are exactly its own pixels (from Xaero's draw): no HUD test needed.
+        bool label = kind > 10.5;
         // Texture reads only inside a line's rectangles: HUD that stays put is never touched. It only
         // skips this record, so a later one is still tried.
-        if (staticHud(uvDst, strict)) continue;
+        if (!label && staticHud(uvDst, false)) continue;
         if (inDst) {
             // Around the line's anchor (its centre): where it is in the output and in the source (the
             // output's minus the screen motion), scaled by how much larger its box is in the source.
@@ -375,7 +374,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             // Off the source frame (a line coming in from the screen's edge): nothing was captured
             // there, and clamping would smear the edge pixels into a stripe of text.
             bool offSource = from.x < 0.0 || from.y < 0.0 || from.x > 1.0 || from.y > 1.0;
-            if (!offSource && guiIn(finalTex, world, from) && !staticHud(from, strict)) {
+            if (!offSource && guiIn(finalTex, world, from) && (label || !staticHud(from, false))) {
                 lyricFrom = from;
                 return true;
             }

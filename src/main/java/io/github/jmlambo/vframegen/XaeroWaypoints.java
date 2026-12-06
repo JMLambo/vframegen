@@ -25,6 +25,59 @@ public final class XaeroWaypoints {
     private XaeroWaypoints() {
     }
 
+    // The label rectangles of this frame, as Xaero's draw calls report them (GUI units; render thread).
+    private static final java.util.HashMap<Long, float[]> DRAWN = new java.util.HashMap<>();
+    private static long drawing;
+    private static boolean inLabel;
+    private static Method wpX, wpY, wpZ;
+
+    /** The block-position key of a waypoint (the same one the generator uses). */
+    public static long key(int x, int y, int z) {
+        return ((long) x & 0x3ffffffL) << 38 | ((long) z & 0x3ffffffL) << 12 | ((long) y & 0xfffL);
+    }
+
+    /** A new frame: forget last frame's rectangles. */
+    public static void beginFrame() {
+        DRAWN.clear();
+    }
+
+    public static void labelStart(Object waypoint) {
+        try {
+            if (wpX == null) {
+                Class<?> c = waypoint.getClass();
+                wpX = c.getMethod("getX");
+                wpY = c.getMethod("getY");
+                wpZ = c.getMethod("getZ");
+            }
+            drawing = key((int) wpX.invoke(waypoint), (int) wpY.invoke(waypoint), (int) wpZ.invoke(waypoint));
+            inLabel = true;
+        } catch (Throwable t) {
+            inLabel = false;
+        }
+    }
+
+    public static void labelEnd() {
+        inLabel = false;
+    }
+
+    public static void labelPoint(float x, float y) {
+        if (!inLabel) return;
+        float[] r = DRAWN.get(drawing);
+        if (r == null) {
+            DRAWN.put(drawing, new float[] {x, y, x, y});
+        } else {
+            r[0] = Math.min(r[0], x);
+            r[1] = Math.min(r[1], y);
+            r[2] = Math.max(r[2], x);
+            r[3] = Math.max(r[3], y);
+        }
+    }
+
+    /** The label's exact rectangle (minX, minY, maxX, maxY in GUI units) drawn this frame, or null. */
+    public static float[] rectOf(long key) {
+        return DRAWN.get(key);
+    }
+
     public static boolean loaded() {
         return LOADED;
     }

@@ -1719,6 +1719,7 @@ public final class FrameGenerator {
                         ? (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(other.entityYaw[j] - src.entityYaw[i])) : 0f;
                 double moved2 = dx * dx + dy * dy + dz * dz;
                 if ((!lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f) || moved2 > 64.0) continue; // still, or teleported
+                if (label && (Float.isNaN(src.entityRect[i * 4]) || other.entityCount == 0)) continue; // not drawn: left as it is
                 if (ub != null) {
                     float ox = (float) (src.entityPos[i * 3] - src.pos.x);
                     float oy = (float) (src.entityPos[i * 3 + 1] - src.pos.y);
@@ -1785,23 +1786,21 @@ public final class FrameGenerator {
                             sy1 = -1f;
                         }
                     }
-                    // A waypoint label faces the camera: its rectangles are the label's size at its distance (the
-                    // box is axis-aligned in the world, whose rectangle would change shape with the yaw and
-                    // stretch the label), and the whole label scales by the ratio of the two distances.
+                    // A waypoint label: its own rectangle from Xaero's draw (GUI units -> uv, y up) in the source, and
+                    // the same around the anchor's new place, scaled by the ratio of the two distances.
                     if (label && cs.w > 1.0e-4f && cd.w > 1.0e-4f) {
-                        float hw = (x1 - x0) * 0.5f, hh = (y1 - y0) * 0.5f;
-                        float shu = hw * src.proj.m00() / cs.w * 0.5f, shv = hh * src.proj.m11() / cs.w * 0.5f;
+                        float gs = Math.max(src.guiScale, 1);
+                        sx0 = src.entityRect[i * 4] * gs / width;
+                        sx1 = src.entityRect[i * 4 + 2] * gs / width;
+                        sy0 = 1f - src.entityRect[i * 4 + 3] * gs / height;
+                        sy1 = 1f - src.entityRect[i * 4 + 1] * gs / height;
                         float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
-                        sx0 = scu - shu;
-                        sy0 = scv - shv;
-                        sx1 = scu + shu;
-                        sy1 = scv + shv;
-                        float dhu = hw * dstProj.m00() / cd.w * 0.5f, dhv = hh * dstProj.m11() / cd.w * 0.5f;
                         float dcu = cd.x / cd.w * 0.5f + 0.5f, dcv = cd.y / cd.w * 0.5f + 0.5f;
-                        rx0 = dcu - dhu;
-                        ry0 = dcv - dhv;
-                        rx1 = dcu + dhu;
-                        ry1 = dcv + dhv;
+                        float k = cs.w / cd.w;
+                        rx0 = dcu + (sx0 - scu) * k;
+                        rx1 = dcu + (sx1 - scu) * k;
+                        ry0 = dcv + (sy0 - scv) * k;
+                        ry1 = dcv + (sy1 - scv) * k;
                     }
                     ub.putVec4(x0, y0, z0, su);
                     ub.putVec4(x1, y1, z1, sv);
@@ -2013,13 +2012,15 @@ public final class FrameGenerator {
             c.entityPos[i * 3] = labelPos[k * 3];
             c.entityPos[i * 3 + 1] = labelPos[k * 3 + 1];
             c.entityPos[i * 3 + 2] = labelPos[k * 3 + 2];
-            float hw = labelHalf[k * 2], hh = labelHalf[k * 2 + 1];
+            // Only the anchor matters: the label's rectangle comes from Xaero's own draw (captureFinal).
+            float hw = 0.02f, hh = 0.02f;
             c.entityBox[i * 6] = -hw;
             c.entityBox[i * 6 + 1] = -hh;
             c.entityBox[i * 6 + 2] = -hw;
             c.entityBox[i * 6 + 3] = hw;
             c.entityBox[i * 6 + 4] = hh;
             c.entityBox[i * 6 + 5] = hw;
+            c.entityKey[i] = labelKey[k];
             c.entityVel[i * 3] = 0f;
             c.entityVel[i * 3 + 1] = 0f;
             c.entityVel[i * 3 + 2] = 0f;
@@ -2517,6 +2518,7 @@ public final class FrameGenerator {
         // while debug text covers it.
         c.hasMinimap = Compat.xaeroMinimapState(c.minimap) && !debugTextOverMinimap(c.minimap);
         c.guiScale = Minecraft.getInstance().getWindow().getGuiScale();
+        XaeroWaypoints.beginFrame();
         c.projPlain.set(cam.projectionMatrix); // the labels' sizes (captureEntities) need it
         captureEntities(c, cam.isFirstPerson);
         if (frameProjCaptured) c.projBob.set(frameProj);
@@ -2596,6 +2598,12 @@ public final class FrameGenerator {
             return null;
         }
         c.hasFinal = true;
+        // Each waypoint label's exact rectangle, as Xaero drew it this frame.
+        for (int i = 0; i < c.entityCount; i++) {
+            if (c.entityIds[i] >= -0x40000000) continue;
+            float[] r = XaeroWaypoints.rectOf(c.entityKey[i]);
+            for (int q = 0; q < 4; q++) c.entityRect[i * 4 + q] = r != null ? r[q] : Float.NaN;
+        }
         // Is the minimap picture up to date? (HUD-caching mods keep an older one in some frames.)
         if (c.hasMinimap && VFrameGen.config().xaeroMinimapRotation) {
             MinimapProbe.sample(c.finalImage, c.minimap, c.guiScale, height);
