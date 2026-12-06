@@ -309,6 +309,21 @@ public final class FrameGenerator {
     // --- scratch --------------------------------------------------------------------------------
     private final Matrix4f dstProj = new Matrix4f();
     private final Matrix4f dstViewRot = new Matrix4f();
+    /**
+     * Debug text (the F3 screen, or the always-on entries such as the fps line) is drawn from the top
+     * left corner of the screen, a line each (the fps entry has two: the game's and VFrameGen's). Does
+     * it reach the minimap's box (m: Compat.xaeroMinimapState, GUI units)? The F3 screen covers the
+     * whole left column. Lines are counted generously (3 per entry), as the entries can have several.
+     */
+    private static boolean debugTextOverMinimap(float[] m) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.debugEntries.isOverlayVisible()) return true;
+        int entries = mc.debugEntries.getCurrentlyEnabled().size();
+        if (entries == 0) return false;
+        float boxLeft = m[0] + (int) (20f * m[5]), boxTop = m[1] + (int) (5f * m[5]);
+        return boxLeft < 330f && boxTop < 2f + 10f * (3 * entries + 1);
+    }
+
     /** The camera's yaw (as the game's Camera reports it, degrees) at the frame being generated. */
     private float dstCamYaw;
     private final Matrix4f curProj = new Matrix4f();
@@ -1636,7 +1651,8 @@ public final class FrameGenerator {
      */
     private void putMinimap(Std140Builder ub, FrameSlot s) {
         float[] m = s.minimap;
-        boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0;
+        boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0
+                && MinimapProbe.fresh();
         if (!on) {
             ub.putVec4(0f, 0f, 0f, 0f).putVec4(0f, 0f, 0f, 0f);
             return;
@@ -1646,8 +1662,10 @@ public final class FrameGenerator {
         float box = m[2] - x - (int) (20f * m[5]);
         float gs = s.guiScale;
         float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
-        // The map inside the box's frame (about 4.5 GUI units at minimap scale 2; measured).
-        float half = (box * 0.5f - 2.5f * m[5]) * gs;
+        // The picture inside the box's frame: the frame takes 4.5 * minimap scale off each side (measured at
+        // scale 2: box 75 GUI units, picture 114 px wide at GUI scale 2). Taking only 2.5 included the frame's own
+        // ring, which then turned with the map.
+        float half = (box * 0.5f - 4.5f * m[5]) * gs;
         float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstCamYaw - s.camYaw));
         ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, 0f, 0f);
     }
@@ -2352,10 +2370,10 @@ public final class FrameGenerator {
         c.viewRot.set(cam.viewRotationMatrix);
         c.camYaw = gr.mainCamera().yRot();
         c.firstPerson = cam.isFirstPerson;
-        // The map is turned as a picture of the GUI, so anything drawn over it (the F3 screen's text
-        // sits on top of it by default) would be turned with it: leave the minimap alone while F3 shows (the
-        // always-on entries, such as the fps line, are one line above it and stay).
-        c.hasMinimap = !Minecraft.getInstance().debugEntries.isOverlayVisible() && Compat.xaeroMinimapState(c.minimap);
+        // The map is turned as a picture of the GUI, so any text drawn over it (the F3 screen, or the
+        // fps line and VFrameGen's own line under it) would be turned with it. Leave the minimap alone
+        // while debug text covers it.
+        c.hasMinimap = Compat.xaeroMinimapState(c.minimap) && !debugTextOverMinimap(c.minimap);
         c.guiScale = Minecraft.getInstance().getWindow().getGuiScale();
         captureEntities(c, cam.isFirstPerson);
         if (frameProjCaptured) c.projBob.set(frameProj);
@@ -2420,18 +2438,27 @@ public final class FrameGenerator {
         building = null;
         if (c == null || !frameWorldCaptured || !active()) {
             if (c != null) c.valid = false;
+            MinimapProbe.reset();
             return null;
         }
         RenderTarget main = mc.gameRenderer.mainRenderTarget();
         if (main.width != width || main.height != height) {
             c.valid = false;
+            MinimapProbe.reset();
             return null;
         }
         if (!copy(main.getColorTexture(), c.finalImage)) {
             c.valid = false;
+            MinimapProbe.reset();
             return null;
         }
         c.hasFinal = true;
+        // Is the minimap picture up to date? (HUD-caching mods keep an older one in some frames.)
+        if (c.hasMinimap && VFrameGen.config().xaeroMinimapRotation) {
+            MinimapProbe.sample(c.finalImage, c.minimap, c.guiScale, height);
+        } else {
+            MinimapProbe.reset();
+        }
         c.fixedMaskValid = false;
         try {
             // Only what reads it needs it: motion blur, the vignette and the F3 crosshair.
