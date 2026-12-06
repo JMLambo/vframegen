@@ -349,9 +349,9 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             hudStatic = staticHud(uvDst);
             hudChecked = true;
         }
-        // HUD that stays put is left as it is by a lyric (a waypoint label is told apart from it
-        // by the label's own rectangles instead, and must not stop later records from being tried).
-        if (!label && hudStatic) continue;
+        // HUD that stays put (the media widget, the hotbar) is left as it is, by a lyric or a waypoint label
+        // alike; it only skips this record, so a later one is still tried.
+        if (hudStatic) continue;
         if (inDst) {
             // Around the line's anchor (its centre): where it is in the output and in the source (the
             // output's minus the screen motion), scaled by how much larger its box is in the source.
@@ -372,7 +372,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             // Off the source frame (a line coming in from the screen's edge): nothing was captured
             // there, and clamping would smear the edge pixels into a stripe of text.
             bool offSource = from.x < 0.0 || from.y < 0.0 || from.x > 1.0 || from.y > 1.0;
-            if (!offSource && guiIn(finalTex, world, from) && (label || !staticHud(from))) {
+            if (!offSource && guiIn(finalTex, world, from) && !staticHud(from)) {
                 lyricFrom = from;
                 return true;
             }
