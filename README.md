@@ -204,6 +204,7 @@ Frame generation makes motion smoother; it does not make the game itself run fas
     defaults the map moves only when Gnetum redraws it. For a smooth map, set Gnetum's `xaerohud:hud`
     entry to **OFF** in its config and restart the game (or set `numberOfPasses` to 1).
   - **Polydium**'s `xaeroMinimapHudCache` can stay on: it did not stop the map from turning in tests.
+  - **Waypoint labels in the world** (icon, name, distance) move with the camera in generated frames too (**Quality → Move Xaero waypoint labels smoothly**). The box around a label is approximate, so a nearby HUD element can move with it. Gnetum's `xaerohud:hud` entry affects them the same way: leave it off for smooth labels.
 - **Controlify**: optional. It adds controller bindings for the toggle and the debug capture.
 - **Reflex**: works with the present thread, and recommended: it noticeably cuts input lag with
   frame generation on.
