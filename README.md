@@ -192,12 +192,18 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   Voxygen, at 100% and 67% render scale). With a shader pack on, Voxy 0.2.20-beta itself crashes
   with the official Iris 1.11.7 (inside Voxy's own Iris support), which VFrameGen can't change.
   Voxy only supports OpenGL.
-- **Xaero's Minimap**: generated frames turn a rotating minimap with the camera (a setting, shown only
-  with Xaero's Minimap installed; tested with 26.6.2). It turns only while the map picture changes every
-  real frame, and is left still while debug text (F3, the fps line) is over it. HUD mods that spread or
-  cache the HUD over several frames keep the map picture older than the camera, so the map then stays
-  still: **Gnetum** (OneClient) does this with its `xaerohud:hud` entry and `numberOfPasses` (set the
-  entry to OFF, or the passes to 1, to let the map turn), and **Polydium** with `xaeroMinimapHudCache`.
+- **Xaero's Minimap** (tested with 26.6.2): with the rotating minimap, generated frames turn the map with
+  the camera, so it moves as smoothly as the world. There is a setting for it (**Quality → Turn Xaero's
+  minimap smoothly**, shown only with Xaero's Minimap installed). A few things to know:
+  - Only the map picture turns. Its frame stays put, and icons and letters on the map turn with it.
+  - It does nothing with the north-locked or enlarged map, and it is left still while debug text (the F3
+    screen, or the fps line) is over the map, so that text does not turn with it.
+  - **HUD mods that redraw the HUD only every few frames** (**Gnetum**, which OneClient bundles) keep the
+    map picture older than the camera, and a map turned from an old picture would turn the wrong way. VFrameGen
+    notices that the picture is not changing every frame and leaves the map still. So with Gnetum's
+    defaults the map moves only when Gnetum redraws it. For a smooth map, set Gnetum's `xaerohud:hud`
+    entry to **OFF** in its config and restart the game (or set `numberOfPasses` to 1).
+  - **Polydium**'s `xaeroMinimapHudCache` can stay on: it did not stop the map from turning in tests.
 - **Controlify**: optional. It adds controller bindings for the toggle and the debug capture.
 - **Reflex**: works with the present thread, and recommended: it noticeably cuts input lag with
   frame generation on.
