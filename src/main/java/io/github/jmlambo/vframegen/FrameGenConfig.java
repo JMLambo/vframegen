@@ -66,6 +66,7 @@ public final class FrameGenConfig {
     public boolean entityRotation = false;
     public boolean xaeroMinimapRotation = true;
     public boolean kangetsuLyricMotion = true;
+    public boolean xaeroWaypointMotion = true;
     public boolean debugStatsLog = false;
     public boolean debugPacingLog = false;
     public boolean debugStallLog = false;
@@ -146,6 +147,8 @@ public final class FrameGenConfig {
                                     frame's picture). Only the map's picture is turned, icons on it included.
             kangetsuLyricMotion     with Kangetsu Lyrics: generated frames move the lyrics drawn in the world along
                                     their own path between real frames (otherwise they step at the real frame rate).
+            xaeroWaypointMotion     with Xaero's Minimap: generated frames move the waypoint labels drawn in the world
+                                    (icon, name, distance) with the camera (otherwise they step at the real frame rate).
             debugOpticalFlow        interpolated mode: measure optical flow even when it is not used; F8 saves
                                     it as an image
                                     (F8 captures need debugCaptures on).
@@ -203,6 +206,7 @@ public final class FrameGenConfig {
                 c.entityRotation = bool(props, "entityRotation", c.entityRotation);
                 c.xaeroMinimapRotation = bool(props, "xaeroMinimapRotation", c.xaeroMinimapRotation);
                 c.kangetsuLyricMotion = bool(props, "kangetsuLyricMotion", c.kangetsuLyricMotion);
+                c.xaeroWaypointMotion = bool(props, "xaeroWaypointMotion", c.xaeroWaypointMotion);
                 c.debugStatsLog = bool(props, "debugStatsLog", c.debugStatsLog);
                 c.debugPacingLog = bool(props, "debugPacingLog", c.debugPacingLog);
                 c.debugStallLog = bool(props, "debugStallLog", c.debugStallLog);
@@ -274,6 +278,7 @@ public final class FrameGenConfig {
         values.put("entityRotation", Boolean.toString(entityRotation));
         values.put("xaeroMinimapRotation", Boolean.toString(xaeroMinimapRotation));
         values.put("kangetsuLyricMotion", Boolean.toString(kangetsuLyricMotion));
+        values.put("xaeroWaypointMotion", Boolean.toString(xaeroWaypointMotion));
         values.put("debugStatsLog", Boolean.toString(debugStatsLog));
         values.put("debugPacingLog", Boolean.toString(debugPacingLog));
         values.put("debugStallLog", Boolean.toString(debugStallLog));

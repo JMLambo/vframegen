@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Xaero's Minimap**: the waypoint labels drawn in the world (icon, name and distance) now move smoothly in
+  generated frames. They are HUD at the waypoint's place on screen, so they used to stay where the real
+  frame drew them and jump on the next one while the world moved on. A setting turns it off (shown only
+  with Xaero's Minimap installed). Like the minimap, it needs the HUD to be redrawn every frame:
+  with Gnetum's `xaerohud:hud` entry on, the labels keep stepping.
+
 - **Xaero's Minimap**: the map no longer shakes on fast turns. The turn included the map's frame, which
   turned with it, and the corners the turn uncovers showed the unturned picture as slanted seams: the
   turn now covers only the picture, and the corners are filled with the picture mirrored back in. The

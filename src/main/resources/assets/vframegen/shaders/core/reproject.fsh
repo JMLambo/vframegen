@@ -312,9 +312,12 @@ bool guiIn(sampler2D finalTex, sampler2D world, vec2 uv) {
 // HUD that stays put (hotbar, minimap, Kangetsu's own lyric bar): GUI at this spot in both real
 // frames. Lyric lines move, so they are never moved over it, it is never cleared as an old line, and
 // it is never moved as a line.
-bool staticHud(vec2 uv) {
+bool staticHud(vec2 uv, bool strict) {
 #ifdef INTERPOLATE
     if (!guiIn(FinalA, WorldA, uv) || !guiIn(FinalB, WorldB, uv)) return false;
+    // strict: GUI in both is enough (a label that moved farther than its own size never covers its own
+    // old spot, and a translucent HUD panel changes colour with the world behind it).
+    if (strict) return true;
     // ...and the same there: a lyric that hardly moved also covers this spot in both, in another colour.
     vec3 d = abs(texture(FinalA, uv).rgb - texture(FinalB, uv).rgb);
     return max(d.r, max(d.g, d.b)) < 0.02;
@@ -330,9 +333,10 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
     // Lines come last in the list (captureEntities): none without one in the last place. The common
     // case (no Kangetsu, or no lyrics shown) ends here, before any texture read.
     if (n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0) return false;
-    bool hudChecked = false;
     for (int e = 0; e < n; e++) {
-        if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) < 5.0) continue;
+        float kind = fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w;
+        if (kind < 5.0) continue;
+        // A waypoint label is kind 11 (a lyric line 10).
         vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
         vec4 srcRect = fromB ? EntB[e * 5 + 4] : EntA[e * 5 + 4];
         // A line right next to the camera covers much of the screen: left as it is.
@@ -340,11 +344,13 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
         bool inDst = uvDst.x >= rect.x && uvDst.y >= rect.y && uvDst.x <= rect.z && uvDst.y <= rect.w;
         bool inSrc = uvDst.x >= srcRect.x && uvDst.y >= srcRect.y && uvDst.x <= srcRect.z && uvDst.y <= srcRect.w;
         if (!inDst && !inSrc) continue;
-        // Texture reads only inside a line's rectangles: HUD that stays put is never touched.
-        if (!hudChecked) {
-            if (staticHud(uvDst)) return false;
-            hudChecked = true;
-        }
+        // A label that moves farther than its own size does not cover its own old spot: any HUD there is
+        // other HUD, whatever its colour.
+        // A waypoint label's rectangles are exactly its own pixels (from Xaero's draw): no HUD test needed.
+        bool label = kind > 10.5;
+        // Texture reads only inside a line's rectangles: HUD that stays put is never touched. It only
+        // skips this record, so a later one is still tried.
+        if (!label && staticHud(uvDst, false)) continue;
         if (inDst) {
             // Around the line's anchor (its centre): where it is in the output and in the source (the
             // output's minus the screen motion), scaled by how much larger its box is in the source.
@@ -357,6 +363,9 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             vec2 dstAnchor = anchor.w > 1.0e-4 ? anchor.xy / anchor.w * 0.5 + 0.5 : (rect.xy + rect.zw) * 0.5;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
             vec2 scale = (srcRect.zw - srcRect.xy) / max(rect.zw - rect.xy, vec2(1.0e-6));
+            // A waypoint label that hardly changed distance keeps its pixels exactly: a scale a hair off 1
+            // (the two projections differ slightly) re-samples the label on a grid and breaks it into squares.
+            if (kind > 10.5 && abs(scale.x - 1.0) < 0.04 && abs(scale.y - 1.0) < 0.04) scale = vec2(1.0);
             vec2 from = dstAnchor - motion + (uvDst - dstAnchor) * scale;
             // On a pixel's centre, as the GUI test reads it: between pixels the world and the final
             // image (other resolutions, other filtering) differ on every detailed texture.
@@ -365,7 +374,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             // Off the source frame (a line coming in from the screen's edge): nothing was captured
             // there, and clamping would smear the edge pixels into a stripe of text.
             bool offSource = from.x < 0.0 || from.y < 0.0 || from.x > 1.0 || from.y > 1.0;
-            if (!offSource && guiIn(finalTex, world, from) && !staticHud(from)) {
+            if (!offSource && guiIn(finalTex, world, from) && (label || !staticHud(from, false))) {
                 lyricFrom = from;
                 return true;
             }
