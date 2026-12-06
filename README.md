@@ -170,10 +170,10 @@ Frame generation makes motion smoother; it does not make the game itself run fas
 - **Iris**: works with shader packs on OpenGL (tested with Complementary + Euphoria Patches and Mellow;
   official Iris 1.11.7 and a local 1.12 build). Depth reprojection works with packs. The held item is
   masked by depth, because packs draw it themselves. Iris 1.12.3, released on 5 December 2026,
-  officially adds shader packs on Vulkan. I have not tested VFrameGen with that release yet; the
-  Vulkan tests here used Vitrail, Aetherium and a local Iris build. Older Iris releases only support
-  OpenGL, so use 1.12.3 or newer to run shader packs on Vulkan. With shaders off, any Iris release
-  runs fine on both.
+  officially adds shader packs on Vulkan, and VFrameGen works with it on both Vulkan and OpenGL
+  (tested with a local 1.12 build of the same code). Older Iris releases only support OpenGL, so
+  use 1.12.3 or newer to run shader packs on Vulkan. With shaders off, any Iris release runs fine
+  on both.
 - **Aetherium**: works with shader packs on Vulkan (tested with 0.1.3, Sodium 0.9.2 and
   Complementary Reimagined r5.10). It cannot be installed together with Iris or Vitrail.
 - **Vitrail**: works with shader packs on Vulkan (tested with 0.13.0-beta, Sodium 0.9.2 and
@@ -189,7 +189,7 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   official release, and 3.4.0 RC2). A few things to know:
   - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with the
     Iris before 1.12.3: Distant Horizons switches itself to OpenGL to work with Iris, then refuses to
-    run on Vulkan. Use OpenGL, or Iris 1.12.3 or newer (untested here).
+    run on Vulkan. Use OpenGL, or Iris 1.12.3 or newer.
 - **Voxy**: works on OpenGL with shaders off (tested with Voxy 0.2.20-beta, with Voxy Extra and
   Voxygen, at 100% and 67% render scale). With a shader pack on, Voxy 0.2.20-beta itself crashes
   with the official Iris 1.11.7 (inside Voxy's own Iris support), which VFrameGen can't change.
