@@ -19,6 +19,10 @@
   nothing was generated. VFrameGen's hooks around the frame's blit and present now always enclose
   other mods' wrappers.
 
+- The **vignette** (darkened screen edges) no longer flickers with Gnetum (OneClient). Gnetum draws
+  the HUD in layers on only some frames, so the vignette was drawn on one frame in a few. The last
+  vignette is now kept for half a second after vanilla last drew it.
+
 - **Adaptive mode** no longer stops generating frames until you turn it off and on again. Its GPU
   budget learns what a generated frame costs only while frames are generated, so one spike (joining
   a world, switching mode) could hold generation near 1x for good. The learned cost now starts over
