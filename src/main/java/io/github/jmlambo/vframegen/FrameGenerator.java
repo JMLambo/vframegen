@@ -2006,18 +2006,17 @@ public final class FrameGenerator {
      */
     private int waypointLabels(FrameSlot c, int max) {
         if (max <= 0) return 0;
-        java.util.List<int[]> all = XaeroWaypoints.positions();
+        java.util.List<XaeroWaypoints.Spot> all = XaeroWaypoints.positions();
         if (all.isEmpty()) return 0;
         float focalPx = c.projPlain.m11() * height * 0.5f;
         if (!(focalPx > 1f)) return 0;
         float gs = Math.max(c.guiScale, 1);
-        // An icon with the name under it, and the distance: about 28 x 18 GUI units, with some margin.
-        float halfWpx = 14f * gs, halfHpx = 9f * gs;
+        net.minecraft.client.gui.Font font = Minecraft.getInstance().font;
         org.joml.Vector3f v = new org.joml.Vector3f();
         double[] best = new double[max];
         int n = 0;
-        for (int[] w : all) {
-            double wx = w[0] + 0.5, wy = w[1] + 1.0, wz = w[2] + 0.5;
+        for (XaeroWaypoints.Spot w : all) {
+            double wx = w.x() + 0.5, wy = w.y() + 1.0, wz = w.z() + 0.5;
             v.set((float) (wx - c.pos.x), (float) (wy - c.pos.y), (float) (wz - c.pos.z));
             c.viewRot.transformDirection(v);
             float depth = -v.z;
@@ -2040,8 +2039,11 @@ public final class FrameGenerator {
             labelPos[at * 3] = wx;
             labelPos[at * 3 + 1] = wy;
             labelPos[at * 3 + 2] = wz;
-            // The box is axis-aligned in the world, so its rectangle on screen grows with the yaw: a
-            // little less than the label's width.
+            // The label: an icon with the name under it (the name drawn at about a third of its
+            // size, measured at GUI scale 3), a few units of margin. The box is axis-aligned in the
+            // world, so its rectangle on screen grows with the yaw: a little less than the label's width.
+            float halfWpx = Math.max(7f, font.width(w.name()) * 0.34f * 0.5f + 2.5f) * gs;
+            float halfHpx = 6f * gs;
             labelHalf[at * 2] = halfWpx * depth / focalPx / 1.25f;
             labelHalf[at * 2 + 1] = halfHpx * depth / focalPx;
             if (n < max) n++;
