@@ -201,8 +201,9 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   - **HUD mods that redraw the HUD only every few frames** (**Gnetum**, which OneClient bundles) keep the
     map picture older than the camera, and a map turned from an old picture would turn the wrong way. VFrameGen
     notices that the picture is not changing every frame and leaves the map still. So with Gnetum's
-    defaults the map moves only when Gnetum redraws it. For a smooth map, set Gnetum's `xaerohud:hud`
-    entry to **OFF** in its config and restart the game (or set `numberOfPasses` to 1).
+    defaults the map moves only when Gnetum redraws it. For a smooth map, Gnetum's `xaerohud:hud`
+    entry must be **OFF**. VFrameGen turns it off for you at startup when Gnetum and Xaero's Minimap are both
+    installed (only that one entry in `config/gnetum.json`; restart the game once if it changed it).
   - **Polydium**'s `xaeroMinimapHudCache` can stay on: it did not stop the map from turning in tests.
   - **Waypoint labels in the world** (icon, name, distance) move with the camera in generated frames too (**Quality → Move Xaero waypoint labels smoothly**). The box around a label is approximate, so a nearby HUD element can move with it. Gnetum's `xaerohud:hud` entry affects them the same way: leave it off for smooth labels.
 - **Controlify**: optional. It adds controller bindings for the toggle and the debug capture.
