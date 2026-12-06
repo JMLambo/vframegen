@@ -335,8 +335,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
     for (int e = 0; e < n; e++) {
         float kind = fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w;
         if (kind < 5.0) continue;
-        // A waypoint label (kind 11): fixed size on screen, HUD of its own.
-        bool label = kind > 10.5;
+        // A waypoint label is kind 11 (a lyric line 10): both are handled the same way here.
         vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
         vec4 srcRect = fromB ? EntB[e * 5 + 4] : EntA[e * 5 + 4];
         // A line right next to the camera covers much of the screen: left as it is.
