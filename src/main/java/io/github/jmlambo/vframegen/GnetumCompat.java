@@ -41,10 +41,11 @@ final class GnetumCompat {
             JsonObject map = child(root, "map");
             JsonObject enabled = child(child(map, ENTRY), "enabled");
             JsonElement current = enabled.get("value");
-            if (current != null && current.isJsonPrimitive() && "OFF".equalsIgnoreCase(current.getAsString())) return;
+            if (current != null && !current.isJsonPrimitive()) throw new IllegalStateException("unexpected \"value\"");
+            if (current != null && "OFF".equalsIgnoreCase(current.getAsString())) return;
             enabled.addProperty("value", "OFF");
 
-            Gson gson = new GsonBuilder().setPrettyPrinting().create();
+            Gson gson = new GsonBuilder().setPrettyPrinting().serializeNulls().create();
             Path tmp = file.resolveSibling("gnetum.json.vframegen.tmp");
             try (Writer w = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
                 gson.toJson(root, w);
@@ -60,6 +61,7 @@ final class GnetumCompat {
     private static JsonObject child(JsonObject parent, String key) {
         JsonElement e = parent.get(key);
         if (e != null && e.isJsonObject()) return e.getAsJsonObject();
+        if (e != null) throw new IllegalStateException("\"" + key + "\" is not an object");
         JsonObject made = new JsonObject();
         parent.add(key, made);
         return made;
