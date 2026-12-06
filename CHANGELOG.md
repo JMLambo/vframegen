@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.0-beta.11
+
 - **Xaero's Minimap**: the waypoint labels drawn in the world (icon, name and distance) now move smoothly in
   generated frames. They are HUD at the waypoint's place on screen, so they used to stay where the real
   frame drew them and jump on the next one while the world moved on. A setting turns it off (shown only
