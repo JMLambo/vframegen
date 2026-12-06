@@ -63,6 +63,8 @@
   "vframegen.config.antiAliasing.smaa": "SMAA",
   "vframegen.config.opticalFlow": "Optical flow (beta)",
   "vframegen.config.entityRotation": "Follow mobs turning (experimental)",
+  "vframegen.config.xaeroWaypointMotion": "Move Xaero waypoint labels smoothly",
+  "vframegen.config.xaeroWaypointMotion.tooltip": "Generated frames move the waypoint labels Xaero's Minimap draws in the world (icon, name, distance) with the camera, so they move as smoothly as the world. Off: they only move on real frames.",
   "vframegen.config.kangetsuLyricMotion": "Move Kangetsu lyrics smoothly",
   "vframegen.config.kangetsuLyricMotion.tooltip": "Generated frames move the lyrics Kangetsu Lyrics draws in the world along their own path, so they move as smoothly as the world. Off: they only move on real frames.",
   "vframegen.config.xaeroMinimapRotation": "Turn Xaero's minimap smoothly",

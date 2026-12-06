@@ -1898,7 +1898,10 @@ public final class FrameGenerator {
         // Kangetsu Lyrics' lines take the last slots, so the nearest mobs are still the ones listed.
         int lyricLines = VFrameGen.config().kangetsuLyricMotion
                 ? KangetsuCompat.lines(lyricIds, lyricPos, lyricHalf) : 0;
-        int cap = FrameSlot.MAX_ENTITIES - lyricLines;
+        // Xaero's waypoint labels (HUD at the waypoint's place on screen) are handled the same way.
+        int labels = VFrameGen.config().xaeroWaypointMotion && XaeroWaypoints.loaded()
+                ? waypointLabels(c, Math.min(XaeroWaypoints.MAX_LABELS, FrameSlot.MAX_ENTITIES - lyricLines)) : 0;
+        int cap = FrameSlot.MAX_ENTITIES - lyricLines - labels;
         for (net.minecraft.world.entity.Entity e : mc.level.entitiesForRendering()) {
             if (e == camera && firstPerson) continue;
             // The partial tick its renderer uses (frozen entities stay put during /tick freeze).
@@ -1976,7 +1979,86 @@ public final class FrameGenerator {
             c.entityVel[i * 3 + 2] = 0f;
             c.entityYaw[i] = 0f;
         }
+        for (int k = 0; k < labels; k++) {
+            int i = c.entityCount++;
+            c.entityIds[i] = labelIds[k];
+            c.entityPos[i * 3] = labelPos[k * 3];
+            c.entityPos[i * 3 + 1] = labelPos[k * 3 + 1];
+            c.entityPos[i * 3 + 2] = labelPos[k * 3 + 2];
+            float hw = labelHalf[k * 2], hh = labelHalf[k * 2 + 1];
+            c.entityBox[i * 6] = -hw;
+            c.entityBox[i * 6 + 1] = -hh;
+            c.entityBox[i * 6 + 2] = -hw;
+            c.entityBox[i * 6 + 3] = hw;
+            c.entityBox[i * 6 + 4] = hh;
+            c.entityBox[i * 6 + 5] = hw;
+            c.entityVel[i * 3] = 0f;
+            c.entityVel[i * 3 + 1] = 0f;
+            c.entityVel[i * 3 + 2] = 0f;
+            c.entityYaw[i] = 0f;
+        }
     }
+
+    /**
+     * Xaero's in-world waypoint labels in front of the camera, nearest first: id (below the lyric
+     * lines' range), world position and box. A label has a fixed size on screen, so its box is the
+     * label's size at the waypoint's distance (half a label as wide and tall, in GUI units).
+     */
+    private int waypointLabels(FrameSlot c, int max) {
+        if (max <= 0) return 0;
+        java.util.List<int[]> all = XaeroWaypoints.positions();
+        if (all.isEmpty()) return 0;
+        float focalPx = c.projPlain.m11() * height * 0.5f;
+        if (!(focalPx > 1f)) return 0;
+        float gs = Math.max(c.guiScale, 1);
+        // An icon with the name under it, and the distance: about 28 x 18 GUI units, with some margin.
+        float halfWpx = 14f * gs, halfHpx = 9f * gs;
+        org.joml.Vector3f v = new org.joml.Vector3f();
+        double[] best = new double[max];
+        int n = 0;
+        for (int[] w : all) {
+            double wx = w[0] + 0.5, wy = w[1] + 1.0, wz = w[2] + 0.5;
+            v.set((float) (wx - c.pos.x), (float) (wy - c.pos.y), (float) (wz - c.pos.z));
+            c.viewRot.transformDirection(v);
+            float depth = -v.z;
+            if (depth < 1f || depth > 3000f) continue;
+            // Roughly on screen (a label has its own size: some margin).
+            float u = v.x / depth * focalPx / (width * 0.5f), vv = v.y / depth * focalPx / (height * 0.5f);
+            if (Math.abs(u) > 1.4f || Math.abs(vv) > 1.4f) continue;
+            double dist = v.lengthSquared();
+            int at = n;
+            while (at > 0 && best[at - 1] > dist) at--;
+            if (at >= max) continue;
+            int last = Math.min(n, max - 1);
+            for (int k = last; k > at; k--) {
+                best[k] = best[k - 1];
+                for (int q = 0; q < 3; q++) labelPos[k * 3 + q] = labelPos[(k - 1) * 3 + q];
+                labelHalf[k * 2] = labelHalf[(k - 1) * 2];
+                labelHalf[k * 2 + 1] = labelHalf[(k - 1) * 2 + 1];
+            }
+            best[at] = dist;
+            labelPos[at * 3] = wx;
+            labelPos[at * 3 + 1] = wy;
+            labelPos[at * 3 + 2] = wz;
+            // The box is axis-aligned in the world, so its rectangle on screen grows with the yaw: a
+            // little less than the label's width.
+            labelHalf[at * 2] = halfWpx * depth / focalPx / 1.25f;
+            labelHalf[at * 2 + 1] = halfHpx * depth / focalPx;
+            if (n < max) n++;
+        }
+        for (int k = 0; k < n; k++) {
+            // Per waypoint position: the same waypoint keeps its id across frames.
+            int h = ((int) Math.floor(labelPos[k * 3]) * 73856093 ^ (int) Math.floor(labelPos[k * 3 + 1]) * 19349663
+                    ^ (int) Math.floor(labelPos[k * 3 + 2]) * 83492791) & 0x3fffffff;
+            labelIds[k] = -0x40000001 - h;
+        }
+        return n;
+    }
+
+    // Scratch for Xaero's waypoint labels (render thread only).
+    private final int[] labelIds = new int[XaeroWaypoints.MAX_LABELS];
+    private final double[] labelPos = new double[XaeroWaypoints.MAX_LABELS * 3];
+    private final float[] labelHalf = new float[XaeroWaypoints.MAX_LABELS * 2];
 
     // Scratch for Kangetsu Lyrics' lines (render thread only).
     private final int[] lyricIds = new int[KangetsuCompat.MAX_LINES];
@@ -2386,6 +2468,7 @@ public final class FrameGenerator {
         // while debug text covers it.
         c.hasMinimap = Compat.xaeroMinimapState(c.minimap) && !debugTextOverMinimap(c.minimap);
         c.guiScale = Minecraft.getInstance().getWindow().getGuiScale();
+        c.projPlain.set(cam.projectionMatrix); // the labels' sizes (captureEntities) need it
         captureEntities(c, cam.isFirstPerson);
         if (frameProjCaptured) c.projBob.set(frameProj);
         else currentProjection(gr, gr.gameRenderState(), cam, c.projBob);
