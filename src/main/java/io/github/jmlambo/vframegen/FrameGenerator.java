@@ -1784,19 +1784,6 @@ public final class FrameGenerator {
                             sx1 = -1f;
                             sy1 = -1f;
                         }
-                        // A label keeps its size on screen: the output rectangle is the source one around
-                        // the anchor's new place (a world box would grow and shrink with the distance).
-                        if (label && sx1 > sx0 && cs.w > 1.0e-4f && cd.w > 1.0e-4f) {
-                            float au = cd.x / cd.w * 0.5f + 0.5f, av = cd.y / cd.w * 0.5f + 0.5f;
-                            float hu = (sx1 - sx0) * 0.5f, hv = (sy1 - sy0) * 0.5f;
-                            float cu = (sx0 + sx1) * 0.5f, cv = (sy0 + sy1) * 0.5f;
-                            // Keep the offset of the rectangle's middle from the anchor, as in the source.
-                            float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
-                            rx0 = au + (cu - scu) - hu;
-                            ry0 = av + (cv - scv) - hv;
-                            rx1 = au + (cu - scu) + hu;
-                            ry1 = av + (cv - scv) + hv;
-                        }
                     }
                     ub.putVec4(x0, y0, z0, su);
                     ub.putVec4(x1, y1, z1, sv);
@@ -2057,29 +2044,31 @@ public final class FrameGenerator {
                 for (int q = 0; q < 3; q++) labelPos[k * 3 + q] = labelPos[(k - 1) * 3 + q];
                 labelHalf[k * 2] = labelHalf[(k - 1) * 2];
                 labelHalf[k * 2 + 1] = labelHalf[(k - 1) * 2 + 1];
+                labelKey[k] = labelKey[k - 1];
             }
             best[at] = dist;
+            // Who this is: the waypoint's own block position (before the box is moved to the label's middle).
+            labelKey[at] = ((long) w.x() & 0x3ffffffL) << 38 | ((long) w.z() & 0x3ffffffL) << 12 | ((long) w.y() & 0xfffL);
             labelPos[at * 3] = wx;
             labelPos[at * 3 + 1] = wy;
             labelPos[at * 3 + 2] = wz;
-            // The label: an icon with the name under it (the name drawn at about a third of its
-            // size, measured at GUI scale 3), a few units of margin. The box is axis-aligned in the
-            // world, so its rectangle on screen grows with the yaw: a little less than the label's width.
-            float halfWpx = Math.max(9f, font.width(w.name()) * 0.34f * 0.5f + 6f) * gs;
-            float halfHpx = 8f * gs;
-            labelHalf[at * 2] = halfWpx * depth / focalPx / 1.25f;
-            labelHalf[at * 2 + 1] = halfHpx * depth / focalPx;
-            // Xaero draws the icon above the waypoint's own place on screen: the box's middle is the
-            // label's middle (about 2.5 GUI units up), or the top of the icon is left outside it.
-            labelPos[at * 3 + 1] += 2.5f * gs * depth / focalPx;
+            // Xaero draws a label at a size that follows the distance like a world object does (measured at
+            // GUI scale 3: an icon about 116 GUI units across at 1 block, the name at 4.6 per font unit
+            // of width, the whole label about 131 tall), so its box has the same size in the world at
+            // any distance, with some margin. The box is axis-aligned, so its rectangle on screen grows
+            // with the yaw: a little less than the label's width.
+            float widthUnits = Math.max(116f, 4.6f * font.width(w.name()));
+            labelHalf[at * 2] = (widthUnits * 0.5f * gs / focalPx + 0.1f) / 1.25f;
+            labelHalf[at * 2 + 1] = 131f * 0.5f * gs / focalPx + 0.1f;
+            // The icon is drawn above the waypoint's own place on screen: the box's middle is the label's
+            // middle (about 35 GUI units up at 1 block), or the top of the icon is left outside it.
+            labelPos[at * 3 + 1] += 35f * gs / focalPx;
             if (n < max) n++;
         }
         for (int k = 0; k < n; k++) {
             // The same waypoint keeps its id across frames; different waypoints never share one (a
             // table, not a hash: the ids are matched between the two real frames).
-            long key = ((long) Math.floor(labelPos[k * 3]) & 0x3ffffffL) << 38
-                    | ((long) Math.floor(labelPos[k * 3 + 2]) & 0x3ffffffL) << 12
-                    | ((long) Math.floor(labelPos[k * 3 + 1]) & 0xfffL);
+            long key = labelKey[k];
             Integer id = labelIdTable.get(key);
             if (id == null) {
                 // The table is only a memory of who has which id: the ids themselves count down for good
@@ -2099,6 +2088,7 @@ public final class FrameGenerator {
     private final java.util.HashMap<Long, Integer> labelIdTable = new java.util.HashMap<>();
     private int nextLabelId = -0x40000001;
     private final int[] labelIds = new int[XaeroWaypoints.MAX_LABELS];
+    private final long[] labelKey = new long[XaeroWaypoints.MAX_LABELS];
     private final double[] labelPos = new double[XaeroWaypoints.MAX_LABELS * 3];
     private final float[] labelHalf = new float[XaeroWaypoints.MAX_LABELS * 2];
 
