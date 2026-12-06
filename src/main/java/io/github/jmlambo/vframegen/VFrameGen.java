@@ -24,6 +24,7 @@ public final class VFrameGen implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         config = FrameGenConfig.load();
+        GnetumCompat.apply();
 
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
         KeyMapping toggle = KeyMappingHelper.registerKeyMapping(new KeyMapping(

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Gnetum + Xaero's Minimap**: if you have both, VFrameGen now switches off Gnetum's minimap caching for you,
+  so the minimap and waypoint labels move smoothly without any manual setup. It only changes that one
+  setting in `config/gnetum.json` and leaves the rest alone. If it had to change it, restart the game once
+  for it to take effect.
+
 - **Xaero's Minimap**: the waypoint labels drawn in the world (icon, name and distance) now move smoothly in
   generated frames. They are HUD at the waypoint's place on screen, so they used to stay where the real
   frame drew them and jump on the next one while the world moved on. A setting turns it off (shown only
