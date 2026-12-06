@@ -1712,6 +1712,8 @@ public final class FrameGenerator {
                 // A line of Kangetsu Lyrics (id below zero): drawn as GUI, so it is moved on screen even
                 // when it stays put in the world (the camera moved).
                 boolean lyric = src.entityIds[i] < 0;
+                // ...a waypoint label of Xaero's Minimap (ids below the lyric lines' range): fixed size on screen.
+                boolean label = src.entityIds[i] < -0x40000000;
                 // Body rotation too (setting entityRotation, experimental): it turns the mob as well.
                 float turn = VFrameGen.config().entityRotation && !lyric
                         ? (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(other.entityYaw[j] - src.entityYaw[i])) : 0f;
@@ -1759,14 +1761,9 @@ public final class FrameGenerator {
                             ry1 = uy1;
                         }
                     }
-                    ub.putVec4(x0, y0, z0, su);
-                    ub.putVec4(x1, y1, z1, sv);
-                    // A lyric line: w 10 marks it (no turn is that large); its last vec4 is its rectangle
-                    // in the source, where the old text is (reproject.fsh lyricAt).
-                    ub.putVec4(mx, my, mz, lyric ? 10f : rot);
-                    ub.putVec4(rx0, ry0, rx1, ry1);
+                    // A line's rectangle in the source (where its old text is).
+                    float sx0 = 2f, sy0 = 2f, sx1 = -1f, sy1 = -1f;
                     if (lyric) {
-                        float sx0 = 2f, sy0 = 2f, sx1 = -1f, sy1 = -1f;
                         boolean front = true;
                         for (int k = 0; k < 8; k++) {
                             org.joml.Vector4f c = srcViewProj.transform(entCorner.set(
@@ -1781,8 +1778,34 @@ public final class FrameGenerator {
                             sx1 = Math.max(sx1, u);
                             sy1 = Math.max(sy1, v);
                         }
-                        if (front) ub.putVec4(sx0, sy0, sx1, sy1);
-                        else ub.putVec4(2f, 2f, -1f, -1f);
+                        if (!front) {
+                            sx0 = 2f;
+                            sy0 = 2f;
+                            sx1 = -1f;
+                            sy1 = -1f;
+                        }
+                        // A label keeps its size on screen: the output rectangle is the source one around
+                        // the anchor's new place (a world box would grow and shrink with the distance).
+                        if (label && sx1 > sx0 && cs.w > 1.0e-4f && cd.w > 1.0e-4f) {
+                            float au = cd.x / cd.w * 0.5f + 0.5f, av = cd.y / cd.w * 0.5f + 0.5f;
+                            float hu = (sx1 - sx0) * 0.5f, hv = (sy1 - sy0) * 0.5f;
+                            float cu = (sx0 + sx1) * 0.5f, cv = (sy0 + sy1) * 0.5f;
+                            // Keep the offset of the rectangle's middle from the anchor, as in the source.
+                            float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
+                            rx0 = au + (cu - scu) - hu;
+                            ry0 = av + (cv - scv) - hv;
+                            rx1 = au + (cu - scu) + hu;
+                            ry1 = av + (cv - scv) + hv;
+                        }
+                    }
+                    ub.putVec4(x0, y0, z0, su);
+                    ub.putVec4(x1, y1, z1, sv);
+                    // A lyric line: w 10 marks it (no turn is that large), a waypoint label 11; its last vec4
+                    // is its rectangle in the source, where the old text is (reproject.fsh lyricAt).
+                    ub.putVec4(mx, my, mz, lyric ? (label ? 11f : 10f) : rot);
+                    ub.putVec4(rx0, ry0, rx1, ry1);
+                    if (lyric) {
+                        ub.putVec4(sx0, sy0, sx1, sy1);
                     } else {
                         ub.putVec4(ox, oy, oz, 0f);
                     }
@@ -2049,15 +2072,24 @@ public final class FrameGenerator {
             if (n < max) n++;
         }
         for (int k = 0; k < n; k++) {
-            // Per waypoint position: the same waypoint keeps its id across frames.
-            int h = ((int) Math.floor(labelPos[k * 3]) * 73856093 ^ (int) Math.floor(labelPos[k * 3 + 1]) * 19349663
-                    ^ (int) Math.floor(labelPos[k * 3 + 2]) * 83492791) & 0x3fffffff;
-            labelIds[k] = -0x40000001 - h;
+            // The same waypoint keeps its id across frames; different waypoints never share one (a
+            // table, not a hash: the ids are matched between the two real frames).
+            long key = ((long) Math.floor(labelPos[k * 3]) & 0x3ffffffL) << 38
+                    | ((long) Math.floor(labelPos[k * 3 + 2]) & 0x3ffffffL) << 12
+                    | ((long) Math.floor(labelPos[k * 3 + 1]) & 0xfffL);
+            Integer id = labelIdTable.get(key);
+            if (id == null) {
+                if (labelIdTable.size() >= 4096) labelIdTable.clear();
+                id = -0x40000001 - labelIdTable.size();
+                labelIdTable.put(key, id);
+            }
+            labelIds[k] = id;
         }
         return n;
     }
 
     // Scratch for Xaero's waypoint labels (render thread only).
+    private final java.util.HashMap<Long, Integer> labelIdTable = new java.util.HashMap<>();
     private final int[] labelIds = new int[XaeroWaypoints.MAX_LABELS];
     private final double[] labelPos = new double[XaeroWaypoints.MAX_LABELS * 3];
     private final float[] labelHalf = new float[XaeroWaypoints.MAX_LABELS * 2];
