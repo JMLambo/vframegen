@@ -1797,6 +1797,7 @@ public final class FrameGenerator {
                         float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
                         float dcu = cd.x / cd.w * 0.5f + 0.5f, dcv = cd.y / cd.w * 0.5f + 0.5f;
                         float k = cs.w / cd.w;
+                        if (Math.abs(1f / k - 1f) < 0.04f) k = 1f; // the shader keeps the sampling scale at 1 here: the same rule
                         rx0 = dcu + (sx0 - scu) * k;
                         rx1 = dcu + (sx1 - scu) * k;
                         ry0 = dcv + (sy0 - scv) * k;
