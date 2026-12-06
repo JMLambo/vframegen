@@ -31,7 +31,10 @@ final class GnetumCompat {
         if (!loader.isModLoaded("gnetum") || !loader.isModLoaded("xaerominimap")) return;
         try {
             Path file = loader.getConfigDir().resolve("gnetum.json");
-            if (!Files.isRegularFile(file)) return;
+            if (!Files.isRegularFile(file)) {
+                VFrameGen.LOGGER.info("Gnetum has no config/gnetum.json yet; not changing it. Restart once after Gnetum has created it.");
+                return;
+            }
             JsonObject root;
             try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
                 JsonElement parsed = JsonParser.parseReader(r);
@@ -41,7 +44,7 @@ final class GnetumCompat {
             JsonObject map = child(root, "map");
             JsonObject enabled = child(child(map, ENTRY), "enabled");
             JsonElement current = enabled.get("value");
-            if (current != null && !current.isJsonPrimitive()) throw new IllegalStateException("unexpected \"value\"");
+            if (current != null && !(current.isJsonPrimitive() && current.getAsJsonPrimitive().isString())) throw new IllegalStateException("unexpected \"value\"");
             if (current != null && "OFF".equalsIgnoreCase(current.getAsString())) return;
             enabled.addProperty("value", "OFF");
 
