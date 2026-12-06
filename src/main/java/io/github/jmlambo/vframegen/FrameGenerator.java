@@ -2079,8 +2079,12 @@ public final class FrameGenerator {
                     | ((long) Math.floor(labelPos[k * 3 + 1]) & 0xfffL);
             Integer id = labelIdTable.get(key);
             if (id == null) {
+                // The table is only a memory of who has which id: the ids themselves count down for good
+                // (never reused, so a retained frame's id can't match another waypoint), below the
+                // lyric lines' range.
                 if (labelIdTable.size() >= 4096) labelIdTable.clear();
-                id = -0x40000001 - labelIdTable.size();
+                id = nextLabelId--;
+                if (nextLabelId > -0x40000001) nextLabelId = -0x40000001; // (wrapped around)
                 labelIdTable.put(key, id);
             }
             labelIds[k] = id;
@@ -2090,6 +2094,7 @@ public final class FrameGenerator {
 
     // Scratch for Xaero's waypoint labels (render thread only).
     private final java.util.HashMap<Long, Integer> labelIdTable = new java.util.HashMap<>();
+    private int nextLabelId = -0x40000001;
     private final int[] labelIds = new int[XaeroWaypoints.MAX_LABELS];
     private final double[] labelPos = new double[XaeroWaypoints.MAX_LABELS * 3];
     private final float[] labelHalf = new float[XaeroWaypoints.MAX_LABELS * 2];
