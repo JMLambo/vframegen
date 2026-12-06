@@ -20,7 +20,7 @@ public final class XaeroWaypoints {
     private static final boolean LOADED = FabricLoader.getInstance().isModLoaded("xaerominimap");
     private static boolean failed;
     private static Object module;
-    private static Method currentSession, waypointSession, collector, collect, getX, getY, getZ, isDisabled;
+    private static Method currentSession, waypointSession, collector, collect, getX, getY, getZ, isDisabled, getName;
 
     private XaeroWaypoints() {
     }
@@ -29,9 +29,13 @@ public final class XaeroWaypoints {
         return LOADED;
     }
 
-    /** The waypoints Xaero collects for the world (x, y, z of each); empty when none or on a failure. */
-    public static List<int[]> positions() {
-        List<int[]> out = new ArrayList<>();
+    /** A waypoint: its block position and its name. */
+    public record Spot(int x, int y, int z, String name) {
+    }
+
+    /** The waypoints Xaero collects for the world; empty when none or on a failure. */
+    public static List<Spot> positions() {
+        List<Spot> out = new ArrayList<>();
         if (!LOADED || failed) return out;
         try {
             if (module == null) init();
@@ -42,7 +46,8 @@ public final class XaeroWaypoints {
             collect.invoke(collectorObj, list);
             for (Object w : list) {
                 if (w == null || (boolean) isDisabled.invoke(w)) continue;
-                out.add(new int[] {(int) getX.invoke(w), (int) getY.invoke(w), (int) getZ.invoke(w)});
+                Object name = getName.invoke(w);
+                out.add(new Spot((int) getX.invoke(w), (int) getY.invoke(w), (int) getZ.invoke(w), name == null ? "" : name.toString()));
             }
         } catch (Throwable t) {
             failed = true;
@@ -68,5 +73,6 @@ public final class XaeroWaypoints {
         getY = wp.getMethod("getY");
         getZ = wp.getMethod("getZ");
         isDisabled = wp.getMethod("isDisabled");
+        getName = wp.getMethod("getName");
     }
 }
