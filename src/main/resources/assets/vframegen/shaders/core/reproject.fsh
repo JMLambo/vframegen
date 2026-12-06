@@ -331,6 +331,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
     // case (no Kangetsu, or no lyrics shown) ends here, before any texture read.
     if (n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0) return false;
     bool hudChecked = false;
+    bool hudStatic = false;
     for (int e = 0; e < n; e++) {
         float kind = fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w;
         if (kind < 5.0) continue;
@@ -344,10 +345,13 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
         bool inSrc = uvDst.x >= srcRect.x && uvDst.y >= srcRect.y && uvDst.x <= srcRect.z && uvDst.y <= srcRect.w;
         if (!inDst && !inSrc) continue;
         // Texture reads only inside a line's rectangles: HUD that stays put is never touched.
-        if (!label && !hudChecked) {
-            if (staticHud(uvDst)) return false;
+        if (!hudChecked) {
+            hudStatic = staticHud(uvDst);
             hudChecked = true;
         }
+        // HUD that stays put is left as it is by a lyric (a waypoint label is told apart from it
+        // by the label's own rectangles instead, and must not stop later records from being tried).
+        if (!label && hudStatic) continue;
         if (inDst) {
             // Around the line's anchor (its centre): where it is in the output and in the source (the
             // output's minus the screen motion), scaled by how much larger its box is in the source.

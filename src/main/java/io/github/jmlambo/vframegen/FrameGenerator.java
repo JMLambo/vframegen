@@ -1785,6 +1785,24 @@ public final class FrameGenerator {
                             sy1 = -1f;
                         }
                     }
+                    // A waypoint label faces the camera: its rectangles are the label's size at its distance (the
+                    // box is axis-aligned in the world, whose rectangle would change shape with the yaw and
+                    // stretch the label), and the whole label scales by the ratio of the two distances.
+                    if (label && cs.w > 1.0e-4f && cd.w > 1.0e-4f) {
+                        float hw = (x1 - x0) * 0.5f, hh = (y1 - y0) * 0.5f;
+                        float shu = hw * src.proj.m00() / cs.w * 0.5f, shv = hh * src.proj.m11() / cs.w * 0.5f;
+                        float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
+                        sx0 = scu - shu;
+                        sy0 = scv - shv;
+                        sx1 = scu + shu;
+                        sy1 = scv + shv;
+                        float dhu = hw * dstProj.m00() / cd.w * 0.5f, dhv = hh * dstProj.m11() / cd.w * 0.5f;
+                        float dcu = cd.x / cd.w * 0.5f + 0.5f, dcv = cd.y / cd.w * 0.5f + 0.5f;
+                        rx0 = dcu - dhu;
+                        ry0 = dcv - dhv;
+                        rx1 = dcu + dhu;
+                        ry1 = dcv + dhv;
+                    }
                     ub.putVec4(x0, y0, z0, su);
                     ub.putVec4(x1, y1, z1, sv);
                     // A lyric line: w 10 marks it (no turn is that large), a waypoint label 11; its last vec4
@@ -2055,10 +2073,9 @@ public final class FrameGenerator {
             // Xaero draws a label at a size that follows the distance like a world object does (measured at
             // GUI scale 3: an icon about 116 GUI units across at 1 block, the name at 4.6 per font unit
             // of width, the whole label about 131 tall), so its box has the same size in the world at
-            // any distance, with some margin. The box is axis-aligned, so its rectangle on screen grows
-            // with the yaw: a little less than the label's width.
+            // any distance, with some margin (the shader works with camera-facing rectangles of this size).
             float widthUnits = Math.max(116f, 4.6f * font.width(w.name()));
-            labelHalf[at * 2] = (widthUnits * 0.5f * gs / focalPx + 0.1f) / 1.25f;
+            labelHalf[at * 2] = widthUnits * 0.5f * gs / focalPx + 0.1f;
             labelHalf[at * 2 + 1] = 131f * 0.5f * gs / focalPx + 0.1f;
             // The icon is drawn above the waypoint's own place on screen: the box's middle is the label's
             // middle (about 35 GUI units up at 1 block), or the top of the icon is left outside it.
