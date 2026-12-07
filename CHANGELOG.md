@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Controlify**: controller buttons for VFrameGen work again with Controlify 4 (the newest version).
+  It changed how mods add controller buttons, so they no longer showed up. This version of VFrameGen
+  needs Controlify 4 or newer: with Controlify 3, the game tells you to update Controlify instead of
+  crashing. Without Controlify, nothing changes.
+
 - **Gnetum + Xaero's Minimap**: if you have both, VFrameGen now switches off Gnetum's minimap caching for you,
   so the minimap and waypoint labels move smoothly without any manual setup. It only changes that one
   setting in `config/gnetum.json` and leaves the rest alone. If it had to change it, restart the game once
