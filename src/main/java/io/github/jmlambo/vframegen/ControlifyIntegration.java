@@ -52,6 +52,6 @@ public final class ControlifyIntegration implements ControlifyEntrypoint {
                                    Controller controller) {
         if (accessor == null) return false;
         Action action = accessor.onOrNull(controller);
-        return action != null && action.pulse().consumePulse();
+        return action != null && action.pulse().consumeAllPulses();
     }
 }
