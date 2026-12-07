@@ -1,54 +1,57 @@
 package io.github.jmlambo.vframegen;
 
 import dev.isxander.controlify.api.ControlifyApi;
-import dev.isxander.controlify.api.bind.ControlifyBindApi;
-import dev.isxander.controlify.api.bind.InputBindingSupplier;
-import dev.isxander.controlify.api.entrypoint.ControlifyEntrypoint;
-import dev.isxander.controlify.api.entrypoint.InitContext;
-import dev.isxander.controlify.api.entrypoint.PreInitContext;
-import dev.isxander.controlify.bindings.BindContext;
+import dev.isxander.controlify.api.ControlifyEntrypoint;
+import dev.isxander.controlify.api.action.Action;
+import dev.isxander.controlify.api.action.ActionAccessor;
+import dev.isxander.controlify.api.action.ActionEvents;
+import dev.isxander.controlify.api.action.ActionSpec;
+import dev.isxander.controlify.api.action.BuiltinActionLayers;
+import dev.isxander.controlify.api.controller.Controller;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 
 /**
- * Controller buttons through Controlify: debug capture (F8) and frame generation on/off (F9).
- * Unbound by default (pick a button under Controlify's controls, VFrameGen category); both are
- * also in Controlify's radial menu. Only loaded when Controlify is installed.
+ * Controller buttons through Controlify 4: debug capture (F8) and frame generation on/off (F9).
+ * Unbound by default (pick a button under Controlify's controls, VFrameGen category). Only loaded
+ * when Controlify is installed.
  */
 public final class ControlifyIntegration implements ControlifyEntrypoint {
-    private static InputBindingSupplier capture;
-    private static InputBindingSupplier toggle;
+    private static ActionAccessor capture;
+    private static ActionAccessor toggle;
 
     @Override
-    public void onControlifyPreInit(PreInitContext ctx) {
-        ControlifyBindApi binds = ctx.bindings();
+    public void onControlifyInitialize() {
         Component category = Component.translatable("key.category.vframegen.main");
-        capture = binds.registerBinding(b -> b.id(VFrameGen.MOD_ID, "capture")
-                .name(Component.translatable("key.vframegen.capture"))
-                .description(Component.translatable("vframegen.controller.capture.description"))
-                .category(category)
-                .allowedContexts(BindContext.IN_GAME)
-                .radialCandidate(true));
-        toggle = binds.registerBinding(b -> b.id(VFrameGen.MOD_ID, "toggle")
-                .name(Component.translatable("key.vframegen.toggle"))
-                .description(Component.translatable("vframegen.controller.toggle.description"))
-                .category(category)
-                .allowedContexts(BindContext.IN_GAME)
-                .radialCandidate(true));
-    }
+        ActionEvents.REGISTER_ACTIONS.subscribeForever(registry -> {
+            capture = registry.register(ActionSpec.builder()
+                    .id(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "capture"))
+                    .name(Component.translatable("key.vframegen.capture"))
+                    .description(Component.translatable("vframegen.controller.capture.description"))
+                    .category(category)
+                    .layer(BuiltinActionLayers.IN_GAME)
+                    .build());
+            toggle = registry.register(ActionSpec.builder()
+                    .id(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "toggle"))
+                    .name(Component.translatable("key.vframegen.toggle"))
+                    .description(Component.translatable("vframegen.controller.toggle.description"))
+                    .category(category)
+                    .layer(BuiltinActionLayers.IN_GAME)
+                    .build());
+        });
 
-    @Override
-    public void onControlifyInit(InitContext ctx) {
         ClientTickEvents.END_CLIENT_TICK.register(mc ->
                 ControlifyApi.get().getCurrentController().ifPresent(controller -> {
-                    var c = capture.onOrNull(controller);
-                    if (c != null && c.justPressed()) VFrameGen.requestCapture(mc);
-                    var t = toggle.onOrNull(controller);
-                    if (t != null && t.justPressed()) VFrameGen.toggle(mc);
+                    if (pressed(capture, controller)) VFrameGen.requestCapture(mc);
+                    if (pressed(toggle, controller)) VFrameGen.toggle(mc);
                 }));
     }
 
-    @Override
-    public void onControllersDiscovered(ControlifyApi controlify) {
+    private static boolean pressed(ActionAccessor accessor,
+                                   Controller controller) {
+        if (accessor == null) return false;
+        Action action = accessor.onOrNull(controller);
+        return action != null && action.pulse().consumeAllPulses();
     }
 }
