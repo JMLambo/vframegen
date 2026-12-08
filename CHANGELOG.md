@@ -1,17 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.13
 
 - **New settings screen**: VFrameGen now has its own settings screen, so you no longer need Cloth Config.
   Open it from Mod Menu or from the "All settings" button on the VFrameGen page in Sodium's video settings.
   Your settings carry over as they are. It uses the plain Minecraft look by default; switch to a modern dark
   look with the Style button if you prefer.
 
-- **HDR**: sharpening and generated frames no longer cut bright colours down to normal brightness. When
+- **Brighter bright colours**: sharpening and generated frames no longer cut bright colours down to normal brightness. When
   the game draws in HDR (with a shader pack or mod that uses a high-range picture), very bright spots like
   the sun, lava and light sources keep their full brightness. Normal (non-HDR) play looks exactly the same.
 
-- **HDR screens (rrtt217's HDR mod)**: with the HDR mod on Vulkan, generated frames are now shown on their own
+- **HDR support (rrtt217's HDR Mod)**: with the HDR mod on Vulkan, generated frames are now shown on their own
   timing again, as smooth as on a normal screen. Before, VFrameGen turned that off on HDR screens because
   the generated frames came out in the wrong colours; they now get the same HDR colour conversion as the
   real frames. Normal (non-HDR) screens work exactly as before.
