@@ -7,8 +7,10 @@ import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.InputWithModifiers;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
@@ -25,6 +27,7 @@ import java.util.function.Supplier;
  */
 final class ConfigScreen extends Screen {
     private static final int ROW_H = 24;
+    private static final int OFFSCREEN_Y = -10000;
     private static final int ACCENT = 0xFF5B9DFF;
 
     /** One pending value. */
@@ -80,11 +83,8 @@ final class ConfigScreen extends Screen {
         Opt<Boolean> dynamic = bool(cfg.dynamicRenderScale, def.dynamicRenderScale, v -> cfg.dynamicRenderScale = v);
         Opt<FrameGenConfig.Upscaler> upscaler = opt(cfg.upscaler, def.upscaler, v -> cfg.upscaler = v);
         Opt<Boolean> motionBlur = bool(cfg.motionBlur, def.motionBlur, v -> cfg.motionBlur = v);
-        commits.add(() -> {
-            // A preset picked: it wins over the individual settings saved with it.
-            if (preset.v != presetAtOpen) Presets.apply(cfg, preset.v);
-        });
-        resets.add(() -> preset.v = presetAtOpen);
+        // Reset shows the preset the default settings match.
+        resets.add(() -> preset.v = Presets.match(def));
 
         // General
         newTab("general");
@@ -304,15 +304,44 @@ final class ConfigScreen extends Screen {
             boolean shown = row >= 0 && row < visibleRows();
             w.setX(listLeft);
             w.setWidth(listWidth);
-            w.setY(listTop + row * ROW_H + 2);
-            w.visible = shown;
-            w.active = shown && pageEntries.get(i).enabled().getAsBoolean();
+            // Rows out of view are moved off the screen rather than hidden, so keyboard focus can
+            // still reach them; focusing one scrolls it into view (see setFocused).
+            w.setY(shown ? listTop + row * ROW_H + 2 : OFFSCREEN_Y);
+            w.active = pageEntries.get(i).enabled().getAsBoolean();
         }
     }
 
     /** A value changed: re-check what is greyed out. */
     void changed() {
         layoutList();
+    }
+
+    @Override
+    public void setFocused(GuiEventListener listener) {
+        super.setFocused(listener);
+        int i = listener instanceof AbstractWidget w ? pageWidgets.indexOf(w) : -1;
+        if (i < 0) return;
+        if (i < scrollRows) scrollRows = i;
+        else if (i >= scrollRows + visibleRows()) scrollRows = i - visibleRows() + 1;
+        layoutList();
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        // Up/Down step through the settings list, scrolling it along.
+        int i = getFocused() instanceof AbstractWidget w ? pageWidgets.indexOf(w) : -1;
+        int step = event.isDown() ? 1 : event.isUp() ? -1 : 0;
+        if (i >= 0 && step != 0) {
+            for (int j = i + step; j >= 0 && j < pageWidgets.size(); j += step) {
+                AbstractWidget next = pageWidgets.get(j);
+                if (next.active) {
+                    setFocused(next);
+                    return true;
+                }
+            }
+            return true;
+        }
+        return super.keyPressed(event);
     }
 
     @Override
@@ -327,6 +356,8 @@ final class ConfigScreen extends Screen {
 
     private void save() {
         commits.forEach(Runnable::run);
+        // A preset picked: it wins over the individual settings saved with it, so apply it last.
+        if (preset.v != presetAtOpen) Presets.apply(cfg, preset.v);
         cfg.configStyle = style;
         cfg.save();
         FrameGenerator.afterConfigSaved(Minecraft.getInstance());
