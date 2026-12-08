@@ -45,7 +45,8 @@ void main() {
     float sharpness = exp2(-2.0 * (1.0 - clamp(Dst.z, 0.0, 1.0)));
     float lobe = max(-LOBE_LIMIT, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * sharpness;
     vec3 outc = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
-    fragColor = vec4(clamp(outc, 0.0, 1.0), 1.0);
+    // No upper clamp: an 8-bit target clamps on write, a float (HDR) target keeps values above 1.
+    fragColor = vec4(max(outc, 0.0), 1.0);
 }
 
 // Based on AMD FidelityFX Super Resolution 1.0 (FSR 1), RCAS:

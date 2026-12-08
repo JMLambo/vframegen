@@ -387,11 +387,17 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
 // The lyric laid over the warped world c: what the GUI added at its old spot, added to the world here
 // (faint glow and backdrops tint the right background), and the source's own pixel where the text is
 // solid (an added difference would carry the old background's colour into it).
+// Upper bound for a colour result: 1.0 for normal 8-bit colour (same as before), or the brightest
+// input channel when the source holds HDR values above 1, so they are not cut down.
+float hdrCeil(vec3 ref) {
+    return max(1.0, max(ref.r, max(ref.g, ref.b)));
+}
+
 vec3 overLyric(vec3 c, vec2 from, sampler2D finalTex, sampler2D world) {
     vec3 f = texture(finalTex, from).rgb;
     vec3 d = f - texture(world, from).rgb;
     float k = smoothstep(0.15, 0.45, max(abs(d.r), max(abs(d.g), abs(d.b))));
-    return mix(clamp(c + d, 0.0, 1.0), f, k);
+    return mix(clamp(c + d, 0.0, hdrCeil(max(c, f))), f, k);
 }
 
 // Where to read the GUI image for output pixel uvDst: inside the minimap, turned with the camera.
@@ -564,7 +570,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                   + sceneColor(world, noHand, mask, uv - vec2(px.x, 0.0), flags)
                   + sceneColor(world, noHand, mask, uv + vec2(0.0, px.y), flags)
                   + sceneColor(world, noHand, mask, uv - vec2(0.0, px.y), flags);
-        c = clamp(c + (c - blur * 0.25) * Params.z, 0.0, 1.0);
+        c = clamp(c + (c - blur * 0.25) * Params.z, 0.0, hdrCeil(c));
     }
 #ifndef LOWRES
     if (lyric) {
