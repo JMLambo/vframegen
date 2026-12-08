@@ -1,68 +1,30 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.12
 
-- **Controlify**: controller buttons for VFrameGen work again with Controlify 4 (the newest version).
-  It changed how mods add controller buttons, so they no longer showed up. This version of VFrameGen
-  needs Controlify 4 or newer: with Controlify 3, the game tells you to update Controlify instead of
-  crashing. Without Controlify, nothing changes.
+- **Minecraft 26.4**: VFrameGen now runs on Minecraft 26.4. Frame generation, upscaling and anti-aliasing
+  work on both Vulkan (the new default in 26.4) and OpenGL, with or without Sodium and Iris shaders.
+  Players staying on 26.3 can keep using the 26.3 download of this same version.
 
-- **Gnetum + Xaero's Minimap**: if you have both, VFrameGen now switches off Gnetum's minimap caching for you,
-  so the minimap and waypoint labels move smoothly without any manual setup. It only changes that one
-  setting in `config/gnetum.json` and leaves the rest alone. If it had to change it, restart the game once
-  for it to take effect.
+- **Controller buttons (Controlify)**: the VFrameGen buttons show up again with Controlify 4, the newest
+  version. If you still have Controlify 3, the game asks you to update it instead of crashing.
 
-- **Xaero's Minimap**: the waypoint labels drawn in the world (icon, name and distance) now move smoothly in
-  generated frames. They are HUD at the waypoint's place on screen, so they used to stay where the real
-  frame drew them and jump on the next one while the world moved on. A setting turns it off (shown only
-  with Xaero's Minimap installed). Like the minimap, it needs the HUD to be redrawn every frame:
-  with Gnetum's `xaerohud:hud` entry on, the labels keep stepping.
+- **Gnetum + Xaero's Minimap**: if you use both, VFrameGen now changes the one Gnetum setting that kept the
+  minimap and waypoint labels from moving smoothly, so you don't have to. Restart the game once if it
+  tells you it changed something.
 
-- **Xaero's Minimap**: the map no longer shakes on fast turns. The turn included the map's frame, which
-  turned with it, and the corners the turn uncovers showed the unturned picture as slanted seams: the
-  turn now covers only the picture, and the corners are filled with the picture mirrored back in. The
-  map is also left as it is while debug text (the F3 screen, or the fps line and VFrameGen's line under
-  it) is over it, so that text no longer turns with the map. A large square map that Xaero keeps north
-  locked (it does not rotate) is no longer turned either: the check used a different size than Xaero's. With mods that cache or space out the HUD
-  (Polydium, Gnetum), the map picture in some real frames is older than the camera, so the map is turned
-  only while the real frames' pictures are changing every frame (checked with a small read of the map).
-  Gnetum's `xaerohud:hud` entry and `numberOfPasses` (and Polydium's `xaeroMinimapHudCache`) decide how
-  often the map is redrawn: with them caching it, the map stays still in generated frames.
+The 26.4 version also includes everything from 1.0.0-beta.11, which came out for 26.3 only:
 
-- **Polydium** (OneClient): frame generation no longer depends on the order the mods load in. Polydium
-  skips vanilla's present call when it shows the frame from its own present thread, and VFrameGen's
-  hook around that call then never ran in setups where VFrameGen's mixin was applied first, so
-  nothing was generated. VFrameGen's hooks around the frame's blit and present now always enclose
-  other mods' wrappers.
+- **Xaero's Minimap**: the minimap no longer shakes when you turn quickly, and the waypoint labels in the
+  world (icon, name and distance) now move smoothly with the rest of the picture. A setting turns the
+  label smoothing off. Debug text over the map (F3 screen) no longer turns with it.
 
-- The **vignette** (darkened screen edges) no longer flickers with Gnetum (OneClient). Gnetum draws
-  the HUD in layers on only some frames, so the vignette was drawn on one frame in a few. The last
-  vignette is now kept for half a second after vanilla last drew it.
+- **Kangetsu Lyrics**: lyrics shown in the world now move smoothly instead of jumping.
 
-- **Adaptive mode** no longer stops generating frames until you turn it off and on again. Its GPU
-  budget learns what a generated frame costs only while frames are generated, so one spike (joining
-  a world, switching mode) could hold generation near 1x for good. The learned cost now starts over
-  on a new world or mode switch, single samples are capped, and the estimate fades when nothing is
-  measured so frames are tried again.
+- **OneClient (Polydium and Gnetum)**: frame generation works no matter which order the mods load in,
+  low latency mode works on Vulkan, and the darkened screen edges (vignette) no longer flicker.
 
-- **Low latency** generates frames again with Polydium (OneClient) on Vulkan. Polydium acquires the
-  screen image only right before the blit, and low latency skipped every frame because it found
-  none at the start of the loop. With the present thread on and its queue ready, it no longer needs one.
-
-- **Minecraft 26.4**: VFrameGen now builds for and runs on Minecraft 26.4 (release candidate 1 so far).
-  The 26.3 version continues on the `26.3` branch.
-
-- **Kangetsu Lyrics**: the lyrics it places in the world now move smoothly in generated frames, with
-  the camera and with the lines' own motion, instead of stepping at the real frame rate. Kangetsu draws
-  them over the finished frame like the HUD, so generated frames used to keep them where the real frame
-  had them. On by default; toggle in the config, shown only with Kangetsu Lyrics installed (tested with
-  1.3.0), in interpolated mode. HUD that stays in place (hotbar, minimap) is never moved with them. Only whole lines move: the beat animation of single words still updates on real frames, and the
-  motion blur and vignette still treat the text as it was in the real frame.
-
-- **Xaero's Minimap**: generated frames turn the map by the change in the camera's own yaw (the angle
-  Xaero draws it with). Before, the turn came from the interpolated view matrix, which made the map
-  turn too far when the camera turned a lot between real frames, as at a low base frame rate. The F3
-  text over the map no longer turns with it either (the map is left as it is while F3 shows).
+- **Adaptive mode** no longer gets stuck not generating frames until you turn it off and on again.
 
 ## 1.0.0-beta.10
 
