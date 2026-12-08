@@ -35,14 +35,13 @@ pacing.
 
 1. Install [Fabric Loader](https://fabricmc.net/use/) for Minecraft 26.3 and
    [Fabric API](https://modrinth.com/mod/fabric-api).
-2. Download the jar from [Releases](https://github.com/JMLambo/vframegen/releases) and put it in
-   your `mods` folder.
+2. Download the jar for Minecraft 26.3 (`+mc26.3` in the name) from
+   [Releases](https://github.com/JMLambo/vframegen/releases) and put it in your `mods` folder.
 3. Optional: [Sodium](https://modrinth.com/mod/sodium) (VFrameGen adds a page to its video
    settings), [Mod Menu](https://modrinth.com/mod/modmenu) and
    [Cloth Config](https://modrinth.com/mod/cloth-config) for the full settings screen, and
    [Controlify](https://modrinth.com/mod/controlify) (version 4 or newer) for controller bindings.
-4. In game, open **Video Settings → Graphics Backend**. Vulkan is the default on Minecraft 26.4; select it
-   yourself on 26.3. It gives the best
+4. In game, open **Video Settings → Graphics Backend** and select **Vulkan**, which gives the best
    experience (the most exact frame pacing, and everything works). **OpenGL** works too: use it if
    you run an Iris shader pack (Iris before 1.12.3 only supports OpenGL) or if Vulkan doesn't work on your
    PC. On OpenGL the pacing is less exact (on a GPU with no time to spare, motion can judder; see
@@ -172,8 +171,7 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   Patches and Mellow). Iris 1.12.3, released on 5 December 2026, officially adds shader packs on
   Vulkan. Older Iris releases only support OpenGL, so use 1.12.3 or newer to run shader packs on
   Vulkan. Depth reprojection works with packs. The held item is masked by depth, because packs draw
-  it themselves. With shaders off, any Iris release runs fine
-  on both.
+  it themselves. With shaders off, any Iris release runs fine on both.
 - **Aetherium**: works with shader packs on Vulkan (tested with 0.1.3, Sodium 0.9.2 and
   Complementary Reimagined r5.10). It cannot be installed together with Iris or Vitrail.
 - **Vitrail**: works with shader packs on Vulkan (tested with 0.13.0-beta, Sodium 0.9.2 and
@@ -187,7 +185,7 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   installed the game crashes while compiling Sodium's terrain shader, also without VFrameGen.
 - **Distant Horizons**: works. LOD terrain reprojects with its depth (tested with 3.3.4, the
   official release, and 3.4.0 RC2). A few things to know:
-  - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with the
+  - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with
     Iris before 1.12.3: Distant Horizons switches itself to OpenGL to work with Iris, then refuses to
     run on Vulkan. Use OpenGL, or Iris 1.12.3 or newer.
 - **Voxy**: works on OpenGL with shaders off (tested with Voxy 0.2.20-beta, with Voxy Extra and
@@ -330,8 +328,9 @@ frames.
 ## Building
 
 JDK 25, then `./gradlew build`. The jar is in `build/libs/`. `./gradlew runClient` starts a dev
-client with Sodium, Iris and Distant Horizons from `run/mods`, and uses ZGC. (On `main`, the 26.4
-branch, the dev client runs without them for now.)
+client and uses ZGC. On the `26.3` branch it runs in `run/` and loads the mods in `run/mods`
+(Sodium, Iris, Distant Horizons). On `main` (26.4) it runs in `run-26.4/` without them for now,
+until they have 26.4 builds.
 
 Every push to `main` and every pull request is built on GitHub Actions. The jar is attached to
 each run.
@@ -343,7 +342,9 @@ each run.
    ships for both 26.4 (`main`) and 26.3 (the `26.3` branch), so tag each branch:
 
    ```bash
-   git tag v1.0.0-beta.13+mc26.3
+   git tag v1.0.0-beta.13+mc26.4   # on main
+   git push origin v1.0.0-beta.13+mc26.4
+   git tag v1.0.0-beta.13+mc26.3   # on the 26.3 branch
    git push origin v1.0.0-beta.13+mc26.3
    ```
 
