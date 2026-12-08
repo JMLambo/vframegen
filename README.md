@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
-Frame generation for Minecraft **26.3** (Fabric) that works on the **Vulkan** renderer, as well as
+Frame generation for Minecraft **26.4** and **26.3** (Fabric) that works on the **Vulkan** renderer, as well as
 OpenGL, including with **Iris shader packs**, **Vitrail shader packs**, **Sodium** and **Distant
 Horizons**. It also has
 **render scale** upscaling (spatial or temporal), **dynamic render scale** and **anti-aliasing**,
@@ -33,10 +33,10 @@ pacing.
 
 ## Installing
 
-1. Install [Fabric Loader](https://fabricmc.net/use/) for Minecraft 26.3 and
+1. Install [Fabric Loader](https://fabricmc.net/use/) for Minecraft 26.4 (or 26.3) and
    [Fabric API](https://modrinth.com/mod/fabric-api).
-2. Download the jar from [Releases](https://github.com/JMLambo/vframegen/releases) and put it in
-   your `mods` folder.
+2. Download the jar for your Minecraft version (`+mc26.4` or `+mc26.3` in the name) from
+   [Releases](https://github.com/JMLambo/vframegen/releases) and put it in your `mods` folder.
 3. Optional: [Sodium](https://modrinth.com/mod/sodium) (VFrameGen adds a page to its video
    settings), [Mod Menu](https://modrinth.com/mod/modmenu) and
    [Cloth Config](https://modrinth.com/mod/cloth-config) for the full settings screen, and
@@ -53,13 +53,13 @@ On the first launch, VFrameGen measures your PC for a few seconds in the first w
 picks a [preset](#presets) and a target frame rate (your display's refresh rate). A message says
 what it picked; change it any time in the settings.
 
-Requires Java 25, which Minecraft 26.3 already uses.
+Requires Java 25, which Minecraft 26.4 and 26.3 already use.
 
 ## Tested with
 
 | | |
 |---|---|
-| Minecraft | 26.3, Fabric Loader 0.19.5+ |
+| Minecraft | 26.4 and 26.3, Fabric Loader 0.20.1+ (26.4) / 0.19.5+ (26.3) |
 | Backend | Vulkan (present thread) and OpenGL, both with and without shader packs |
 | GPU / OS | NVIDIA RTX 4050 Laptop and AMD Radeon 660M (integrated, RADV), Linux (Fedora, KDE Wayland); NVIDIA GTX 1060 3 GB with an i7-7700 and 8 GB RAM, Windows (vanilla renderer, Vulkan) |
 | Mods | Sodium 0.9.3, Iris 1.12 (a local build with Distant Horizons 3.4 and Sodium 0.9.3 support), Vitrail 0.13.0-beta (with Sodium 0.9.2), Aetherium 0.1.3 (with Sodium 0.9.2), Distant Horizons 3.4, Entity Model Features / Entity Texture Features with Fresh Animations, Controlify 3.5.3, Reflex 1.1.6. Also tested without Sodium, Iris and Distant Horizons (vanilla renderer) on both backends. |
