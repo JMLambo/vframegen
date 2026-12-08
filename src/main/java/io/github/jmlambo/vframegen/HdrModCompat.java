@@ -20,6 +20,8 @@ import java.util.Map;
  */
 public final class HdrModCompat {
     private static boolean resolved, ok;
+    // A conversion failed: generated frames go through the game's own path from then on.
+    private static volatile boolean failed;
     private static Field gameRenderer, uiBrightness, eotfEmulate, primaries, transferFunction;
     private static Constructor<?> ctor;
     private static Method update, render, dstView, dstTexture, close, configHolder, getConfig;
@@ -63,7 +65,7 @@ public final class HdrModCompat {
 
     /** The HDR mod's converter of the real frames, once it has shown one, while its conversion is on. */
     private static Object game() {
-        if (!resolve()) return null;
+        if (failed || !resolve()) return null;
         try {
             Object g = gameRenderer.get(null);
             if (g == null) return null;
@@ -97,7 +99,8 @@ public final class HdrModCompat {
 
     /**
      * Records the HDR mod's conversion of src (on the device's current command encoder, before the
-     * caller's copy) and returns the converted view, or src itself when there is no conversion.
+     * caller's copy) and returns the converted view, or src itself when there is no conversion. Null
+     * when the conversion failed: that frame must not be shown, and active() is false from then on.
      */
     public static GpuTextureView convert(GpuTextureView src) {
         Object g = game();
@@ -112,8 +115,9 @@ public final class HdrModCompat {
             render.invoke(c);
             return (GpuTextureView) dstView.invoke(c);
         } catch (ReflectiveOperationException | RuntimeException e) {
-            VFrameGen.LOGGER.warn("HDR mod conversion failed for a generated frame", e);
-            return src;
+            VFrameGen.LOGGER.warn("HDR mod conversion failed; generated frames go through the game's own path from now on", e);
+            failed = true;
+            return null;
         }
     }
 

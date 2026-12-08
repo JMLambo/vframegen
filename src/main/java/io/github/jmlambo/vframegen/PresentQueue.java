@@ -159,9 +159,9 @@ public final class PresentQueue {
         // slotsNeedReset: a failed reset leaves the queue off (frames go through the swapchain as before)
         // until the next swapchain remakes the slots.
         if (queue == null || swapchain == 0 || images.length == 0 || !plainFormat || slotsNeedReset) return false;
-        // An HDR swapchain needs the HDR mod's conversion: without it (not set up yet, or turned off in
-        // its settings) a raw blit shows wrong colours, so frames go through the game's own path.
-        if (hdrSwapchain && !HdrModCompat.active()) return false;
+        // With the HDR mod, frames need its conversion: without it (not set up yet, turned off in its
+        // settings, or failed) a raw blit shows wrong colours, so frames go through the game's own path.
+        if ((hdrSwapchain || HdrModCompat.available()) && !HdrModCompat.active()) return false;
         // The buffers are remade for a new window size a little after the swapchain is.
         if (slotWidth != swapchainWidth || slotHeight != swapchainHeight) return false;
         for (long image : slotImage) if (image == 0) return false;

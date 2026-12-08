@@ -2730,8 +2730,9 @@ public final class FrameGenerator {
             GpuTextureView shownView = genSrc != null ? motionBlur(encoder, outView, genSrc, genPos, dstViewRot, dstProj) : outView;
             // With the HDR mod, the same conversion it gives real frames before they are shown.
             shownView = HdrModCompat.convert(shownView);
-            // Never copy across formats (a conversion that failed): skip the rest of the pair instead.
-            if (shownView.texture().getFormat() != pendingTex[slot].getFormat()) return false;
+            // A failed conversion (the queue is off from the next pair on) or a format that does not
+            // match the buffer: never show this frame unconverted, skip the rest of the pair instead.
+            if (shownView == null || shownView.texture().getFormat() != pendingTex[slot].getFormat()) return false;
             encoder.copyTextureToTexture(shownView.texture(), pendingTex[slot], 0, 0, 0, 0, 0, width, height);
             long value = PresentQueue.nextTimelineValue();
             ((com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder) ((com.mojang.renderpearl.frontend.FrontendCommandEncoder) encoder).backend())
