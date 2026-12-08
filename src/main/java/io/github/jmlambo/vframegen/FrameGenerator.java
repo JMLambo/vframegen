@@ -2348,6 +2348,8 @@ public final class FrameGenerator {
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
+            // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
+            if (format.name().contains("FLOAT")) builder.withShaderDefine("HDR");
             return builder.build();
         });
     }
