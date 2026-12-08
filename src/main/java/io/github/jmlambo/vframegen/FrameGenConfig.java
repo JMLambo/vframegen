@@ -19,7 +19,7 @@ public final class FrameGenConfig {
     public enum GeneratedUpscaler { FULL_RESOLUTION, BICUBIC, EDGE_ADAPTIVE }
     public enum AntiAliasingMode { OFF, FXAA, SMAA }
     /** Look of the settings screen. */
-    public enum ConfigStyle { MODERN, VANILLA }
+    public enum ConfigStyle { VANILLA, MODERN }
 
     public static final int MAX_MULTIPLIER = 6;
     /** Adaptive mode may go further than a fixed multiplier, for very low real frame rates. */
@@ -59,7 +59,7 @@ public final class FrameGenConfig {
     public int displayHz = 0;
     public double upscaleSharpness = 0.5;
     public Upscaler upscaler = Upscaler.BICUBIC;
-    public ConfigStyle configStyle = ConfigStyle.MODERN;
+    public ConfigStyle configStyle = ConfigStyle.VANILLA;
     public GeneratedUpscaler generatedUpscaler = GeneratedUpscaler.EDGE_ADAPTIVE;
     public boolean debugTint = false;
     public boolean debugCaptures = false;
@@ -122,7 +122,7 @@ public final class FrameGenConfig {
             dynamicRenderScale      lower the render scale (50% to 100%, renderScale unused) when real frames are
                                     too slow for targetFps (half of it while frame generation is on, or targetFps /
                                     multiplier with a fixed multiplier), and raise it again with room to spare.
-            configStyle             MODERN or VANILLA: the look of the settings screen.
+            configStyle             VANILLA (default) or MODERN: the look of the settings screen.
             upscaler                BICUBIC, EDGE_ADAPTIVE or TEMPORAL. BICUBIC: Catmull-Rom with contrast-adaptive
                                     sharpening. EDGE_ADAPTIVE: FSR 1 style (EASU + RCAS), sharper
                                     edges without jaggies, a little more GPU time. TEMPORAL: builds
