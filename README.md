@@ -255,7 +255,7 @@ Most shader packs have their own anti-aliasing.
 ## Settings
 
 In game: **Video Settings → VFrameGen** (with Sodium) for the main options, **Mod Menu →
-VFrameGen** for all of them (VFrameGen has its own settings screen, with a modern and a vanilla look), or `config/vframegen.properties`.
+VFrameGen** for all of them (VFrameGen has its own settings screen, with the plain Minecraft look by default and an optional modern look), or `config/vframegen.properties`.
 Toggle key: **F9** (rebind under Controls → VFrameGen).
 
 - **General**: preset, on/off, mode, multiplier (2–6x), adaptive frame generation and the target
