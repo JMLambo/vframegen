@@ -329,8 +329,9 @@ frames.
 
 JDK 25, then `./gradlew build`. The jar is in `build/libs/`. `./gradlew runClient` starts a dev
 client and uses ZGC. On the `26.3` branch it runs in `run/` and loads the mods in `run/mods`
-(Sodium, Iris, Distant Horizons). On `main` (26.4) it runs in `run-26.4/` without them for now,
-until they have 26.4 builds.
+(Sodium, Iris, Distant Horizons). On `main` (26.4) it runs in `run-26.4/` and loads 26.4 builds of
+mods from `run-26.4/mods` (for example Sodium 0.9.4). Cloth Config, Mod Menu and Controlify are left
+out of the 26.4 dev client until they have 26.4 builds.
 
 Every push to `main` and every pull request is built on GitHub Actions. The jar is attached to
 each run.
