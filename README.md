@@ -21,7 +21,7 @@ abstraction (`com.mojang.renderpearl`): textures, render pipelines with GLSL sha
 compiles itself, and the window surface. On Vulkan it adds a few low-level hooks for exact frame
 pacing.
 
-> **Status: beta.** All planned features are in and it works well on the setups it was tested on
+> **Status: beta** (current version: 1.0.0-beta.12). All planned features are in and it works well on the setups it was tested on
 > (see [Tested with](#tested-with)). Expect rough edges on other hardware and mod combinations, and
 > please [report them](https://github.com/JMLambo/vframegen/issues/new/choose).
 
@@ -35,12 +35,12 @@ pacing.
 
 1. Install [Fabric Loader](https://fabricmc.net/use/) for Minecraft 26.3 and
    [Fabric API](https://modrinth.com/mod/fabric-api).
-2. Download the jar from [Releases](https://github.com/JMLambo/vframegen/releases) and put it in
-   your `mods` folder.
+2. Download the jar for Minecraft 26.3 (`+mc26.3` in the name) from
+   [Releases](https://github.com/JMLambo/vframegen/releases) and put it in your `mods` folder.
 3. Optional: [Sodium](https://modrinth.com/mod/sodium) (VFrameGen adds a page to its video
    settings), [Mod Menu](https://modrinth.com/mod/modmenu) and
    [Cloth Config](https://modrinth.com/mod/cloth-config) for the full settings screen, and
-   [Controlify](https://modrinth.com/mod/controlify) for controller bindings.
+   [Controlify](https://modrinth.com/mod/controlify) (version 4 or newer) for controller bindings.
 4. In game, open **Video Settings → Graphics Backend** and select **Vulkan**, which gives the best
    experience (the most exact frame pacing, and everything works). **OpenGL** works too: use it if
    you run an Iris shader pack (Iris before 1.12.3 only supports OpenGL) or if Vulkan doesn't work on your
@@ -62,7 +62,7 @@ Requires Java 25, which Minecraft 26.3 already uses.
 | Minecraft | 26.3, Fabric Loader 0.19.5+ |
 | Backend | Vulkan (present thread) and OpenGL, both with and without shader packs |
 | GPU / OS | NVIDIA RTX 4050 Laptop and AMD Radeon 660M (integrated, RADV), Linux (Fedora, KDE Wayland); NVIDIA GTX 1060 3 GB with an i7-7700 and 8 GB RAM, Windows (vanilla renderer, Vulkan) |
-| Mods | Sodium 0.9.3, Iris 1.12 (a local build with Distant Horizons 3.4 and Sodium 0.9.3 support), Vitrail 0.13.0-beta (with Sodium 0.9.2), Aetherium 0.1.3 (with Sodium 0.9.2), Distant Horizons 3.4, Entity Model Features / Entity Texture Features with Fresh Animations, Controlify 3.5.3, Reflex 1.1.6. Also tested without Sodium, Iris and Distant Horizons (vanilla renderer) on both backends. |
+| Mods | Sodium 0.9.3, Iris 1.12.3 (Vulkan shader packs), Vitrail 0.13.0-beta (with Sodium 0.9.2), Aetherium 0.1.3 (with Sodium 0.9.2), Distant Horizons 3.4, Entity Model Features / Entity Texture Features with Fresh Animations, Controlify 4, Reflex 1.1.6. Also tested without Sodium, Iris and Distant Horizons (vanilla renderer) on both backends. |
 | Shader packs | Complementary Unbound r5.10 + Euphoria Patches 1.11.2 (RTX 4050), Complementary Reimagined r5.10 with Vitrail and with Aetherium on Vulkan (RTX 4050), Mellow 3.5 (Radeon 660M: about 30 real fps on its Fancy preset) |
 
 On integrated graphics a generated frame at 1080p costs about as much as a real one (on the 660M:
@@ -167,13 +167,11 @@ Frame generation makes motion smoother; it does not make the game itself run fas
 ## Compatibility
 
 - **Sodium**: works (tested with 0.9.2 and 0.9.3).
-- **Iris**: works with shader packs on OpenGL (tested with Complementary + Euphoria Patches and Mellow;
-  official Iris 1.11.7 and a local 1.12 build). Depth reprojection works with packs. The held item is
-  masked by depth, because packs draw it themselves. Iris 1.12.3, released on 5 December 2026,
-  officially adds shader packs on Vulkan, and VFrameGen works with it on both Vulkan and OpenGL
-  (tested with a local 1.12 build of the same code). Older Iris releases only support OpenGL, so
-  use 1.12.3 or newer to run shader packs on Vulkan. With shaders off, any Iris release runs fine
-  on both.
+- **Iris**: works with shader packs on both Vulkan and OpenGL (tested with Complementary + Euphoria
+  Patches and Mellow). Iris 1.12.3, released on 5 December 2026, officially adds shader packs on
+  Vulkan. Older Iris releases only support OpenGL, so use 1.12.3 or newer to run shader packs on
+  Vulkan. Depth reprojection works with packs. The held item is masked by depth, because packs draw
+  it themselves. With shaders off, any Iris release runs fine on both.
 - **Aetherium**: works with shader packs on Vulkan (tested with 0.1.3, Sodium 0.9.2 and
   Complementary Reimagined r5.10). It cannot be installed together with Iris or Vitrail.
 - **Vitrail**: works with shader packs on Vulkan (tested with 0.13.0-beta, Sodium 0.9.2 and
@@ -187,7 +185,7 @@ Frame generation makes motion smoother; it does not make the game itself run fas
   installed the game crashes while compiling Sodium's terrain shader, also without VFrameGen.
 - **Distant Horizons**: works. LOD terrain reprojects with its depth (tested with 3.3.4, the
   official release, and 3.4.0 RC2). A few things to know:
-  - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with the
+  - On **Vulkan**, Distant Horizons works with or without Sodium, but not together with
     Iris before 1.12.3: Distant Horizons switches itself to OpenGL to work with Iris, then refuses to
     run on Vulkan. Use OpenGL, or Iris 1.12.3 or newer.
 - **Voxy**: works on OpenGL with shaders off (tested with Voxy 0.2.20-beta, with Voxy Extra and
@@ -208,7 +206,8 @@ Frame generation makes motion smoother; it does not make the game itself run fas
     installed (only that one entry in `config/gnetum.json`; restart the game once if it changed it).
   - **Polydium**'s `xaeroMinimapHudCache` can stay on: it did not stop the map from turning in tests.
   - **Waypoint labels in the world** (icon, name, distance) move with the camera in generated frames too (**Quality → Move Xaero waypoint labels smoothly**). The box around a label is approximate, so a nearby HUD element can move with it. Gnetum's `xaerohud:hud` entry affects them the same way: leave it off for smooth labels.
-- **Controlify**: optional. It adds controller bindings for the toggle and the debug capture.
+- **Controlify**: optional. It adds controller bindings for the toggle and the debug capture. Needs
+  Controlify 4 or newer: with an older Controlify the game asks you to update it.
 - **Reflex**: works with the present thread, and recommended: it noticeably cuts input lag with
   frame generation on.
 - **Polydium** (installed with OneClient): keep VFrameGen's present thread on. With VSync off on
@@ -329,25 +328,31 @@ frames.
 ## Building
 
 JDK 25, then `./gradlew build`. The jar is in `build/libs/`. `./gradlew runClient` starts a dev
-client with Sodium, Iris and Distant Horizons from `run/mods`, and uses ZGC.
+client and uses ZGC. On the `26.3` branch it runs in `run/` and loads the mods in `run/mods`
+(Sodium, Iris, Distant Horizons). On `main` (26.4) it runs in `run-26.4/` and loads 26.4 builds of
+mods from `run-26.4/mods` (for example Sodium 0.9.4). Cloth Config, Mod Menu and Controlify are left
+out of the 26.4 dev client until they have 26.4 builds.
 
 Every push to `main` and every pull request is built on GitHub Actions. The jar is attached to
 each run.
 
 ## Releasing
 
-1. Set `mod_version` in `gradle.properties` (for example `0.2.0`) and commit it.
-2. Tag that commit with the same version and push the tag:
+1. Set `mod_version` in `gradle.properties` (for example `1.0.0-beta.13`) and commit it.
+2. Tag the commit with the version and its Minecraft version, and push the tag. The same mod version
+   ships for both 26.4 (`main`) and 26.3 (the `26.3` branch), so tag each branch:
 
    ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v1.0.0-beta.13+mc26.4   # on main
+   git push origin v1.0.0-beta.13+mc26.4
+   git tag v1.0.0-beta.13+mc26.3   # on the 26.3 branch
+   git push origin v1.0.0-beta.13+mc26.3
    ```
 
 The **Release** workflow checks that the tag matches `mod_version`, builds the mod, and publishes a
 GitHub Release with the jar and the version's section of `CHANGELOG.md` as its notes (changes to the mod
-itself, so keep repo-only changes such as README, CI and templates out of it). A tag
-with a suffix (`v0.2.0-beta.1`) is marked as a pre-release.
+itself, so keep repo-only changes such as README, CI and templates out of it), then uploads the jar to CurseForge. A tag
+with a suffix (`-beta.1`) is marked as a pre-release.
 
 ## Contributing
 
