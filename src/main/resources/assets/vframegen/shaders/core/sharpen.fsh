@@ -33,5 +33,6 @@ void main() {
     float strength = mix(8.0, 4.5, Dst.z);
     vec3 k = -amp / strength;
     vec3 outc = (c + k * (n + s + e + w)) / (1.0 + 4.0 * k);
-    fragColor = vec4(clamp(outc, 0.0, 1.0), 1.0);
+    // No upper clamp: an 8-bit target clamps on write, a float (HDR) target keeps values above 1.
+    fragColor = vec4(max(outc, 0.0), 1.0);
 }

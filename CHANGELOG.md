@@ -7,6 +7,10 @@
   Your settings carry over as they are. It uses the plain Minecraft look by default; switch to a modern dark
   look with the Style button if you prefer.
 
+- **HDR**: sharpening and generated frames no longer cut bright colours down to normal brightness. When
+  the game draws in HDR (with a shader pack or mod that uses a high-range picture), very bright spots like
+  the sun, lava and light sources keep their full brightness. Normal (non-HDR) play looks exactly the same.
+
 ## 1.0.0-beta.12
 
 - **Minecraft 26.4**: VFrameGen now runs on Minecraft 26.4. Frame generation, upscaling and anti-aliasing
