@@ -2713,6 +2713,9 @@ public final class FrameGenerator {
 
     /** As above, for generated frame k of `of`, drawn by draw (interpolated or low-latency). */
     private boolean stageGenerated(Minecraft mc, int k, int of, java.util.function.Supplier<CommandEncoder> draw, String where) {
+        // HDR mod: the pending buffers hold its converted frame, whose format follows its settings.
+        GpuFormat want = HdrModCompat.pendingFormat(colorFormat);
+        if (want != pendingFormat) createPendingTextures(RenderSystem.getDevice(), pendingWidth, pendingHeight, want);
         int slot = PresentQueue.takeSlot();
         if (slot < 0) return false;
         nextFrame = k;
@@ -2725,6 +2728,10 @@ public final class FrameGenerator {
                         lastGenF, where, slot, lastGenPos.x, lastGenPos.y, lastGenPos.z));
             }
             GpuTextureView shownView = genSrc != null ? motionBlur(encoder, outView, genSrc, genPos, dstViewRot, dstProj) : outView;
+            // With the HDR mod, the same conversion it gives real frames before they are shown.
+            shownView = HdrModCompat.convert(shownView);
+            // Never copy across formats (a conversion that failed): skip the rest of the pair instead.
+            if (shownView.texture().getFormat() != pendingTex[slot].getFormat()) return false;
             encoder.copyTextureToTexture(shownView.texture(), pendingTex[slot], 0, 0, 0, 0, 0, width, height);
             long value = PresentQueue.nextTimelineValue();
             ((com.mojang.renderpearl.backend.vulkan.VulkanCommandEncoder) ((com.mojang.renderpearl.frontend.FrontendCommandEncoder) encoder).backend())
@@ -2774,7 +2781,8 @@ public final class FrameGenerator {
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC,
                 color, w, h, 1, 1);
         blurView = device.createTextureView(blurTex);
-        createPendingTextures(device, w, h, color);
+        HdrModCompat.reset();
+        createPendingTextures(device, w, h, HdrModCompat.pendingFormat(color));
         if (blurUbo == null) {
             blurUbo = device.createBuffer(() -> "VFrameGen motion blur uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, BLUR_UBO_SIZE);
         }

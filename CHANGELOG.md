@@ -11,6 +11,11 @@
   the game draws in HDR (with a shader pack or mod that uses a high-range picture), very bright spots like
   the sun, lava and light sources keep their full brightness. Normal (non-HDR) play looks exactly the same.
 
+- **HDR screens (rrtt217's HDR mod)**: with the HDR mod on Vulkan, generated frames are now shown on their own
+  timing again, as smooth as on a normal screen. Before, VFrameGen turned that off on HDR screens because
+  the generated frames came out in the wrong colours; they now get the same HDR colour conversion as the
+  real frames. Normal (non-HDR) screens work exactly as before.
+
 ## 1.0.0-beta.12
 
 - **Minecraft 26.4**: VFrameGen now runs on Minecraft 26.4. Frame generation, upscaling and anti-aliasing
