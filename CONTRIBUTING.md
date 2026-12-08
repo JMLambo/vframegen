@@ -20,7 +20,7 @@ Use the **Bug report** issue form. Before you file:
 - JDK 25.
 - `./gradlew build` builds the jar into `build/libs/`.
 - `./gradlew runClient` starts a development client. Put the mods you want to test with
-  (Sodium, Iris, Distant Horizons, ...) in `run/mods/` (26.3 only for now), and select the Vulkan backend in
+  (Sodium, Iris, Distant Horizons, ...) in `run/mods/`, and select the Vulkan backend in
   Video Settings, or set `preferredGraphicsBackend:"vulkan"` in `run/options.txt`.
 
 ## Pull requests

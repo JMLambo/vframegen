@@ -330,8 +330,8 @@ frames.
 ## Building
 
 JDK 25, then `./gradlew build`. The jar is in `build/libs/`. `./gradlew runClient` starts a dev
-client and uses ZGC. For 26.3 it loads the mods in `run/mods` (Sodium, Iris, Distant Horizons); for
-26.4 it runs without them for now, until they have 26.4 builds.
+client with Sodium, Iris and Distant Horizons from `run/mods`, and uses ZGC. (On `main`, the 26.4
+branch, the dev client runs without them for now.)
 
 Every push to `main` and every pull request is built on GitHub Actions. The jar is attached to
 each run.
@@ -343,8 +343,8 @@ each run.
    ships for both 26.4 (`main`) and 26.3 (the `26.3` branch), so tag each branch:
 
    ```bash
-   git tag v1.0.0-beta.13+mc26.4
-   git push origin v1.0.0-beta.13+mc26.4
+   git tag v1.0.0-beta.13+mc26.3
+   git push origin v1.0.0-beta.13+mc26.3
    ```
 
 The **Release** workflow checks that the tag matches `mod_version`, builds the mod, and publishes a
