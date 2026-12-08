@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **New settings screen**: VFrameGen now has its own settings screen, so you no longer need Cloth Config.
+  Open it from Mod Menu or from the "All settings" button on the VFrameGen page in Sodium's video settings.
+  Your settings carry over as they are. It uses the plain Minecraft look by default; switch to a modern dark
+  look with the Style button if you prefer.
+
 ## 1.0.0-beta.12
 
 - **Controller buttons (Controlify)**: the VFrameGen buttons show up again with Controlify 4, the newest
