@@ -50,7 +50,7 @@ required, so a solo maintainer can still merge their own pull requests.
 | The warp/blend shader | `shaders/core/reproject.fsh`, `shaders/core/lockmask.fsh` |
 | Vulkan present thread and its locking | `PresentThread.java`, `mixin/VulkanSurfaceMixin.java`, `mixin/VulkanQueue*Mixin.java`, `mixin/VulkanCommandEncoderMixin.java` |
 | Render scale | `RenderScale.java`, `shaders/core/upscale.fsh`, `shaders/core/sharpen.fsh` |
-| Settings | `FrameGenConfig.java`, `ClothConfigScreen.java`, `lang/en_us.json` |
+| Settings | `FrameGenConfig.java`, `ConfigScreen.java`, `lang/en_us.json` |
 | Debug tools | `DebugCapture.java`, `StallProbe.java` |
 
 By contributing you agree that your contribution is licensed under the MIT License, like the rest
