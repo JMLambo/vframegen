@@ -73,7 +73,7 @@ reviews:
         the held-item mask and GUI handling still avoid warping the hand and HUD.
     - path: "src/main/resources/**"
       instructions: >-
-        Keep lang keys in sync with ClothConfigScreen and FrameGenConfig, mixin
+        Keep lang keys in sync with ConfigScreen and FrameGenConfig, mixin
         lists in sync with the mixin classes, and fabric.mod.json dependency
         ranges correct for the supported Minecraft version.
     - path: ".github/workflows/**"

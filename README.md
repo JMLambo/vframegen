@@ -38,8 +38,8 @@ pacing.
 2. Download the jar for your Minecraft version (`+mc26.4` or `+mc26.3` in the name) from
    [Releases](https://github.com/JMLambo/vframegen/releases) and put it in your `mods` folder.
 3. Optional: [Sodium](https://modrinth.com/mod/sodium) (VFrameGen adds a page to its video
-   settings), [Mod Menu](https://modrinth.com/mod/modmenu) and
-   [Cloth Config](https://modrinth.com/mod/cloth-config) for the full settings screen, and
+   settings), [Mod Menu](https://modrinth.com/mod/modmenu) (a button to open the settings screen from
+   the mod list), and
    [Controlify](https://modrinth.com/mod/controlify) (version 4 or newer) for controller bindings.
 4. In game, open **Video Settings → Graphics Backend**. Vulkan is the default on Minecraft 26.4;
    select it yourself on 26.3. It gives the best experience (the most exact frame pacing, and everything works). **OpenGL** works too: use it if
@@ -255,7 +255,7 @@ Most shader packs have their own anti-aliasing.
 ## Settings
 
 In game: **Video Settings → VFrameGen** (with Sodium) for the main options, **Mod Menu →
-VFrameGen** (needs Cloth Config) for all of them, or `config/vframegen.properties`.
+VFrameGen** for all of them (VFrameGen has its own settings screen, with a modern and a vanilla look), or `config/vframegen.properties`.
 Toggle key: **F9** (rebind under Controls → VFrameGen).
 
 - **General**: preset, on/off, mode, multiplier (2–6x), adaptive frame generation and the target
@@ -330,7 +330,7 @@ frames.
 JDK 25, then `./gradlew build`. The jar is in `build/libs/`. `./gradlew runClient` starts a dev
 client and uses ZGC. On the `26.3` branch it runs in `run/` and loads the mods in `run/mods`
 (Sodium, Iris, Distant Horizons). On `main` (26.4) it runs in `run-26.4/` and loads 26.4 builds of
-mods from `run-26.4/mods` (for example Sodium 0.9.4). Cloth Config, Mod Menu and Controlify are left
+mods from `run-26.4/mods` (for example Sodium 0.9.4). Mod Menu and Controlify are left
 out of the 26.4 dev client until they have 26.4 builds.
 
 Every push to `main` and every pull request is built on GitHub Actions. The jar is attached to
