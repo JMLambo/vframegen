@@ -159,6 +159,9 @@ public final class PresentQueue {
         // slotsNeedReset: a failed reset leaves the queue off (frames go through the swapchain as before)
         // until the next swapchain remakes the slots.
         if (queue == null || swapchain == 0 || images.length == 0 || !plainFormat || slotsNeedReset) return false;
+        // With the HDR mod, frames need its conversion: without it (not set up yet, turned off in its
+        // settings, or failed) a raw blit shows wrong colours, so frames go through the game's own path.
+        if ((hdrSwapchain || HdrModCompat.available()) && !HdrModCompat.active()) return false;
         // The buffers are remade for a new window size a little after the swapchain is.
         if (slotWidth != swapchainWidth || slotHeight != swapchainHeight) return false;
         for (long image : slotImage) if (image == 0) return false;
@@ -179,8 +182,22 @@ public final class PresentQueue {
 
     // VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM: the game's own (SDR) swapchain formats.
     private static final int FORMAT_RGBA8 = 37, FORMAT_BGRA8 = 44;
-    private static volatile boolean plainFormat;
+    private static volatile boolean plainFormat, hdrSwapchain;
     private static int loggedFormat = -1;
+
+    // HDR swapchains the HDR mod makes (scRGB float, HDR10 PQ 10-bit, or pass-through), whose frames it
+    // converts in a pass of its own that HdrModCompat also runs for generated frames. The blit then only
+    // changes the number format, as the game's own blit does. Anything else keeps the queue off.
+    private static final int FORMAT_A2R10G10B10 = 58, FORMAT_A2B10G10R10 = 64, FORMAT_RGBA16_UNORM = 91, FORMAT_RGBA16F = 97;
+    private static final int CS_EXTENDED_SRGB_LINEAR = 1000104002, CS_HDR10_ST2084 = 1000104008, CS_PASS_THROUGH = 1000104013;
+
+    private static boolean hdrModFormat(int format, int colorSpace) {
+        boolean knownFormat = format == FORMAT_RGBA8 || format == FORMAT_BGRA8 || format == FORMAT_A2R10G10B10
+                || format == FORMAT_A2B10G10R10 || format == FORMAT_RGBA16_UNORM || format == FORMAT_RGBA16F;
+        boolean knownSpace = colorSpace == 0 || colorSpace == CS_EXTENDED_SRGB_LINEAR || colorSpace == CS_HDR10_ST2084
+                || colorSpace == CS_PASS_THROUGH;
+        return knownFormat && knownSpace;
+    }
 
     /** VulkanSurfaceMixin, after the swapchain was (re)created. */
     public static synchronized void onSwapchain(long handle, LongList swapchainImages, int width, int height, int format, int colorSpace) {
@@ -191,7 +208,13 @@ public final class PresentQueue {
         // (flashing). Then generated frames go through the game's own path, as before.
         // Read from the create call itself (an HDR mod changes them there, not in the game's field);
         // unknown (-1) counts as not plain. Colour space 0: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR.
-        plainFormat = (format == FORMAT_RGBA8 || format == FORMAT_BGRA8) && colorSpace == 0;
+        plainFormat = (format == FORMAT_RGBA8 || format == FORMAT_BGRA8) && colorSpace == 0
+                || HdrModCompat.available() && hdrModFormat(format, colorSpace);
+        hdrSwapchain = !((format == FORMAT_RGBA8 || format == FORMAT_BGRA8) && colorSpace == 0);
+        if (plainFormat && hdrSwapchain) {
+            VFrameGen.LOGGER.info("Present queue on an HDR swapchain (format {} colour space {}): generated frames get the HDR mod's conversion",
+                    format, colorSpace);
+        }
         int key = format * 1009 + colorSpace;
         if (key != loggedFormat) {
             loggedFormat = key;
