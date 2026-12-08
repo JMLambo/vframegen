@@ -18,6 +18,8 @@ public final class FrameGenConfig {
     /** How generated frames are upscaled while the real frames use the Temporal upscaler. */
     public enum GeneratedUpscaler { FULL_RESOLUTION, BICUBIC, EDGE_ADAPTIVE }
     public enum AntiAliasingMode { OFF, FXAA, SMAA }
+    /** Look of the settings screen. */
+    public enum ConfigStyle { VANILLA, MODERN }
 
     public static final int MAX_MULTIPLIER = 6;
     /** Adaptive mode may go further than a fixed multiplier, for very low real frame rates. */
@@ -57,6 +59,7 @@ public final class FrameGenConfig {
     public int displayHz = 0;
     public double upscaleSharpness = 0.5;
     public Upscaler upscaler = Upscaler.BICUBIC;
+    public ConfigStyle configStyle = ConfigStyle.VANILLA;
     public GeneratedUpscaler generatedUpscaler = GeneratedUpscaler.EDGE_ADAPTIVE;
     public boolean debugTint = false;
     public boolean debugCaptures = false;
@@ -119,6 +122,7 @@ public final class FrameGenConfig {
             dynamicRenderScale      lower the render scale (50% to 100%, renderScale unused) when real frames are
                                     too slow for targetFps (half of it while frame generation is on, or targetFps /
                                     multiplier with a fixed multiplier), and raise it again with room to spare.
+            configStyle             VANILLA (default) or MODERN: the look of the settings screen.
             upscaler                BICUBIC, EDGE_ADAPTIVE or TEMPORAL. BICUBIC: Catmull-Rom with contrast-adaptive
                                     sharpening. EDGE_ADAPTIVE: FSR 1 style (EASU + RCAS), sharper
                                     edges without jaggies, a little more GPU time. TEMPORAL: builds
@@ -218,6 +222,7 @@ public final class FrameGenConfig {
                 c.dynamicRenderScale = bool(props, "dynamicRenderScale", c.dynamicRenderScale);
                 c.firstRunPending = bool(props, "firstRunPending", false);
                 c.upscaler = enumOf(props, "upscaler", c.upscaler, Upscaler.class);
+                c.configStyle = enumOf(props, "configStyle", c.configStyle, ConfigStyle.class);
                 c.generatedUpscaler = enumOf(props, "generatedUpscaler", c.generatedUpscaler, GeneratedUpscaler.class);
                 c.upscaleSharpness = Math.clamp(dbl(props, "upscaleSharpness", c.upscaleSharpness), 0.0, 1.0);
             } catch (IOException | RuntimeException e) {
@@ -291,6 +296,7 @@ public final class FrameGenConfig {
         values.put("firstRunPending", Boolean.toString(firstRunPending));
         values.put("upscaleSharpness", Double.toString(upscaleSharpness));
         values.put("upscaler", upscaler.name());
+        values.put("configStyle", configStyle.name());
         values.put("generatedUpscaler", generatedUpscaler.name());
         StringBuilder out = new StringBuilder();
         for (String line : HEADER.split("\n", -1)) {

@@ -141,12 +141,12 @@ public final class SodiumIntegration implements ConfigEntryPoint {
                 .addOptionGroup(general)
                 .addOptionGroup(upscaling)
                 .addOptionGroup(quality);
-        if (FabricLoader.getInstance().isModLoaded("cloth-config")) {
+        {
             page.addOptionGroup(b.createOptionGroup()
                     .addOption(b.createExternalButtonOption(id("allSettings"))
                             .setName(Component.translatable("vframegen.sodium.allSettings"))
                             .setTooltip(Component.translatable("vframegen.sodium.allSettings.tooltip"))
-                            .setScreenConsumer(parent -> Minecraft.getInstance().gui.setScreen(ClothConfigScreen.create(parent)))));
+                            .setScreenConsumer(parent -> Minecraft.getInstance().gui.setScreen(ConfigScreen.create(parent)))));
         }
 
         b.registerOwnModOptions()
