@@ -118,6 +118,7 @@ jobs:
           base="${version%%-*}"
           name="VFrameGen ${version}"
           case "${version}" in
+            *-beta.*.*) n="${version##*-beta.}"; name="VFrameGen ${base%.0} Beta ${n%%.*} Hotfix ${n#*.}" ;; # 1.0.0-beta.13.1
             *-beta.*) name="VFrameGen ${base%.0} Beta ${version##*-beta.}" ;;
             *-alpha.*) name="VFrameGen ${base%.0} Alpha ${version##*-alpha.}" ;;
           esac
