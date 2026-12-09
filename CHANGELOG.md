@@ -2,10 +2,7 @@
 
 ## Unreleased
 
-- **No more seeing through walls**: when your head was stuck inside a block, the in-between frames that
-  VFrameGen makes could show the world behind the wall instead of the dark block view, which let you see
-  through the ground like an x-ray. Now VFrameGen pauses its extra frames while your head is inside a
-  block, so you only see the normal dark block view, as in the plain game.
+- **Fix**: frame generation now behaves correctly when your head ends up inside a block.
 
 ## 1.0.0-beta.13
 
