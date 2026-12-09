@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **No more seeing through walls**: when your head was stuck inside a block, the in-between frames that
+  VFrameGen makes could show the world behind the wall instead of the dark block view, which let you see
+  through the ground like an x-ray. Now VFrameGen pauses its extra frames while your head is inside a
+  block, so you only see the normal dark block view, as in the plain game.
+
 ## 1.0.0-beta.13
 
 - **New settings screen**: VFrameGen now has its own settings screen, so you no longer need Cloth Config.
