@@ -30,8 +30,8 @@ final class FrameSlot {
     boolean hasHand;
     /**
      * The player's head was inside a block: the game covered the screen with that block's texture,
-     * drawn after the image generated frames are made from. No frames are generated from it, or the
-     * world behind the wall would show through.
+     * drawn after the image generated frames are made from. No frames are generated from it, as they
+     * would lack that cover.
      */
     boolean viewBlocked;
     boolean firstPerson;

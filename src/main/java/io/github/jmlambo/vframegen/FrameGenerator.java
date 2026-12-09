@@ -656,7 +656,7 @@ public final class FrameGenerator {
     /**
      * The player's head is inside a block, and the game covers the screen with it. Generated frames
      * are made from the image before that cover is drawn (GameRenderer.render3dHud), so they would
-     * show the world through the wall: an x-ray.
+     * not have it.
      */
     private static boolean viewBlocked(PlayerRenderState player) {
         return player != null && player.blockOverlay != null;
