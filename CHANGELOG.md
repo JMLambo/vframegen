@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fix**: frame generation now behaves correctly when your head ends up inside a block.
+
 ## 1.0.0-beta.13
 
 - **New settings screen**: VFrameGen now has its own settings screen, so you no longer need Cloth Config.

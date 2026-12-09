@@ -632,6 +632,9 @@ public final class FrameGenerator {
         // Fixed low latency only needs the cap while it generates (interpolated keeps it: changing
         // the cap is a hitch, and the held frame needs a steady rate).
         if (!interpolated() && !VFrameGen.config().adaptive && (screenBlocks || lowLatencyEffectBlocks(mc))) return limit;
+        // The head inside a block stops both modes (see viewBlocked): without generated frames, a
+        // fixed cap of refresh / multiplier would be all that is shown (15 fps at 60 Hz and 4x).
+        if (!VFrameGen.config().adaptive && viewBlocked(mc)) return limit;
         int cap = presentThreadActive() || !interpolated() || screenBlocks ? full : Math.max(capFloor, full - capAdjust);
         if (!interpolated() && !VFrameGen.config().adaptive) {
             // Fixed low latency skips real frames older than maxRealFrameAgeMs: never cap below that
@@ -646,11 +649,25 @@ public final class FrameGenerator {
         return cap;
     }
 
-    /** Nausea or a portal: low-latency mode generates nothing (see generateLowLatency). */
+    /** Nausea, a portal or the head inside a block: low-latency mode generates nothing (see generateLowLatency). */
     private static boolean lowLatencyEffectBlocks(Minecraft mc) {
         var level = mc.gameRenderer.gameRenderState().levelRenderState;
         PlayerRenderState player = level == null ? null : level.playerRenderState;
-        return player != null && (player.nauseaEffectIntensity > 0 || player.portalEffectIntensity > 0);
+        return player != null && (player.nauseaEffectIntensity > 0 || player.portalEffectIntensity > 0 || viewBlocked(player));
+    }
+
+    private static boolean viewBlocked(Minecraft mc) {
+        var level = mc.gameRenderer.gameRenderState().levelRenderState;
+        return level != null && viewBlocked(level.playerRenderState);
+    }
+
+    /**
+     * The player's head is inside a block, and the game covers the screen with it. Generated frames
+     * are made from the image before that cover is drawn (GameRenderer.render3dHud), so they would
+     * not have it.
+     */
+    private static boolean viewBlocked(PlayerRenderState player) {
+        return player != null && player.blockOverlay != null;
     }
 
     /** The frame limiter's sleep is over: the next loop starts. */
@@ -1200,6 +1217,7 @@ public final class FrameGenerator {
         if (needAcquired && !mc.windowSurface().isAcquired()) { skip("not-acquired"); return false; }
         if (!windowMatches(mc.gameRenderer)) { skip("size"); return false; }
         if (!continuous(shown, held)) { skip("jump"); return false; }
+        if (shown.viewBlocked || held.viewBlocked) { skip("in-block"); return false; }
         return true;
     }
 
@@ -1326,6 +1344,7 @@ public final class FrameGenerator {
         PlayerRenderState player = state.levelRenderState.playerRenderState;
         if (cam == null || !cam.initialized || cam.isPanoramicMode) { skip("camera"); return; }
         if (player.nauseaEffectIntensity > 0 || player.portalEffectIntensity > 0) { skip("nausea"); return; }
+        if (a.viewBlocked || viewBlocked(player)) { skip("in-block"); return; }
 
         long loopNs = frameExtractNs - a.extractNs;
         if (loopNs <= 0 || loopNs > cfg.maxRealFrameAgeMs * 1_000_000L) { skip("slow-frame"); return; }
@@ -2516,6 +2535,7 @@ public final class FrameGenerator {
         c.viewRot.set(cam.viewRotationMatrix);
         c.camYaw = gr.mainCamera().yRot();
         c.firstPerson = cam.isFirstPerson;
+        c.viewBlocked = viewBlocked(gr.gameRenderState().levelRenderState.playerRenderState);
         // The map is turned as a picture of the GUI, so any text drawn over it (the F3 screen, or the
         // fps line and VFrameGen's own line under it) would be turned with it. Leave the minimap alone
         // while debug text covers it.
