@@ -10,7 +10,7 @@ Use the **Bug report** issue form. Before you file:
 
 - Check whether it also happens with frame generation **off** (F9). Hitches, crashes and visual
   problems that happen either way usually come from Minecraft or another mod.
-- For pacing or stutter problems, turn on **Mod Menu → VFrameGen → Debug → Stats in the log** and
+- For pacing or stutter problems, open VFrameGen's settings screen (Mod Menu, or **All VFrameGen settings** on its Sodium page), turn on **Debug → Stats in the log** and
   **Pacing in the log**, reproduce it, and attach `logs/latest.log`.
 - For visual problems, turn on **Debug captures (F8)**, press F8 while it happens, and attach the
   images from `vframegen-debug/`.
