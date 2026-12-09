@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.13.1
 
-- **Fix**: frame generation now behaves correctly when your head ends up inside a block.
+A small fix on top of 1.0.0-beta.13 (hotfix 1).
+
+- **Fix**: frame generation now behaves correctly when the camera ends up inside a block.
 
 ## 1.0.0-beta.13
 
