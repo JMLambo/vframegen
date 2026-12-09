@@ -632,6 +632,9 @@ public final class FrameGenerator {
         // Fixed low latency only needs the cap while it generates (interpolated keeps it: changing
         // the cap is a hitch, and the held frame needs a steady rate).
         if (!interpolated() && !VFrameGen.config().adaptive && (screenBlocks || lowLatencyEffectBlocks(mc))) return limit;
+        // The head inside a block stops both modes (see viewBlocked): without generated frames, a
+        // fixed cap of refresh / multiplier would be all that is shown (15 fps at 60 Hz and 4x).
+        if (!VFrameGen.config().adaptive && viewBlocked(mc)) return limit;
         int cap = presentThreadActive() || !interpolated() || screenBlocks ? full : Math.max(capFloor, full - capAdjust);
         if (!interpolated() && !VFrameGen.config().adaptive) {
             // Fixed low latency skips real frames older than maxRealFrameAgeMs: never cap below that
@@ -651,6 +654,11 @@ public final class FrameGenerator {
         var level = mc.gameRenderer.gameRenderState().levelRenderState;
         PlayerRenderState player = level == null ? null : level.playerRenderState;
         return player != null && (player.nauseaEffectIntensity > 0 || player.portalEffectIntensity > 0 || viewBlocked(player));
+    }
+
+    private static boolean viewBlocked(Minecraft mc) {
+        var level = mc.gameRenderer.gameRenderState().levelRenderState;
+        return level != null && viewBlocked(level.playerRenderState);
     }
 
     /**
