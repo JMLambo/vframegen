@@ -28,6 +28,12 @@ final class FrameSlot {
     boolean valid;
     boolean hasFinal;
     boolean hasHand;
+    /**
+     * The player's head was inside a block: the game covered the screen with that block's texture,
+     * drawn after the image generated frames are made from. No frames are generated from it, as they
+     * would lack that cover.
+     */
+    boolean viewBlocked;
     boolean firstPerson;
     final Vector3d pos = new Vector3d();
     // Entities seen in this frame (nearest first): id, position (world), box around that position.
