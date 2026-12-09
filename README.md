@@ -206,6 +206,10 @@ Frame generation makes motion smoother; it does not make the game itself run fas
     installed (only that one entry in `config/gnetum.json`; restart the game once if it changed it).
   - **Polydium**'s `xaeroMinimapHudCache` can stay on: it did not stop the map from turning in tests.
   - **Waypoint labels in the world** (icon, name, distance) move with the camera in generated frames too (**Quality → Move Xaero waypoint labels smoothly**). The box around a label is approximate, so a nearby HUD element can move with it. Gnetum's `xaerohud:hud` entry affects them the same way: leave it off for smooth labels.
+- **HDR Mod** (by rrtt217): works on Vulkan. Generated frames get the same HDR colour conversion as
+  the real ones, so they show the right colours on an HDR screen and are paced just as smoothly as on
+  a normal screen. Very bright spots (the sun, lava, lights) keep their full brightness. The HDR mod
+  also uses **F9** by default, so rebind one of the two under Controls.
 - **Controlify**: optional. It adds controller bindings for the toggle and the debug capture. Needs
   Controlify 4 or newer: with an older Controlify the game asks you to update it.
 - **Reflex**: works with the present thread, and recommended: it noticeably cuts input lag with
@@ -254,8 +258,11 @@ Most shader packs have their own anti-aliasing.
 
 ## Settings
 
-In game: **Video Settings → VFrameGen** (with Sodium) for the main options, **Mod Menu →
-VFrameGen** for all of them (VFrameGen has its own settings screen, with the plain Minecraft look by default and an optional modern look), or `config/vframegen.properties`.
+In game: **Video Settings → VFrameGen** (with Sodium) for the main options, and VFrameGen's own
+settings screen for all of them: open it with the **All VFrameGen settings** button on that Sodium page or from
+**Mod Menu → VFrameGen**. No other config mod is needed. The screen uses the plain Minecraft look by
+default; the **Style** button switches to a modern dark look. Settings are saved in
+`config/vframegen.properties`.
 Toggle key: **F9** (rebind under Controls → VFrameGen).
 
 - **General**: preset, on/off, mode, multiplier (2–6x), adaptive frame generation and the target
