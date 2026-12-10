@@ -2520,7 +2520,7 @@ public final class FrameGenerator {
         RenderTarget main = gr.mainRenderTarget();
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
         // The own body (First-person Model) is not in the depth from before translucents.
-        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.ensureFullDepth() && copy(main.getDepthTexture(), c.fullDepth);
+        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.fullDepth != null && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
