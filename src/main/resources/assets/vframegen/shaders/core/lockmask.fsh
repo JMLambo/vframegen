@@ -18,6 +18,7 @@ layout(std140) uniform MaskParams {
     mat4 InvViewProj; // NDC -> position relative to the camera
     vec4 OwnLo;   // own body box min (w: depth range zero-to-one)
     vec4 OwnHi;   // max (w: water surface height around the body)
+    vec4 OwnTag;  // third person: screen rectangle of the name tag (xMin, yMin, xMax, yMax), empty if zw <= xy
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -82,5 +83,8 @@ void main() {
             }
         }
     }
+    // The name tag is also drawn see-through, with no depth: pin its rectangle as it is.
+    if (Flags.w > 0.5 && OwnTag.z > OwnTag.x && OwnTag.w > OwnTag.y
+            && uv.x >= OwnTag.x && uv.x <= OwnTag.z && uv.y >= OwnTag.y && uv.y <= OwnTag.w) locked = 1.0;
     fragColor = vec4(hand, locked, 0.0, 1.0);
 }

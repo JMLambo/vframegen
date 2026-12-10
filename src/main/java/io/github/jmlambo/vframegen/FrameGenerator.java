@@ -94,7 +94,7 @@ public final class FrameGenerator {
     private GpuTextureView outView;
     private GpuBuffer ubo;
     private GpuBuffer maskUbo;
-    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 2 * 16;
+    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 3 * 16;
     private RenderPipeline maskPipeline;
     // Motion blur (motionblur.fsh): its output, and the camera of the frame shown before.
     private GpuTexture blurTex;
@@ -463,6 +463,7 @@ public final class FrameGenerator {
         frameOpaqueDepthCaptured = false;
         frameTerrainDepthCaptured = false;
         frameOwnBodyDrawn = false;
+        NameTags.beginFrame();
         frameHandCaptured = false;
         frameWorldCaptured = false;
         building = null;
@@ -484,7 +485,10 @@ public final class FrameGenerator {
     public void afterExtract(Minecraft mc) {
         StallProbe.mark("extract");
         frameExtractNs = System.nanoTime();
-        frameOwnBodyDrawn = Compat.ownBodyDrawn() && cameraEntityListed(mc.gameRenderer);
+        // First-person Model draws it in first person; vanilla draws it in third person, where the camera
+        // circles the player and its model (and name tag) stays put on screen like a held item.
+        frameOwnBodyDrawn = (Compat.ownBodyDrawn() || !mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.isFirstPerson)
+                && cameraEntityListed(mc.gameRenderer);
         if (!active() || interpolated()) return;
         try {
             generateLowLatency(mc);
@@ -1890,10 +1894,50 @@ public final class FrameGenerator {
      * mod shifts it with the view), not like a mob, and warping it as world or as an entity shook its
      * limbs: so its pixels are kept like the held item's (lockmask.fsh finds them in this box).
      */
+    /**
+     * Third person: the name tag over the head is also drawn see-through (no depth), so the lock mask cannot
+     * find its pixels by depth. Pin the exact rectangle of its plate instead (NameTags: the corners of the
+     * draw itself, projected here), grown by 2 px. Empty (no rectangle) when it was not drawn or is not in front.
+     */
+    private void ownTagRect(FrameSlot c) {
+        float[] r = c.ownTag;
+        r[0] = r[1] = r[2] = r[3] = 0f;
+        if (!c.ownTagPending) return;
+        float[] k = new float[12];
+        if (!NameTags.find(c.ownTagAt[0], c.ownTagAt[2], k)) return;
+        float xMin = Float.MAX_VALUE, yMin = Float.MAX_VALUE, xMax = -Float.MAX_VALUE, yMax = -Float.MAX_VALUE;
+        Vector4f q = new Vector4f();
+        for (int i = 0; i < 4; i++) {
+            q.set(k[i * 3], k[i * 3 + 1], k[i * 3 + 2], 1f);
+            c.viewRot.transform(q);
+            c.proj.transform(q);
+            if (q.w <= 1.0e-4f) return;
+            float nx = q.x / q.w * 0.5f + 0.5f, ny = q.y / q.w * 0.5f + 0.5f;
+            xMin = Math.min(xMin, nx); xMax = Math.max(xMax, nx);
+            yMin = Math.min(yMin, ny); yMax = Math.max(yMax, ny);
+        }
+        float mx = 2f / width, my = 2f / height;
+        r[0] = Math.max(0f, xMin - mx); r[1] = Math.max(0f, yMin - my);
+        r[2] = Math.min(1f, xMax + mx); r[3] = Math.min(1f, yMax + my);
+    }
+
+    /** Whether another (visible) entity's hitbox touches the wide box around the camera entity. */
+    private static boolean otherEntityNear(Minecraft mc, net.minecraft.world.entity.Entity self, net.minecraft.world.phys.AABB hit,
+                                           double px, double py, double pz, double pad, double top) {
+        net.minecraft.world.phys.AABB box = hit.move(self.getX(), self.getY(), self.getZ())
+                .inflate(pad, 0, pad).expandTowards(0, top, 0);
+        for (net.minecraft.world.entity.Entity o : mc.level.entitiesForRendering()) {
+            if (o == self || o.isInvisible() || o.isSpectator()) continue;
+            if (o.getBoundingBox().intersects(box)) return true;
+        }
+        return false;
+    }
+
     private void captureOwnBody(FrameSlot c, Minecraft mc, boolean firstPerson) {
         c.ownBody = false;
+        c.ownTagPending = false;
         net.minecraft.world.entity.Entity e = mc.getCameraEntity();
-        if (!firstPerson || e == null || mc.level == null || !Compat.ownBodyDrawn()) return;
+        if ((firstPerson && !Compat.ownBodyDrawn()) || e == null || mc.level == null) return;
         if (!frameOwnBodyDrawn) return;
         float pt = mc.getDeltaTracker().getGameTimeDeltaPartialTick(!mc.level.tickRateManager().isEntityFrozen(e));
         double px = net.minecraft.util.Mth.lerp(pt, e.xo, e.getX()) - c.pos.x;
@@ -1901,15 +1945,29 @@ public final class FrameGenerator {
         double pz = net.minecraft.util.Mth.lerp(pt, e.zo, e.getZ()) - c.pos.z;
         net.minecraft.world.phys.AABB hit = e.getBoundingBox().move(-e.getX(), -e.getY(), -e.getZ());
         // Wide: the mod moves the body back as the player looks down, and arms swing out.
-        c.ownBox[0] = (float) (px + hit.minX - OWN_BODY_PAD);
+        // Third person: the vanilla model hugs its hitbox; its name tag floats up to about a block
+        // above the head. Only the pixels drawn there are locked (lockmask.fsh ownAt), not blocks.
+        double pad = firstPerson ? OWN_BODY_PAD : 1.6;
+        double top = firstPerson ? 0.3 : 1.2;
+        if (!firstPerson && VFrameGen.config().thirdPersonSmartLockBox && otherEntityNear(mc, e, hit, px, py, pz, pad, top)) {
+            pad = 0.5; // another mob or player is in the wide box: only the player's own, tight one
+            top = 1.0;
+        }
+        c.ownBox[0] = (float) (px + hit.minX - pad);
         // Not below the feet: a translucent floor (glass, ice) would be locked with the body.
         c.ownBox[1] = (float) (py + hit.minY + 0.02);
-        c.ownBox[2] = (float) (pz + hit.minZ - OWN_BODY_PAD);
-        c.ownBox[3] = (float) (px + hit.maxX + OWN_BODY_PAD);
-        c.ownBox[4] = (float) (py + hit.maxY + 0.3);
-        c.ownBox[5] = (float) (pz + hit.maxZ + OWN_BODY_PAD);
+        c.ownBox[2] = (float) (pz + hit.minZ - pad);
+        c.ownBox[3] = (float) (px + hit.maxX + pad);
+        c.ownBox[4] = (float) (py + hit.maxY + top);
+        c.ownBox[5] = (float) (pz + hit.maxZ + pad);
         c.ownWaterY = fluidSurface(mc.level, px + c.pos.x, py + c.pos.y, pz + c.pos.z) - (float) c.pos.y;
         c.ownBody = true;
+        if (!firstPerson) {
+            c.ownTagAt[0] = (float) px;
+            c.ownTagAt[1] = 0f;
+            c.ownTagAt[2] = (float) pz;
+            c.ownTagPending = true;
+        }
     }
 
     /** Height of the water (or lava) surface the body stands in, or far below the world if none. */
@@ -2200,6 +2258,7 @@ public final class FrameGenerator {
                     .putMat4f(new Matrix4f(c.proj).mul(c.viewRot).invert())
                     .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
                     .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
+                    .putVec4(c.ownTag[0], c.ownTag[1], c.ownTag[2], c.ownTag[3])
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }
@@ -2392,7 +2451,8 @@ public final class FrameGenerator {
      */
     public boolean wantsTerrainDepth() {
         // The own body (First-person Model) is found with it too, also in low latency mode.
-        return active() && (interpolated() || Compat.ownBodyDrawn());
+        return active() && (interpolated() || Compat.ownBodyDrawn()
+                || !Minecraft.getInstance().options.getCameraType().isFirstPerson());
     }
 
     /**
@@ -2457,7 +2517,7 @@ public final class FrameGenerator {
         RenderTarget main = gr.mainRenderTarget();
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
         // The own body (First-person Model) is not in the depth from before translucents.
-        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : Compat.ownBodyDrawn() && c.fullDepth != null && copy(main.getDepthTexture(), c.fullDepth);
+        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.fullDepth != null && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
@@ -2569,6 +2629,7 @@ public final class FrameGenerator {
             if (useShaderFlow()) ShaderFlow.measure(c.noHand);
             else OpticalFlow.measure(c.noHand);
         }
+        ownTagRect(c);
         buildMask(c);
         // With a shader pack the depth buffer has the water surface in it (see captureOpaqueDepth);
         // Iris keeps the depth from before translucents. Taken after buildMask, which needs the

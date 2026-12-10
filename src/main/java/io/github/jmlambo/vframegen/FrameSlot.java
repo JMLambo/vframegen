@@ -57,6 +57,10 @@ final class FrameSlot {
     final float[] ownBox = new float[6];
     /** Height of the water surface around the own body, relative to the camera. */
     float ownWaterY;
+    /** Third person: screen rectangle (0..1: xMin, yMin, xMax, yMax) of the name tag; empty when 0. */
+    final float[] ownTag = new float[4];
+    final float[] ownTagAt = new float[3];
+    boolean ownTagPending;
     /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
     boolean hasMinimap;
     final float[] minimap = new float[10];
@@ -90,8 +94,8 @@ final class FrameSlot {
         handDepth = device.createTexture("VFrameGen " + name + " hand depth", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepth = device.createTexture("VFrameGen " + name + " depth before entities", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepthView = device.createTextureView(terrainDepth);
-        if (Compat.ownBodyDrawn()) {
-            // Only for the own-body lock (First-person Model). Without it the lock is just off.
+        {
+            // Only for the own-body lock (First-person Model, or the player in third person). Without it the lock is just off.
             try {
                 fullDepth = device.createTexture("VFrameGen " + name + " depth before hand", sampled, depthFormat, rw, rh, 1, 1);
                 fullDepthView = device.createTextureView(fullDepth);
