@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.14
 
 - **Fix**: in third person, your own character and its name tag no longer smear or show a faint double while you turn the camera fast. Frame generation now keeps your player steady on generated frames, including a held sword. Low latency mode can still show a little ghosting; interpolated mode looks clean.
 - **New setting**: "Smart own-player lock in third person" (on by default). When another mob or player stands right next to you, it is left to move normally instead of being held still with you. Turn it off to always use the wide area around your player.
