@@ -26,6 +26,8 @@ public abstract class NameTagSubmitMixin {
         if (attachment == null || camera == null) return;
         try {
             Matrix4f base = poseStack.last().pose();
+            // Only the camera player's tag is used, and it is near the camera: a crowd's tags must not fill the list.
+            if (base.m30() * base.m30() + base.m32() * base.m32() > 144f) return;
             Matrix4f pose = new Matrix4f(base)
                     .translate((float) attachment.x, (float) attachment.y + 0.5f, (float) attachment.z)
                     .rotate(camera.orientation)
