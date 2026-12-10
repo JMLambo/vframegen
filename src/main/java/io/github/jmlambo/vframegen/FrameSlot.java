@@ -57,6 +57,8 @@ final class FrameSlot {
     final float[] ownBox = new float[6];
     /** Height of the water surface around the own body, relative to the camera. */
     float ownWaterY;
+    /** How far the water-silhouette test (lockmask.fsh bodyBehind) shrinks the box on each side (x and z). */
+    float ownShrink = 0.45f;
     /** Third person: screen rectangle (0..1: xMin, yMin, xMax, yMax) of the name tag; empty when 0. */
     final float[] ownTag = new float[4];
     final float[] ownTagAt = new float[3];

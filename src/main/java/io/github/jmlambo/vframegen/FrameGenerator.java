@@ -94,7 +94,7 @@ public final class FrameGenerator {
     private GpuTextureView outView;
     private GpuBuffer ubo;
     private GpuBuffer maskUbo;
-    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 3 * 16;
+    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 4 * 16;
     private RenderPipeline maskPipeline;
     // Motion blur (motionblur.fsh): its output, and the camera of the frame shown before.
     private GpuTexture blurTex;
@@ -1953,6 +1953,8 @@ public final class FrameGenerator {
             pad = 0.5; // another mob or player is in the wide box: only the player's own, tight one
             top = 1.0;
         }
+        // The water silhouette (lockmask.fsh bodyBehind) keeps the narrow body, however wide the search box is.
+        c.ownShrink = (float) (0.45 + pad - (firstPerson ? pad : OWN_BODY_PAD));
         c.ownBox[0] = (float) (px + hit.minX - pad);
         // Not below the feet: a translucent floor (glass, ice) would be locked with the body.
         c.ownBox[1] = (float) (py + hit.minY + 0.02);
@@ -2259,6 +2261,7 @@ public final class FrameGenerator {
                     .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
                     .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
                     .putVec4(c.ownTag[0], c.ownTag[1], c.ownTag[2], c.ownTag[3])
+                    .putVec4(c.ownShrink, 0f, 0f, 0f)
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }
@@ -2574,7 +2577,7 @@ public final class FrameGenerator {
             // those before it is taken (AetheriumEngineMixin). Without it the depth here is the
             // finished one, with the held item in it as well. Older Aetherium draws the body before
             // the terrain depth is taken, so the lock could not find it: it stays off there.
-            c.hasFullDepth = frameOpaqueDepthCaptured && Compat.ownBodyDrawn() && Compat.aetheriumEntitiesWithSolids();
+            c.hasFullDepth = frameOpaqueDepthCaptured && frameOwnBodyDrawn && Compat.aetheriumEntitiesWithSolids();
         } else if (!frameWorldDepthCaptured) {
             // render3dHud did not run (or another mod replaced it): no separate hand pass. With
             // render scale the world's own (smaller) textures are the swapped-out ones.

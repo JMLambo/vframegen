@@ -19,6 +19,7 @@ layout(std140) uniform MaskParams {
     vec4 OwnLo;   // own body box min (w: depth range zero-to-one)
     vec4 OwnHi;   // max (w: water surface height around the body)
     vec4 OwnTag;  // third person: screen rectangle of the name tag (xMin, yMin, xMax, yMax), empty if zw <= xy
+    vec4 OwnExtra; // x: how far bodyBehind shrinks the box on each side (x, z)
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -42,7 +43,7 @@ bool nearAt(vec2 uv) {
 // Whether the view ray, carried on past pos, meets the body itself (a narrower box than OwnLo/Hi,
 // which leaves room for arms and for the body being moved back).
 bool bodyBehind(vec3 pos) {
-    vec3 shrink = vec3(0.45, 0.0, 0.45);
+    vec3 shrink = vec3(OwnExtra.x, 0.0, OwnExtra.x);
     vec3 dir = mix(pos, vec3(1.0e-5), lessThan(abs(pos), vec3(1.0e-5)));
     vec3 a = (OwnLo.xyz + shrink) / dir, b = (OwnHi.xyz - shrink) / dir;
     vec3 near = min(a, b), far = max(a, b);
