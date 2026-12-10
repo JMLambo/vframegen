@@ -1890,11 +1890,6 @@ public final class FrameGenerator {
     }
 
     /**
-     * First-person Model draws the player's body in first person. It moves with the camera (and the
-     * mod shifts it with the view), not like a mob, and warping it as world or as an entity shook its
-     * limbs: so its pixels are kept like the held item's (lockmask.fsh finds them in this box).
-     */
-    /**
      * Third person: the name tag over the head is also drawn see-through (no depth), so the lock mask cannot
      * find its pixels by depth. Pin the exact rectangle of its plate instead (NameTags: the corners of the
      * draw itself, projected here), grown by 2 px. Empty (no rectangle) when it was not drawn or is not in front.
@@ -1933,6 +1928,11 @@ public final class FrameGenerator {
         return false;
     }
 
+    /**
+     * First-person Model draws the player's body in first person. It moves with the camera (and the
+     * mod shifts it with the view), not like a mob, and warping it as world or as an entity shook its
+     * limbs: so its pixels are kept like the held item's (lockmask.fsh finds them in this box).
+     */
     private void captureOwnBody(FrameSlot c, Minecraft mc, boolean firstPerson) {
         c.ownBody = false;
         c.ownTagPending = false;
@@ -2520,7 +2520,7 @@ public final class FrameGenerator {
         RenderTarget main = gr.mainRenderTarget();
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
         // The own body (First-person Model) is not in the depth from before translucents.
-        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.fullDepth != null && copy(main.getDepthTexture(), c.fullDepth);
+        c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.ensureFullDepth() && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
     }
 
