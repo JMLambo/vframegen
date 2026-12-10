@@ -153,6 +153,8 @@ final class ConfigScreen extends Screen {
         add(OpticalFlow.settingTooltipKey(), "opticalFlow", toggle("opticalFlow", bool(cfg.opticalFlow, def.opticalFlow, v -> cfg.opticalFlow = v)),
                 OpticalFlow::usable);
         add("entityRotation", toggle("entityRotation", bool(cfg.entityRotation, def.entityRotation, v -> cfg.entityRotation = v)), () -> true);
+        add("thirdPersonSmartLockBox", toggle("thirdPersonSmartLockBox", bool(cfg.thirdPersonSmartLockBox, def.thirdPersonSmartLockBox,
+                v -> cfg.thirdPersonSmartLockBox = v)), () -> true);
         if (Compat.xaeroMinimapLoaded()) {
             add("xaeroMinimapRotation", toggle("xaeroMinimapRotation", bool(cfg.xaeroMinimapRotation, def.xaeroMinimapRotation,
                     v -> cfg.xaeroMinimapRotation = v)), () -> true);

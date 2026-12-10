@@ -63,6 +63,8 @@
   "vframegen.config.antiAliasing.smaa": "SMAA",
   "vframegen.config.opticalFlow": "Optical flow (beta)",
   "vframegen.config.entityRotation": "Follow mobs turning (experimental)",
+  "vframegen.config.thirdPersonSmartLockBox": "Smart own-player lock in third person",
+  "vframegen.config.thirdPersonSmartLockBox.tooltip": "In third person, your own player is kept steady in generated frames inside a wide area (so arms and a sword are not cut off). On: when another mob or player is inside that area, the area shrinks for that frame so they are not kept still too. Off: the wide area is always used.",
   "vframegen.config.xaeroWaypointMotion": "Move Xaero waypoint labels smoothly",
   "vframegen.config.xaeroWaypointMotion.tooltip": "Generated frames move the waypoint labels Xaero's Minimap draws in the world (icon, name, distance) with the camera, so they move as smoothly as the world. Off: they only move on real frames.",
   "vframegen.config.kangetsuLyricMotion": "Move Kangetsu lyrics smoothly",
