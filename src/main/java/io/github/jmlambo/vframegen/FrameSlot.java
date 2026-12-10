@@ -57,6 +57,12 @@ final class FrameSlot {
     final float[] ownBox = new float[6];
     /** Height of the water surface around the own body, relative to the camera. */
     float ownWaterY;
+    /** How far the water-silhouette test (lockmask.fsh bodyBehind) shrinks the box on each side (x and z). */
+    float ownShrink = 0.45f;
+    /** Third person: screen rectangle (0..1: xMin, yMin, xMax, yMax) of the name tag; empty when 0. */
+    final float[] ownTag = new float[4];
+    final float[] ownTagAt = new float[3];
+    boolean ownTagPending;
     /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
     boolean hasMinimap;
     final float[] minimap = new float[10];
@@ -71,6 +77,30 @@ final class FrameSlot {
     final Matrix4f projPlain = new Matrix4f();
     long extractNs;
     ClientLevel level;
+
+    private int rw, rh;
+    private GpuFormat depthFormat;
+    private boolean fullDepthFailed;
+
+    /** The depth taken just before the held item, for the own-body lock; made when first needed. False if it cannot be. */
+    boolean ensureFullDepth() {
+        if (fullDepth != null) return true;
+        if (fullDepthFailed || depthFormat == null) return false;
+        GpuDevice device = RenderSystem.getDevice();
+        try {
+            int sampled = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC;
+            fullDepth = device.createTexture("VFrameGen " + name + " depth before hand", sampled, depthFormat, rw, rh, 1, 1);
+            fullDepthView = device.createTextureView(fullDepth);
+            return true;
+        } catch (RuntimeException e) {
+            if (fullDepth != null) fullDepth.close();
+            fullDepth = null;
+            fullDepthView = null;
+            fullDepthFailed = true;
+            VFrameGen.LOGGER.warn("Could not allocate the depth for the own-body lock; it stays off", e);
+            return false;
+        }
+    }
 
     FrameSlot(String name) {
         this.name = name;
@@ -90,18 +120,11 @@ final class FrameSlot {
         handDepth = device.createTexture("VFrameGen " + name + " hand depth", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepth = device.createTexture("VFrameGen " + name + " depth before entities", sampled, depthFormat, rw, rh, 1, 1);
         terrainDepthView = device.createTextureView(terrainDepth);
-        if (Compat.ownBodyDrawn()) {
-            // Only for the own-body lock (First-person Model). Without it the lock is just off.
-            try {
-                fullDepth = device.createTexture("VFrameGen " + name + " depth before hand", sampled, depthFormat, rw, rh, 1, 1);
-                fullDepthView = device.createTextureView(fullDepth);
-            } catch (RuntimeException e) {
-                if (fullDepth != null) fullDepth.close();
-                fullDepth = null;
-                fullDepthView = null;
-                VFrameGen.LOGGER.warn("Could not allocate the depth for the First-person Model body lock; it stays off", e);
-            }
-        }
+        // The depth before the held item (own-body lock) is made on first use: ensureFullDepth.
+        this.rw = rw;
+        this.rh = rh;
+        this.depthFormat = depthFormat;
+        fullDepthFailed = false;
         mask = device.createTexture("VFrameGen " + name + " hand mask",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);

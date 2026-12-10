@@ -15,6 +15,7 @@
     "LevelRendererMixin",
     "MinecraftAccessor",
     "MinecraftMixin",
+    "NameTagSubmitMixin",
     "PolyUiBlurMixin",
     "RenderSystemAccessor",
     "RenderTargetAccessor",
