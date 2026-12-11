@@ -172,9 +172,9 @@ Frame generation makes motion smoother; it does not make the game itself run fas
 
 - **Sodium**: works (tested with 0.9.2 and 0.9.3 on 26.3, and the official 0.9.4 on 26.4).
 - **Iris**: works with shader packs on both Vulkan and OpenGL (tested with Complementary + Euphoria
-  Patches and Mellow). Iris 1.12.3, released on 5 December 2026, officially adds shader packs on
+  Patches and Mellow). Iris 1.12.3 officially added shader packs on
   Vulkan. Older Iris releases only support OpenGL, so use 1.12.3 or newer to run shader packs on
-  Vulkan. Depth reprojection works with packs. The held item is masked by depth, because packs draw
+  Vulkan (They get translated from GLSL, OpenGL's shader language, to SPIR-V, which is Vulkan's shader language. A new shader pipeline is currently in development, codename Aperture, which allows shader packs to be written natively for Vulkan. As far as I know, this new pipeline will become part of Iris in a later release, and VFrameGen will adapt around its new features). Depth reprojection works with packs. The held item is masked by depth, because packs draw
   it themselves. With shaders off, any Iris release runs fine on both.
 - **Aetherium**: works with shader packs on Vulkan (tested with 0.1.3, Sodium 0.9.2 and
   Complementary Reimagined r5.10). It cannot be installed together with Iris or Vitrail.
