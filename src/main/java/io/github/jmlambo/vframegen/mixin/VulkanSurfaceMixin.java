@@ -111,8 +111,18 @@ public abstract class VulkanSurfaceMixin {
      * render thread waits for the present thread on every generated frame, which at 4x cost more
      * than half of each loop.
      */
-    @ModifyExpressionValue(method = "configure", at = @At(value = "INVOKE", target = "Ljava/lang/Math;max(II)I"))
+    // Minecraft 26.4 picks the count with Math.max(min, 3), 26.4.1 with Math.clamp(3, min, max).
+    @ModifyExpressionValue(method = "configure", require = 0, at = @At(value = "INVOKE", target = "Ljava/lang/Math;max(II)I"))
     private int vframegen$moreImages(int count, @Local VkSurfaceCapabilitiesKHR caps) {
+        return moreImages(count, caps);
+    }
+
+    @ModifyExpressionValue(method = "configure", require = 0, at = @At(value = "INVOKE", target = "Ljava/lang/Math;clamp(JII)I"))
+    private int vframegen$moreImagesClamped(int count, @Local VkSurfaceCapabilitiesKHR caps) {
+        return moreImages(count, caps);
+    }
+
+    private static int moreImages(int count, VkSurfaceCapabilitiesKHR caps) {
         io.github.jmlambo.vframegen.FrameGenerator.surfaceFrames = io.github.jmlambo.vframegen.VFrameGen.config().maxFramesPerReal();
         if (!PresentThread.enabled()) {
             PresentThread.setImageCount(count); // kept current even while the option is off
