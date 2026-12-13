@@ -1650,7 +1650,7 @@ public final class FrameGenerator {
             ub.putVec4(2.5f, 48f, flow != null ? flow.width : 0f, flow != null ? flow.height : 0f);
             ub.putVec4(lowRes ? (float) renderWidth / width : 1f,
                     lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL ? 1f : 0f,
-                    TemporalUpscaler.wanted() ? 1f : 0f, 0f);
+                    TemporalUpscaler.wanted() ? 1f : 0f, cfg.autoHudMotion ? 1f : 0f);
             putMinimap(ub, a);
             putMinimap(ub, bb);
             ByteBuffer data = ub.get();
