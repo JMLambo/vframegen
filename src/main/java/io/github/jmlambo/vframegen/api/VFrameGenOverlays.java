@@ -27,8 +27,18 @@ public final class VFrameGenOverlays {
     public static void loadEntrypoints() {
         if (entrypointsLoaded) return;
         entrypointsLoaded = true;
-        for (OverlayProvider p : FabricLoader.getInstance().getEntrypoints("vframegen", OverlayProvider.class)) {
-            PROVIDERS.add(p);
+        // One broken mod must not take the render thread (or the other providers) down with it.
+        try {
+            for (var c : FabricLoader.getInstance().getEntrypointContainers("vframegen", OverlayProvider.class)) {
+                try {
+                    PROVIDERS.add(c.getEntrypoint());
+                } catch (Throwable t) {
+                    io.github.jmlambo.vframegen.VFrameGen.LOGGER.warn("Could not load the overlay provider of mod {}",
+                            c.getProvider().getMetadata().getId(), t);
+                }
+            }
+        } catch (Throwable t) {
+            io.github.jmlambo.vframegen.VFrameGen.LOGGER.warn("Could not read the overlay provider entrypoints", t);
         }
     }
 

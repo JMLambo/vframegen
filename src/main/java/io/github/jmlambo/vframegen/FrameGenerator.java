@@ -2206,7 +2206,8 @@ public final class FrameGenerator {
         overlayCount = 0;
         VFrameGenOverlays.loadEntrypoints();
         VFrameGenOverlays.collectAll((key, x, y, z, hw, hh) -> {
-            if (overlayCount >= VFrameGenOverlays.MAX || !(hw > 0f) || !(hh > 0f)) return false;
+            if (overlayCount >= VFrameGenOverlays.MAX || !(hw > 0f) || !(hh > 0f)
+                    || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return false;
             Integer id = overlayIdTable.get(key);
             if (id == null) {
                 if (overlayIdTable.size() >= 4096) overlayIdTable.clear();
