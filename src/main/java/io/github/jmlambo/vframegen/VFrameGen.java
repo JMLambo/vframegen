@@ -33,17 +33,7 @@ public final class VFrameGen implements ClientModInitializer {
         KeyMapping capture = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.vframegen.capture", InputConstants.Type.KEYBOARD, InputConstants.KEY_F8, category));
 
-        final int[] tk = {0};
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
-            if (mc.player != null) {
-                tk[0]++;
-                int t = tk[0];
-                if (t == 300) try { Class<?> c = Class.forName("com.kangetsulyrics.lyrics.LyricsService"); Object i = c.getField("INSTANCE").get(null); c.getMethod("startDemo").invoke(i); } catch (Throwable x) { }
-                if (t == 400) { mc.player.setXRot(0f); mc.player.setYRot(0f); }
-                if (t > 500 && t < 800) mc.player.setYRot(mc.player.getYRot() + 6f);
-                if (t >= 800 && t < 1100) mc.player.setYRot(mc.player.getYRot() - 6f);
-                if (t == 650 || t == 900) requestCapture(mc);
-            }
             while (capture.consumeClick()) requestCapture(mc);
             while (toggle.consumeClick()) toggle(mc);
         });
