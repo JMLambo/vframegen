@@ -288,6 +288,14 @@ Toggle key: **F9** (rebind under Controls → VFrameGen).
 The F3 screen shows `VFrameGen: N real + M generated`, and the FPS counter includes generated
 frames.
 
+## Smooth motion for other mods
+
+When VFrameGen first finds Kangetsu Lyrics, Xaero's Minimap, or another HUD mod that uses the overlay API, it turns on
+that mod's smooth-motion setting for you and shows one small message. It does this once per mod: if you switch a
+setting off later, it stays off. Existing setups are left as they are. To choose everything yourself, turn off
+**Turn on smooth motion for supported mods** (`autoCompat`); then nothing is turned on for you, including the
+Gnetum fix below.
+
 ## Overlay API
 
 Mods that draw text or icons at a place in the world (labels, lyrics, markers) can ask VFrameGen to keep them
