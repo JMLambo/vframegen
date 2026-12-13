@@ -358,6 +358,31 @@ float guiPatchDiff(vec2 uvA, vec2 uvB, out float e) {
     return sum / 75.0;
 }
 
+// How far B - A at the same spot is from a share of the world's change there (0 = HUD that stays put).
+float staticResidual(vec2 uv) {
+    float sfw = 0.0, sww = 0.0;
+    vec3 dF[25];
+    vec3 dW[25];
+    int n = 0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            dF[n] = texture(FinalB, uv + o).rgb - texture(FinalA, uv + o).rgb;
+            dW[n] = texture(WorldB, uv + o).rgb - texture(WorldA, uv + o).rgb;
+            sfw += dot(dF[n], dW[n]);
+            sww += dot(dW[n], dW[n]);
+            n++;
+        }
+    }
+    float k = sww > 1.0e-6 ? clamp(sfw / sww, 0.0, 1.0) : 0.0;
+    float r = 0.0;
+    for (int i = 0; i < 25; i++) {
+        vec3 d = abs(dF[i] - k * dW[i]);
+        r += d.r + d.g + d.b;
+    }
+    return r / 75.0;
+}
+
 // Text and icons, not the faint GUI that follows the screen (vignette, a tinted panel).
 bool strongGui(sampler2D finalTex, sampler2D world, vec2 uv) {
     vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
@@ -373,12 +398,15 @@ bool movesWithWorld(vec2 uvA, vec2 uvB) {
     float e;
     float h = guiPatchDiff(uvA, uvB, e);
     if (e < 0.04 || h > 0.3 * e) return false; // (a poor match: other HUD, or text that changed)
+    // HUD that stays put, even translucent: B minus A at the same spot is then a share (0 to 1) of what
+    // the world changed there (final = world * (1 - alpha) + colour * alpha). Text that moved leaves
+    // something else behind. (The GUI layer itself carries the world's texture through a translucent panel,
+    // so it matches along the world's own motion: comparing it is not enough.)
+    if (staticResidual(uvA) < 0.05) return false;
     float e2;
-    float i = guiPatchDiff(uvA, uvA, e2);
-    if (h >= 0.5 * i) return false;
     // A sharp match: moving the patch a little in either direction must clearly make it worse. A flat
     // panel (matches anywhere along itself) or the straight edge of one (anywhere along the edge) is
-    // HUD that follows the screen, its colour changing with the world behind it.
+    // HUD that follows the screen.
     float hx = guiPatchDiff(uvA, uvB + vec2(6.0 * Params2.z, 0.0), e2);
     float hy = guiPatchDiff(uvA, uvB + vec2(0.0, 6.0 * Params2.w), e2);
     return h < 0.5 * hx && h < 0.5 * hy;
