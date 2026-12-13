@@ -1813,13 +1813,21 @@ public final class FrameGenerator {
                     // A waypoint label: its own rectangle from Xaero's draw (GUI units -> uv, y up) in the source, and
                     // the same around the anchor's new place, scaled by the ratio of the two distances.
                     if (label && cs.w > 1.0e-4f && cd.w > 1.0e-4f) {
-                        float gs = Math.max(src.guiScale, 1);
-                        sx0 = src.entityRect[i * 4] * gs / width;
-                        sx1 = src.entityRect[i * 4 + 2] * gs / width;
-                        sy0 = 1f - src.entityRect[i * 4 + 3] * gs / height;
-                        sy1 = 1f - src.entityRect[i * 4 + 1] * gs / height;
                         float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
                         float dcu = cd.x / cd.w * 0.5f + 0.5f, dcv = cd.y / cd.w * 0.5f + 0.5f;
+                        // The rectangle is in the units of the pose Xaero draws with: GUI units where it draws the label
+                        // in the GUI (older versions), screen pixels where it draws it in its own pass (Xaero 26.6.3).
+                        // The one that puts it nearest the waypoint's place on screen is the right one.
+                        float[] er = src.entityRect;
+                        float rcx = (er[i * 4] + er[i * 4 + 2]) * 0.5f, rcy = (er[i * 4 + 1] + er[i * 4 + 3]) * 0.5f;
+                        float guiS = Math.max(src.guiScale, 1);
+                        float dGui = Math.abs(rcx * guiS / width - scu) + Math.abs(1f - rcy * guiS / height - scv);
+                        float dPix = Math.abs(rcx / width - scu) + Math.abs(1f - rcy / height - scv);
+                        float gs = dPix < dGui ? 1f : guiS;
+                        sx0 = er[i * 4] * gs / width;
+                        sx1 = er[i * 4 + 2] * gs / width;
+                        sy0 = 1f - er[i * 4 + 3] * gs / height;
+                        sy1 = 1f - er[i * 4 + 1] * gs / height;
                         float k = cs.w / cd.w;
                         if (Math.abs(1f / k - 1f) < 0.04f) k = 1f; // the shader keeps the sampling scale at 1 here: the same rule
                         rx0 = dcu + (sx0 - scu) * k;
