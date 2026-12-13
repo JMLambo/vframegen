@@ -434,9 +434,14 @@ bool movesWithWorld(vec2 uvA, vec2 uvB) {
     // A sharp match: moving the patch a little in either direction must clearly make it worse. A flat
     // panel (matches anywhere along itself) or the straight edge of one (anywhere along the edge) is
     // HUD that follows the screen.
-    float hx = guiPatchDiff(uvA, uvB + vec2(6.0 * Params2.z, 0.0), e2);
-    float hy = guiPatchDiff(uvA, uvB + vec2(0.0, 6.0 * Params2.w), e2);
-    return h < 0.5 * hx && h < 0.5 * hy;
+    // Both ways, and farther out too: lines of text repeat (a chat's rows, a word's letters), so a shift by
+    // one row or one letter must not match as well.
+    for (int k = 0; k < 6; k++) {
+        float dx = k == 0 ? 6.0 : k == 1 ? -6.0 : k == 2 ? 12.0 : k == 3 ? -12.0 : 0.0;
+        float dy = k == 4 ? 9.0 : k == 5 ? -9.0 : 0.0;
+        if (guiPatchDiff(uvA, uvB + vec2(dx * Params2.z, dy * Params2.w), e2) < 2.0 * h) return false;
+    }
+    return true;
 }
 
 // Where an A / B pixel's view direction is in the other frame (rotation only, like projectDirection).
