@@ -69,7 +69,18 @@ layout(std140) uniform FrameGen {
     vec4 MapA2;
     vec4 MapB;
     vec4 MapB2;
+    // Where each source's minimap picture (MapA / MapB, nothing of the rest of the HUD over it) is on screen:
+    // lower left corner and size (output pixels, y up); empty without one.
+    vec4 LayerA;
+    vec4 LayerB;
 };
+
+#ifdef MAPLAYER
+uniform sampler2D PicA; // rgb: the minimap's own picture, a: 0 as shown, 1 something drawn over it, 0.5 not the picture
+#ifdef INTERPOLATE
+uniform sampler2D PicB;
+#endif
+#endif
 
 #ifdef COMPOSITE
 // LOWRES + COMPOSITE: generated frames drawn at the render scale. The LOWRES pass does the search
@@ -594,6 +605,40 @@ vec2 minimapUv(vec2 uvDst, bool fromB) {
     return (m.xy + q) / size;
 }
 
+// What this source shows at output pixel uvDst in the GUI (px), and where the world behind it is read (guiUv):
+// the turned minimap picture inside the minimap's box. With the map's own picture (MAPLAYER), only the picture
+// turns: where something else is drawn over the map (controller hints, other mods' widgets) it stays where it
+// was drawn, and the map under it comes from the clean picture, not from what the real frame shows there.
+void guiPixel(vec2 uvDst, bool fromB, sampler2D finalTex, out vec2 guiUv, out vec3 px) {
+    guiUv = minimapUv(uvDst, fromB);
+    px = texture(finalTex, guiUv).rgb;
+#ifdef MAPLAYER
+    if (guiUv != uvDst) {
+        vec4 r = fromB ? LayerB : LayerA;
+        if (r.z > 0.5) {
+            vec2 size = 1.0 / Params2.zw;
+            vec2 here = (uvDst * size - r.xy) / r.zw;
+            vec2 turned = (guiUv * size - r.xy) / r.zw;
+            if (all(greaterThanEqual(min(here, turned), vec2(0.0))) && all(lessThan(max(here, turned), vec2(1.0)))) {
+#ifdef INTERPOLATE
+                vec4 over = fromB ? textureLod(PicB, here, 0.0) : textureLod(PicA, here, 0.0);
+                vec4 clean = fromB ? textureLod(PicB, turned, 0.0) : textureLod(PicA, turned, 0.0);
+#else
+                vec4 over = textureLod(PicA, here, 0.0);
+                vec4 clean = textureLod(PicA, turned, 0.0);
+#endif
+                if (over.a > 0.75) {
+                    guiUv = uvDst;
+                    px = texture(finalTex, uvDst).rgb;
+                } else if (clean.a < 0.25 || clean.a > 0.75) {
+                    px = clean.rgb;
+                }
+            }
+        }
+    }
+#endif
+}
+
 Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand, sampler2D finalTex,
           mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB) {
     Warp w;
@@ -603,8 +648,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
-    vec2 guiUv = minimapUv(uvDst, fromB);
-    vec3 finalPx = texture(finalTex, guiUv).rgb;
+    vec2 guiUv;
+    vec3 finalPx;
+    guiPixel(uvDst, fromB, finalTex, guiUv, finalPx);
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
     bool lyric = false;
@@ -791,8 +837,10 @@ bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, ve
     bool vacated;
     vec2 lyricFrom;
     if (lyricAt(uvDst, finalTex, world, fromB, lyricFrom, vacated)) return true;
-    vec2 guiUv = minimapUv(uvDst, fromB);
-    vec3 diff = abs(texture(finalTex, guiUv).rgb - texture(world, guiUv).rgb);
+    vec2 guiUv;
+    vec3 guiPx;
+    guiPixel(uvDst, fromB, finalTex, guiUv, guiPx);
+    vec3 diff = abs(guiPx - texture(world, guiUv).rgb);
     if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
