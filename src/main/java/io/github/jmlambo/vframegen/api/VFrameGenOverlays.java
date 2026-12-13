@@ -23,12 +23,12 @@ public final class VFrameGenOverlays {
     }
 
     public static void register(OverlayProvider provider) {
-        PROVIDERS.add(provider);
+        PROVIDERS.add(java.util.Objects.requireNonNull(provider, "provider"));
     }
 
     /** For VFrameGen's own compatibility code: not affected by the "overlayApiMotion" setting. */
     public static void registerBuiltIn(OverlayProvider provider) {
-        BUILT_IN.add(provider);
+        BUILT_IN.add(java.util.Objects.requireNonNull(provider, "provider"));
     }
 
     /** Whether another mod has registered a provider (the settings screen shows its switch only then). */
