@@ -383,6 +383,33 @@ float staticResidual(vec2 uv) {
     return r / 75.0;
 }
 
+// HUD that stays put but fades or changes strength between the two frames (a message fading in or out,
+// a hovered slot): B's GUI layer is a share of A's at the same spot. Moved text leaves nothing (share 0).
+bool fadingHud(vec2 uv) {
+    float sab = 0.0, saa = 0.0;
+    vec3 gA[25];
+    vec3 gB[25];
+    int n = 0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            gA[n] = guiLayerA(uv + o);
+            gB[n] = guiLayerB(uv + o);
+            sab += dot(gA[n], gB[n]);
+            saa += dot(gA[n], gA[n]);
+            n++;
+        }
+    }
+    float c = saa > 1.0e-6 ? clamp(sab / saa, 0.0, 2.0) : 0.0;
+    if (c < 0.25) return false;
+    float r = 0.0;
+    for (int i = 0; i < 25; i++) {
+        vec3 d = abs(gB[i] - c * gA[i]);
+        r += d.r + d.g + d.b;
+    }
+    return r / 75.0 < 0.05;
+}
+
 // Text and icons, not the faint GUI that follows the screen (vignette, a tinted panel).
 bool strongGui(sampler2D finalTex, sampler2D world, vec2 uv) {
     vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
@@ -402,7 +429,7 @@ bool movesWithWorld(vec2 uvA, vec2 uvB) {
     // the world changed there (final = world * (1 - alpha) + colour * alpha). Text that moved leaves
     // something else behind. (The GUI layer itself carries the world's texture through a translucent panel,
     // so it matches along the world's own motion: comparing it is not enough.)
-    if (staticResidual(uvA) < 0.05) return false;
+    if (staticResidual(uvA) < 0.05 || fadingHud(uvA)) return false;
     float e2;
     // A sharp match: moving the patch a little in either direction must clearly make it worse. A flat
     // panel (matches anywhere along itself) or the straight edge of one (anywhere along the edge) is
