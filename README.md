@@ -301,6 +301,9 @@ VFrameGenOverlays.register(sink -> {
 });
 ```
 
+Players can switch it off with the `overlayApiMotion` setting (shown only when a mod uses the API). Kangetsu Lyrics and
+Xaero's Minimap keep their own switches. At most 8 overlays are handled per frame, each box at most 6 blocks wide and 3 high.
+
 ## Tips
 
 - **Leave VSync off.** The present thread does the pacing, and VSync makes generated frames stutter

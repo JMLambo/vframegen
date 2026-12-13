@@ -2215,6 +2215,9 @@ public final class FrameGenerator {
                 if (nextOverlayId < -0x3fffffff) nextOverlayId = -1; // (wrapped around)
                 overlayIdTable.put(key, id);
             }
+            // Same limits Kangetsu's boxes already keep.
+            hw = Math.min(hw, 6f);
+            hh = Math.min(hh, 3f);
             int k = overlayCount++;
             lyricIds[k] = id;
             lyricPos[k * 3] = x;
@@ -2223,7 +2226,7 @@ public final class FrameGenerator {
             lyricHalf[k * 2] = hw;
             lyricHalf[k * 2 + 1] = hh;
             return true;
-        });
+        }, VFrameGen.config().overlayApiMotion);
         return overlayCount;
     }
 

@@ -13,7 +13,10 @@ public final class VFrameGenOverlays {
     /** At most this many overlays are handled per frame (all providers together). */
     public static final int MAX = 8;
 
+    // Providers of other mods (switched by the "overlayApiMotion" setting) and VFrameGen's own, built-in
+    // ones (each with a setting of its own).
     private static final List<OverlayProvider> PROVIDERS = new CopyOnWriteArrayList<>();
+    private static final List<OverlayProvider> BUILT_IN = new CopyOnWriteArrayList<>();
     private static boolean entrypointsLoaded;
 
     private VFrameGenOverlays() {
@@ -23,8 +26,19 @@ public final class VFrameGenOverlays {
         PROVIDERS.add(provider);
     }
 
+    /** For VFrameGen's own compatibility code: not affected by the "overlayApiMotion" setting. */
+    public static void registerBuiltIn(OverlayProvider provider) {
+        BUILT_IN.add(provider);
+    }
+
+    /** Whether another mod has registered a provider (the settings screen shows its switch only then). */
+    public static boolean hasThirdParty() {
+        loadEntrypoints();
+        return !PROVIDERS.isEmpty();
+    }
+
     /** Providers named by other mods under the "vframegen" entrypoint (loaded once). */
-    public static void loadEntrypoints() {
+    public static synchronized void loadEntrypoints() {
         if (entrypointsLoaded) return;
         entrypointsLoaded = true;
         // One broken mod must not take the render thread (or the other providers) down with it.
@@ -42,13 +56,23 @@ public final class VFrameGenOverlays {
         }
     }
 
-    /** Used by the generator: runs every provider; a failing one is dropped. */
-    public static void collectAll(OverlayProvider.Sink sink) {
-        for (OverlayProvider p : PROVIDERS) {
+    /** Used by the generator: runs the built-in providers, and the other mods' when allowed. */
+    public static void collectAll(OverlayProvider.Sink sink, boolean thirdParty) {
+        run(BUILT_IN, sink);
+        if (thirdParty) run(PROVIDERS, sink);
+    }
+
+    /** A failing provider is dropped. */
+    private static void run(List<OverlayProvider> list, OverlayProvider.Sink sink) {
+        for (OverlayProvider p : list) {
+            // The same key from two different providers must not be taken for one overlay.
+            final long salt = System.identityHashCode(p);
+            OverlayProvider.Sink own = (key, x, y, z, hw, hh) ->
+                    sink.add(key * 0x9E3779B97F4A7C15L + salt, x, y, z, hw, hh);
             try {
-                p.collect(sink);
+                p.collect(own);
             } catch (Throwable t) {
-                PROVIDERS.remove(p);
+                list.remove(p);
                 io.github.jmlambo.vframegen.VFrameGen.LOGGER.warn("An overlay provider failed and was switched off", t);
             }
         }

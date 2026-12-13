@@ -15,7 +15,7 @@ public interface OverlayProvider {
         /**
          * One overlay drawn this frame. key: the same overlay has the same key in every frame (not
          * reused for another overlay). x, y, z: its centre in the world. halfWidth, halfHeight: half the
-         * size of its box in world blocks (a little padding for glow is fine).
+         * size of its box in world blocks (a little padding for glow is fine; at most 6 wide and 3 high are used).
          * Returns false once the limit is reached.
          */
         boolean add(long key, double x, double y, double z, float halfWidth, float halfHeight);
