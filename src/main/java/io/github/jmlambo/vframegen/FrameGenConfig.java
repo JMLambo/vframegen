@@ -70,6 +70,8 @@ public final class FrameGenConfig {
     public boolean xaeroMinimapRotation = true;
     public boolean kangetsuLyricMotion = true;
     public boolean xaeroWaypointMotion = true;
+    // EXPERIMENT: detect world-anchored HUD of any mod from the GUI layers (no per-mod hook). Off.
+    public boolean autoHudMotion = false;
     public boolean thirdPersonSmartLockBox = true;
     public boolean debugStatsLog = false;
     public boolean debugPacingLog = false;
@@ -215,6 +217,7 @@ public final class FrameGenConfig {
                 c.xaeroMinimapRotation = bool(props, "xaeroMinimapRotation", c.xaeroMinimapRotation);
                 c.kangetsuLyricMotion = bool(props, "kangetsuLyricMotion", c.kangetsuLyricMotion);
                 c.xaeroWaypointMotion = bool(props, "xaeroWaypointMotion", c.xaeroWaypointMotion);
+                c.autoHudMotion = bool(props, "autoHudMotion", c.autoHudMotion);
                 c.thirdPersonSmartLockBox = bool(props, "thirdPersonSmartLockBox", c.thirdPersonSmartLockBox);
                 c.debugStatsLog = bool(props, "debugStatsLog", c.debugStatsLog);
                 c.debugPacingLog = bool(props, "debugPacingLog", c.debugPacingLog);
@@ -289,6 +292,7 @@ public final class FrameGenConfig {
         values.put("xaeroMinimapRotation", Boolean.toString(xaeroMinimapRotation));
         values.put("kangetsuLyricMotion", Boolean.toString(kangetsuLyricMotion));
         values.put("xaeroWaypointMotion", Boolean.toString(xaeroWaypointMotion));
+        values.put("autoHudMotion", Boolean.toString(autoHudMotion));
         values.put("thirdPersonSmartLockBox", Boolean.toString(thirdPersonSmartLockBox));
         values.put("debugStatsLog", Boolean.toString(debugStatsLog));
         values.put("debugPacingLog", Boolean.toString(debugPacingLog));
