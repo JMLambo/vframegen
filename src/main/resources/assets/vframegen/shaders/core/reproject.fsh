@@ -61,7 +61,8 @@ layout(std140) uniform FrameGen {
     vec4 FlowLimits; // x: smallest residual used (pixels), y: largest, zw: measured image size (pixels)
     vec4 Out;        // x: output pixels per full-resolution pixel (the render scale in the LOWRES pass, else 1),
                      // y: LOWRES reads NoHand, the image the real frames are upscaled from,
-                     // z: World is the temporal upscaler's image (read with Catmull-Rom)
+                     // z: World is the temporal upscaler's image (read with Catmull-Rom),
+                     // w: autoHudMotion on (any mod's world-anchored HUD is found and moved)
     // Xaero's rotating minimap, per source: centre and half size (output pixels, y up; w: on), then
     // the turn to the output frame (radians) and the radius at its centre (player arrow) kept still.
     vec4 MapA;
@@ -326,13 +327,185 @@ bool staticHud(vec2 uv, bool strict) {
 #endif
 }
 
+#ifdef INTERPOLATE
+// EXPERIMENT (autoHudMotion): world-anchored HUD from any mod, found from the two real GUI layers alone.
+// The GUI layer of a frame is what the final image adds to the world (final - world). A label fixed to a
+// place in the world moves on screen like the far world does (a rotation: no depth needed), so the same
+// view direction is looked up in A and in B: where the GUI there matches, and does not match at the same
+// screen spot (static HUD), it moves with the camera.
+vec2 snapPx(vec2 uv) {
+    vec2 size = 1.0 / Params2.zw;
+    return (floor(uv * size) + 0.5) / size;
+}
+
+vec3 guiLayerA(vec2 uv) { return texture(FinalA, uv).rgb - texture(WorldA, uv).rgb; }
+vec3 guiLayerB(vec2 uv) { return texture(FinalB, uv).rgb - texture(WorldB, uv).rgb; }
+
+// Mean absolute difference between the GUI layer of A around uvA and of B around uvB, and how much GUI
+// there is around uvA (e: its mean strength).
+float guiPatchDiff(vec2 uvA, vec2 uvB, out float e) {
+    float sum = 0.0;
+    e = 0.0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            vec3 ga = guiLayerA(uvA + o);
+            vec3 d = abs(ga - guiLayerB(uvB + o));
+            sum += d.r + d.g + d.b;
+            e += abs(ga.r) + abs(ga.g) + abs(ga.b);
+        }
+    }
+    e /= 75.0;
+    return sum / 75.0;
+}
+
+// How far B - A at the same spot is from a share of the world's change there (0 = HUD that stays put).
+float staticResidual(vec2 uv) {
+    float sfw = 0.0, sww = 0.0;
+    vec3 dF[25];
+    vec3 dW[25];
+    int n = 0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            dF[n] = texture(FinalB, uv + o).rgb - texture(FinalA, uv + o).rgb;
+            dW[n] = texture(WorldB, uv + o).rgb - texture(WorldA, uv + o).rgb;
+            sfw += dot(dF[n], dW[n]);
+            sww += dot(dW[n], dW[n]);
+            n++;
+        }
+    }
+    float k = sww > 1.0e-6 ? clamp(sfw / sww, 0.0, 1.0) : 0.0;
+    float r = 0.0;
+    for (int i = 0; i < 25; i++) {
+        vec3 d = abs(dF[i] - k * dW[i]);
+        r += d.r + d.g + d.b;
+    }
+    return r / 75.0;
+}
+
+// HUD that stays put but fades or changes strength between the two frames (a message fading in or out,
+// a hovered slot): B's GUI layer is a share of A's at the same spot. Moved text leaves nothing (share 0).
+bool fadingHud(vec2 uv) {
+    float sab = 0.0, saa = 0.0;
+    vec3 gA[25];
+    vec3 gB[25];
+    int n = 0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            gA[n] = guiLayerA(uv + o);
+            gB[n] = guiLayerB(uv + o);
+            sab += dot(gA[n], gB[n]);
+            saa += dot(gA[n], gA[n]);
+            n++;
+        }
+    }
+    float c = saa > 1.0e-6 ? clamp(sab / saa, 0.0, 2.0) : 0.0;
+    if (c < 0.25) return false;
+    float r = 0.0;
+    for (int i = 0; i < 25; i++) {
+        vec3 d = abs(gB[i] - c * gA[i]);
+        r += d.r + d.g + d.b;
+    }
+    return r / 75.0 < 0.05;
+}
+
+// The cheap first look at HUD that stays put (one pixel): the same in both frames, or B - A at this spot
+// is a share (0 to 1) of what the world changed there (a translucent panel). Most HUD ends here.
+bool quickStatic(vec2 uv) {
+    vec3 dF = texture(FinalB, uv).rgb - texture(FinalA, uv).rgb;
+    if (max(abs(dF.r), max(abs(dF.g), abs(dF.b))) < 0.02) return true;
+    vec3 dW = texture(WorldB, uv).rgb - texture(WorldA, uv).rgb;
+    float k = clamp(dot(dF, dW) / max(dot(dW, dW), 1.0e-6), 0.0, 1.0);
+    vec3 r = abs(dF - k * dW);
+    return max(r.r, max(r.g, r.b)) < 0.02;
+}
+
+// Text and icons, not the faint GUI that follows the screen (vignette, a tinted panel).
+bool strongGui(sampler2D finalTex, sampler2D world, vec2 uv) {
+    vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
+    return max(diff.r, max(diff.g, diff.b)) > 0.15;
+}
+
+// Does the GUI at A's uvA turn up at uvB in B, and not at uvA in B (HUD that stays put)?
+bool movesWithWorld(vec2 uvA, vec2 uvB) {
+    vec2 size = 1.0 / Params2.zw;
+    if (any(lessThan(min(uvA, uvB), vec2(0.0))) || any(greaterThan(max(uvA, uvB), vec2(1.0)))) return false;
+    if (length((uvA - uvB) * size) < 2.0) return false; // (the camera hardly moved: nothing to tell apart)
+    if (!strongGui(FinalA, WorldA, uvA) || !strongGui(FinalB, WorldB, uvB)) return false;
+    if (quickStatic(uvA)) return false;
+    float e;
+    float h = guiPatchDiff(uvA, uvB, e);
+    if (e < 0.04 || h > 0.3 * e) return false; // (a poor match: other HUD, or text that changed)
+    // HUD that stays put, even translucent: B minus A at the same spot is then a share (0 to 1) of what
+    // the world changed there (final = world * (1 - alpha) + colour * alpha). Text that moved leaves
+    // something else behind. (The GUI layer itself carries the world's texture through a translucent panel,
+    // so it matches along the world's own motion: comparing it is not enough.)
+    if (staticResidual(uvA) < 0.05 || fadingHud(uvA)) return false;
+    float e2;
+    // A sharp match: moving the patch a little in either direction must clearly make it worse. A flat
+    // panel (matches anywhere along itself) or the straight edge of one (anywhere along the edge) is
+    // HUD that follows the screen.
+    // Both ways, and farther out too: lines of text repeat (a chat's rows, a word's letters), so a shift by
+    // one row or one letter must not match as well.
+    for (int k = 0; k < 6; k++) {
+        float dx = k == 0 ? 6.0 : k == 1 ? -6.0 : k == 2 ? 12.0 : k == 3 ? -12.0 : 0.0;
+        float dy = k == 4 ? 9.0 : k == 5 ? -9.0 : 0.0;
+        if (guiPatchDiff(uvA, uvB + vec2(dx * Params2.z, dy * Params2.w), e2) < 2.0 * h) return false;
+    }
+    return true;
+}
+
+// Where an A / B pixel's view direction is in the other frame (rotation only, like projectDirection).
+vec2 mapDir(vec2 uv, mat4 srcInvViewProj, mat4 otherViewProjRot, out bool ok) {
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 a = srcInvViewProj * vec4(ndc, 1.0, 1.0);
+    vec4 b = srcInvViewProj * vec4(ndc, 0.5, 1.0);
+    vec3 dir = b.xyz / b.w - a.xyz / a.w;
+    if (Params2.x < 0.5) dir = -dir;
+    vec4 clip = otherViewProjRot * vec4(dir, 0.0);
+    ok = clip.w > 1.0e-6;
+    return ok ? (clip.xy / clip.w) * 0.5 + 0.5 : vec2(-1.0);
+}
+
+// Output pixel uvDst: the label pixel it shows (from) in this source, or the old spot of a label (vacated).
+bool autoHudAt(vec2 uvDst, bool fromB, out vec2 from, out bool vacated) {
+    vacated = false;
+    from = uvDst;
+    vec3 sa = projectDirection(uvDst, AViewProjRot);
+    vec3 sb = projectDirection(uvDst, BViewProjRot);
+    if (sa.z > 0.5 && sb.z > 0.5) {
+        vec2 uA = snapPx(sa.xy), uB = snapPx(sb.xy);
+        if (movesWithWorld(uA, uB)) {
+            from = fromB ? uB : uA;
+            return true;
+        }
+    }
+    // The old spot: GUI here in the source that moves away with the world (it is not drawn there).
+    vec2 here = snapPx(uvDst);
+    if (fromB ? strongGui(FinalB, WorldB, here) : strongGui(FinalA, WorldA, here)) {
+        bool ok;
+        vec2 other = snapPx(fromB ? mapDir(here, BInvViewProj, AViewProjRot, ok) : mapDir(here, AInvViewProj, BViewProjRot, ok));
+        if (ok && (fromB ? movesWithWorld(other, here) : movesWithWorld(here, other))) vacated = true;
+    }
+    return false;
+}
+#endif
+
 bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out vec2 lyricFrom, out bool vacated) {
     vacated = false;
     lyricFrom = uvDst;
     int n = int(fromB ? EntCount.y : EntCount.x);
+    bool autoHud = Out.w > 0.5;
     // Lines come last in the list (captureEntities): none without one in the last place. The common
     // case (no Kangetsu, or no lyrics shown) ends here, before any texture read.
-    if (n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0) return false;
+    bool noLines = n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0;
+#ifdef INTERPOLATE
+    if (noLines) return autoHud && autoHudAt(uvDst, fromB, lyricFrom, vacated);
+#else
+    if (noLines) return false;
+#endif
     for (int e = 0; e < n; e++) {
         float kind = fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w;
         if (kind < 5.0) continue;
