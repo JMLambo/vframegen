@@ -61,7 +61,8 @@ layout(std140) uniform FrameGen {
     vec4 FlowLimits; // x: smallest residual used (pixels), y: largest, zw: measured image size (pixels)
     vec4 Out;        // x: output pixels per full-resolution pixel (the render scale in the LOWRES pass, else 1),
                      // y: LOWRES reads NoHand, the image the real frames are upscaled from,
-                     // z: World is the temporal upscaler's image (read with Catmull-Rom)
+                     // z: World is the temporal upscaler's image (read with Catmull-Rom),
+                     // w: autoHudMotion on (any mod's world-anchored HUD is found and moved)
     // Xaero's rotating minimap, per source: centre and half size (output pixels, y up; w: on), then
     // the turn to the output frame (radians) and the radius at its centre (player arrow) kept still.
     vec4 MapA;
