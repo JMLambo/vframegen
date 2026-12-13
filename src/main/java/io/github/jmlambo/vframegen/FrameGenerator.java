@@ -77,7 +77,7 @@ public final class FrameGenerator {
      */
     private static final float LOCKED_DISTANCE = 0.2f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
-    private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16;
+    private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 2 * 16;
 
     /** What vanilla's blit + present show at the end of this loop. */
     public enum Present { VANILLA, HELD }
@@ -1528,8 +1528,13 @@ public final class FrameGenerator {
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
             // the game's own OpenGL renderer has).
             boolean flowTex = b != null && variant != 2 && flow != null;
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, flowTex), pass.activeSubpass()));
+            boolean mapLayers = mapLayersFit(variant, a, b, flowTex);
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, flowTex, mapLayers), pass.activeSubpass()));
             bindSource(pass, "A", a, linear, nearest);
+            if (mapLayers) {
+                pass.setUniform("PicA", a.mapLayerView, nearest);
+                if (b != null) pass.setUniform("PicB", b.mapLayerView, nearest);
+            }
             if (b != null) {
                 bindSource(pass, "B", b, linear, nearest);
                 if (flowTex) {
@@ -1653,6 +1658,8 @@ public final class FrameGenerator {
                     TemporalUpscaler.wanted() ? 1f : 0f, cfg.autoHudMotion ? 1f : 0f);
             putMinimap(ub, a);
             putMinimap(ub, bb);
+            putMapLayer(ub, a);
+            putMapLayer(ub, bb);
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
         }
@@ -1684,10 +1691,21 @@ public final class FrameGenerator {
      * camera's yaw change (Camera.yRot, the angle Xaero draws it with, not the view matrix's:
      * mods that roll or offset the view change that), about its centre.
      */
+    private static boolean minimapOn(FrameSlot s) {
+        float[] m = s.minimap;
+        return VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0
+                && MinimapProbe.fresh();
+    }
+
+    /** Where the minimap picture of source s is on screen (see FrameSlot.mapLayer); empty when it is not turned. */
+    private static void putMapLayer(Std140Builder ub, FrameSlot s) {
+        if (s.hasMapLayer && minimapOn(s)) ub.putVec4(s.mapRect[0], s.mapRect[1], s.mapRect[2], s.mapRect[3]);
+        else ub.putVec4(0f, 0f, 0f, 0f);
+    }
+
     private void putMinimap(Std140Builder ub, FrameSlot s) {
         float[] m = s.minimap;
-        boolean on = VFrameGen.config().xaeroMinimapRotation && s.hasMinimap && m[8] < 0.5f && m[9] < 0.5f && s.guiScale > 0
-                && MinimapProbe.fresh();
+        boolean on = minimapOn(s);
         if (!on) {
             ub.putVec4(0f, 0f, 0f, 0f).putVec4(0f, 0f, 0f, 0f);
             return;
@@ -2337,6 +2355,70 @@ public final class FrameGenerator {
      * motion blur on every shown frame reads one texel per tap instead of comparing two full
      * images and the hand mask each time.
      */
+    private RenderPipeline mapLayerPipeline;
+    private GpuBuffer mapLayerUbo;
+    private boolean mapLayerFailed;
+
+    /**
+     * Copies Xaero's minimap picture, with nothing of the rest of the HUD over it, and marks where something is
+     * drawn over it (minimaplayer.fsh), so generated frames can turn the map alone. Without it (an older Xaero, a
+     * failure) the whole box is turned as before.
+     */
+    private void captureMapLayer(FrameSlot c) {
+        if (mapLayerFailed) return;
+        try {
+            GpuTexture pip = XaeroMinimapLayer.texture();
+            GpuTextureView pipView = XaeroMinimapLayer.view();
+            if (pip == null || pipView == null) return;
+            float[] m = c.minimap;
+            int gs = c.guiScale;
+            int w = pip.getWidth(0), h = pip.getHeight(0);
+            // The picture is the rectangle's size at the GUI scale, drawn 1:1; anything else is not what this reads.
+            if (gs <= 0 || w != Math.round((m[2] - m[0]) * gs) || h != Math.round((m[3] - m[1]) * gs)) return;
+            if (!c.ensureMapLayer(w, h)) return;
+            GpuDevice device = RenderSystem.getDevice();
+            CommandEncoder encoder = device.createCommandEncoder();
+            if (mapLayerUbo == null) {
+                mapLayerUbo = device.createBuffer(() -> "VFrameGen minimap picture uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 32);
+            }
+            float left = m[0] * gs, bottom = height - m[3] * gs;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                encoder.writeToBuffer(mapLayerUbo.slice(), Std140Builder.onStack(stack, 32)
+                        .putVec4(left, bottom, width, height).putVec4(w, h, 0.04f, 0f).get());
+            }
+            if (mapLayerPipeline == null) {
+                mapLayerPipeline = RenderPipeline.builder()
+                        .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/minimaplayer"))
+                        .withVertexShader("core/screentriangle")
+                        .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/minimaplayer"))
+                        .withBindGroupLayout(BindGroupLayout.builder()
+                                .withUniform("Pip", UniformType.COMBINED_IMAGE_SAMPLER)
+                                .withUniform("Final", UniformType.COMBINED_IMAGE_SAMPLER)
+                                .withUniform("LayerParams", UniformType.UNIFORM_BUFFER)
+                                .build())
+                        .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
+                        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                        .build();
+            }
+            GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen minimap picture", Passes.color(c.mapLayerView), c.mapLayerView, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(mapLayerPipeline, pass.activeSubpass()));
+                pass.setUniform("Pip", pipView, nearest);
+                pass.setUniform("Final", c.finalView, nearest);
+                pass.setUniform("LayerParams", mapLayerUbo);
+                pass.draw(3, 1, 0, 0);
+            }
+            c.mapRect[0] = left;
+            c.mapRect[1] = bottom;
+            c.mapRect[2] = w;
+            c.mapRect[3] = h;
+            c.hasMapLayer = true;
+        } catch (RuntimeException | LinkageError e) {
+            mapLayerFailed = true;
+            VFrameGen.LOGGER.warn("Could not read Xaero's minimap picture; the minimap is turned with what is drawn over it", e);
+        }
+    }
+
     private void buildFixedMask(FrameSlot c) {
         GpuDevice device = RenderSystem.getDevice();
         boolean handBuffer = c.hasHand && !Compat.shaderPackActive();
@@ -2422,6 +2504,18 @@ public final class FrameGenerator {
     }
 
     /** Position relative to s's camera -> clip space of other (optical flow: where depth puts a pixel there). */
+    /**
+     * Whether this draw reads the minimap pictures of its sources (XaeroMinimapLayer): both have one, and the
+     * draw has the texture slots for them (the game's own OpenGL renderer has 12; Sodium and Iris, and Vulkan, more).
+     * The LOWRES pass does not draw the GUI.
+     */
+    private static boolean mapLayersFit(int variant, FrameSlot a, FrameSlot b, boolean flowTex) {
+        if (variant == 1 || !a.hasMapLayer || (b != null && !b.hasMapLayer)) return false;
+        int slots = (b != null ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + (flowTex ? 2 : 0)
+                + (variant == 2 ? 1 : 0) + (b != null ? 2 : 1);
+        return TextureSlots.count() >= slots;
+    }
+
     private static Matrix4f otherViewProj(FrameSlot s, FrameSlot other) {
         return new Matrix4f(other.proj).mul(other.viewRot).translate(
                 (float) (s.pos.x - other.pos.x), (float) (s.pos.y - other.pos.y), (float) (s.pos.z - other.pos.z));
@@ -2438,8 +2532,8 @@ public final class FrameGenerator {
     private static OpticalFlow.Pair flowFor(FrameSlot a, FrameSlot b) {
         return useShaderFlow() ? ShaderFlow.forPair(a.noHand, b.noHand) : OpticalFlow.forPair(a.noHand, b.noHand);
     }
-    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, boolean flowTex) {
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (flowTex ? "_flow" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, boolean flowTex, boolean mapLayer) {
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -2452,6 +2546,10 @@ public final class FrameGenerator {
                 layout.withUniform("FlowB", UniformType.COMBINED_IMAGE_SAMPLER);
             }
             if (variant == 2) layout.withUniform("Upscaled", UniformType.COMBINED_IMAGE_SAMPLER);
+            if (mapLayer) {
+                layout.withUniform("PicA", UniformType.COMBINED_IMAGE_SAMPLER);
+                if (interpolate) layout.withUniform("PicB", UniformType.COMBINED_IMAGE_SAMPLER);
+            }
             layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
@@ -2462,6 +2560,7 @@ public final class FrameGenerator {
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
             if (interpolate) builder.withShaderDefine("INTERPOLATE");
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
+            if (mapLayer) builder.withShaderDefine("MAPLAYER");
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
             // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
@@ -2731,6 +2830,8 @@ public final class FrameGenerator {
         } else {
             MinimapProbe.reset();
         }
+        c.hasMapLayer = false;
+        if (c.hasMinimap && VFrameGen.config().xaeroMinimapRotation && c.minimap[8] < 0.5f && c.minimap[9] < 0.5f) captureMapLayer(c);
         c.fixedMaskValid = false;
         try {
             // Only what reads it needs it: motion blur, the vignette and the F3 crosshair.
