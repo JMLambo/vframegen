@@ -67,10 +67,15 @@ public final class FrameGenConfig {
     public boolean debugOpticalFlow = false;
     public boolean opticalFlow = true;
     public boolean entityRotation = false;
-    public boolean xaeroMinimapRotation = true;
-    public boolean kangetsuLyricMotion = true;
-    public boolean xaeroWaypointMotion = true;
-    public boolean overlayApiMotion = true;
+    // Off until CompatAuto turns them on (autoCompat) or the player does; configs from before that existed
+    // keep what they had (see load()).
+    public boolean xaeroMinimapRotation = false;
+    public boolean kangetsuLyricMotion = false;
+    public boolean xaeroWaypointMotion = false;
+    public boolean overlayApiMotion = false;
+    public boolean autoCompat = true;
+    /** Mods CompatAuto has already dealt with (comma separated), so it runs once per mod and never overrides the player later. */
+    public String announcedCompat = "";
     public boolean thirdPersonSmartLockBox = true;
     public boolean debugStatsLog = false;
     public boolean debugPacingLog = false;
@@ -148,6 +153,11 @@ public final class FrameGenConfig {
             entityRotation          (experimental) interpolated mode: generated frames also turn moving mobs
                                     with their body rotation, not only move them (head and limbs are not
                                     followed). Uses the game's own body rotation, so it works with model mods.
+            autoCompat              the first time a mod VFrameGen has smooth-motion support for is found (Kangetsu
+                                    Lyrics, Xaero's Minimap, a mod using the overlay API), turn its smooth-motion
+                                    setting on and say so in a toast. Once per mod; never again after you change it.
+                                    Off: nothing is turned on for you.
+            announcedCompat         (kept by VFrameGen) the mods autoCompat has already dealt with
             xaeroMinimapRotation    with Xaero's Minimap: generated frames turn its rotating minimap with the
                                     camera, so it turns as smoothly as the world (otherwise it keeps the real
                                     frame's picture). Only the map's picture is turned, icons on it included.
@@ -188,8 +198,12 @@ public final class FrameGenConfig {
             // An existing config, even one that can't be read, is never replaced by first-run setup.
             c.firstRunPending = false;
             Properties props = new Properties();
+            boolean legacy = false;
             try (Reader r = Files.newBufferedReader(p)) {
                 props.load(r);
+                // A config from before autoCompat existed: keep the compat switches as they were (on by
+                // default back then) and don't announce anything for mods that were already supported.
+                legacy = props.getProperty("announcedCompat") == null;
                 c.enabled = bool(props, "enabled", c.enabled);
                 c.multiplier = Math.clamp((int) dbl(props, "multiplier", c.multiplier), 2, MAX_MULTIPLIER);
                 c.adaptive = bool(props, "adaptive", c.adaptive);
@@ -216,10 +230,13 @@ public final class FrameGenConfig {
                 c.debugOpticalFlow = bool(props, "debugOpticalFlow", c.debugOpticalFlow);
                 c.opticalFlow = bool(props, "opticalFlow", c.opticalFlow);
                 c.entityRotation = bool(props, "entityRotation", c.entityRotation);
-                c.xaeroMinimapRotation = bool(props, "xaeroMinimapRotation", c.xaeroMinimapRotation);
-                c.kangetsuLyricMotion = bool(props, "kangetsuLyricMotion", c.kangetsuLyricMotion);
-                c.xaeroWaypointMotion = bool(props, "xaeroWaypointMotion", c.xaeroWaypointMotion);
-                c.overlayApiMotion = bool(props, "overlayApiMotion", c.overlayApiMotion);
+                c.xaeroMinimapRotation = bool(props, "xaeroMinimapRotation", legacy);
+                c.kangetsuLyricMotion = bool(props, "kangetsuLyricMotion", legacy);
+                c.xaeroWaypointMotion = bool(props, "xaeroWaypointMotion", legacy);
+                c.overlayApiMotion = bool(props, "overlayApiMotion", legacy);
+                c.autoCompat = bool(props, "autoCompat", c.autoCompat);
+                c.announcedCompat = props.getProperty("announcedCompat", "").trim();
+                if (legacy) c.announcedCompat = CompatAuto.ALL;
                 c.thirdPersonSmartLockBox = bool(props, "thirdPersonSmartLockBox", c.thirdPersonSmartLockBox);
                 c.debugStatsLog = bool(props, "debugStatsLog", c.debugStatsLog);
                 c.debugPacingLog = bool(props, "debugPacingLog", c.debugPacingLog);
@@ -295,6 +312,8 @@ public final class FrameGenConfig {
         values.put("kangetsuLyricMotion", Boolean.toString(kangetsuLyricMotion));
         values.put("xaeroWaypointMotion", Boolean.toString(xaeroWaypointMotion));
         values.put("overlayApiMotion", Boolean.toString(overlayApiMotion));
+        values.put("autoCompat", Boolean.toString(autoCompat));
+        values.put("announcedCompat", announcedCompat);
         values.put("thirdPersonSmartLockBox", Boolean.toString(thirdPersonSmartLockBox));
         values.put("debugStatsLog", Boolean.toString(debugStatsLog));
         values.put("debugPacingLog", Boolean.toString(debugPacingLog));

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **New**: the first time VFrameGen finds a mod it can keep smooth (Kangetsu Lyrics, Xaero's Minimap, or other HUD mods), it now turns on that mod's smooth-motion setting for you and shows a small message about it, once. If you switch one off yourself, it stays off.
+- New setting "Turn on smooth motion for supported mods" (on by default). Turn it off if you would rather choose each one yourself. Nothing is turned on for you then.
+- If you already had VFrameGen set up, nothing changes for you: your settings stay as they are and no message is shown.
 - **New**: other HUD mods can now ask VFrameGen to keep their in-world labels moving smoothly with the camera, so they don't smear in generated frames.
 - New setting "Move other mods' world labels smoothly" (on by default). It only shows up when another mod uses this. Turn it off to keep those labels as they were.
 - Kangetsu Lyrics uses this now. It looks exactly the same as before.
