@@ -375,7 +375,13 @@ bool movesWithWorld(vec2 uvA, vec2 uvB) {
     if (e < 0.04 || h > 0.3 * e) return false; // (a poor match: other HUD, or text that changed)
     float e2;
     float i = guiPatchDiff(uvA, uvA, e2);
-    return h < 0.5 * i;
+    if (h >= 0.5 * i) return false;
+    // A sharp match: moving the patch a little in either direction must clearly make it worse. A flat
+    // panel (matches anywhere along itself) or the straight edge of one (anywhere along the edge) is
+    // HUD that follows the screen, its colour changing with the world behind it.
+    float hx = guiPatchDiff(uvA, uvB + vec2(6.0 * Params2.z, 0.0), e2);
+    float hy = guiPatchDiff(uvA, uvB + vec2(0.0, 6.0 * Params2.w), e2);
+    return h < 0.5 * hx && h < 0.5 * hy;
 }
 
 // Where an A / B pixel's view direction is in the other frame (rotation only, like projectDirection).
