@@ -37,6 +37,7 @@ public final class VFrameGen implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (capture.consumeClick()) requestCapture(mc);
             while (toggle.consumeClick()) toggle(mc);
+            CompatAuto.tick(mc);
         });
 
         LOGGER.info("VFrameGen loaded (enabled={}, depthMode={}, pacing={})",

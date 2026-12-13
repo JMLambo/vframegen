@@ -27,6 +27,7 @@ final class GnetumCompat {
     private GnetumCompat() {}
 
     static void apply() {
+        if (!VFrameGen.config().autoCompat) return;
         FabricLoader loader = FabricLoader.getInstance();
         if (!loader.isModLoaded("gnetum") || !loader.isModLoaded("xaerominimap")) return;
         try {
