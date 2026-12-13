@@ -23,6 +23,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import io.github.jmlambo.vframegen.mixin.GameRendererAccessor;
 import io.github.jmlambo.vframegen.mixin.MinecraftAccessor;
+import io.github.jmlambo.vframegen.api.VFrameGenOverlays;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.state.GameRenderState;
@@ -2003,8 +2004,7 @@ public final class FrameGenerator {
         net.minecraft.world.entity.Entity camera = mc.getCameraEntity();
         int n = 0;
         // Kangetsu Lyrics' lines take the last slots, so the nearest mobs are still the ones listed.
-        int lyricLines = VFrameGen.config().kangetsuLyricMotion
-                ? KangetsuCompat.lines(lyricIds, lyricPos, lyricHalf) : 0;
+        int lyricLines = overlays(c);
         // Xaero's waypoint labels (HUD at the waypoint's place on screen) are handled the same way.
         int labels = VFrameGen.config().xaeroWaypointMotion && XaeroWaypoints.loaded()
                 ? waypointLabels(c, Math.min(XaeroWaypoints.MAX_LABELS, FrameSlot.MAX_ENTITIES - lyricLines)) : 0;
@@ -2190,10 +2190,41 @@ public final class FrameGenerator {
     private final double[] labelPos = new double[XaeroWaypoints.MAX_LABELS * 3];
     private final float[] labelHalf = new float[XaeroWaypoints.MAX_LABELS * 2];
 
-    // Scratch for Kangetsu Lyrics' lines (render thread only).
-    private final int[] lyricIds = new int[KangetsuCompat.MAX_LINES];
-    private final double[] lyricPos = new double[KangetsuCompat.MAX_LINES * 3];
-    private final float[] lyricHalf = new float[KangetsuCompat.MAX_LINES * 2];
+    // Scratch for the overlays that mods hand in through the shared overlay API (render thread only).
+    private final int[] lyricIds = new int[VFrameGenOverlays.MAX];
+    private final double[] lyricPos = new double[VFrameGenOverlays.MAX * 3];
+    private final float[] lyricHalf = new float[VFrameGenOverlays.MAX * 2];
+    private final java.util.HashMap<Long, Integer> overlayIdTable = new java.util.HashMap<>();
+    private int nextOverlayId = -1;
+    private int overlayCount;
+
+    /**
+     * Overlays of the shared API (and Kangetsu's lyric lines, which use it): ids below zero, above
+     * the waypoint labels' range. The same key keeps its id across frames.
+     */
+    private int overlays(FrameSlot c) {
+        overlayCount = 0;
+        VFrameGenOverlays.loadEntrypoints();
+        VFrameGenOverlays.collectAll((key, x, y, z, hw, hh) -> {
+            if (overlayCount >= VFrameGenOverlays.MAX || !(hw > 0f) || !(hh > 0f)) return false;
+            Integer id = overlayIdTable.get(key);
+            if (id == null) {
+                if (overlayIdTable.size() >= 4096) overlayIdTable.clear();
+                id = nextOverlayId--;
+                if (nextOverlayId < -0x3fffffff) nextOverlayId = -1; // (wrapped around)
+                overlayIdTable.put(key, id);
+            }
+            int k = overlayCount++;
+            lyricIds[k] = id;
+            lyricPos[k * 3] = x;
+            lyricPos[k * 3 + 1] = y;
+            lyricPos[k * 3 + 2] = z;
+            lyricHalf[k * 2] = hw;
+            lyricHalf[k * 2 + 1] = hh;
+            return true;
+        });
+        return overlayCount;
+    }
 
     private GpuQueryPool startGpuTimer(GpuDevice device, CommandEncoder encoder) {
         readGpuTimers();
