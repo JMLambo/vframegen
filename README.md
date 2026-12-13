@@ -288,6 +288,22 @@ Toggle key: **F9** (rebind under Controls → VFrameGen).
 The F3 screen shows `VFrameGen: N real + M generated`, and the FPS counter includes generated
 frames.
 
+## Overlay API
+
+Mods that draw text or icons at a place in the world (labels, lyrics, markers) can ask VFrameGen to keep them
+moving with the camera in generated frames. Register a provider with `VFrameGenOverlays.register`, or name a
+class under the `vframegen` entrypoint in `fabric.mod.json`:
+
+```java
+VFrameGenOverlays.register(sink -> {
+    // key (unique per overlay), world x/y/z of its centre, half width and half height in blocks
+    sink.add(myId, x, y, z, 1.0f, 0.3f);
+});
+```
+
+Players can switch it off with the `overlayApiMotion` setting (shown only when a mod uses the API). Kangetsu Lyrics and
+Xaero's Minimap keep their own switches. At most 8 overlays are handled per frame, each box at most 6 blocks wide and 3 high.
+
 ## Tips
 
 - **Leave VSync off.** The present thread does the pacing, and VSync makes generated frames stutter
