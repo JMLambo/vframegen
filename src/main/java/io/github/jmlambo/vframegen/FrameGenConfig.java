@@ -154,6 +154,9 @@ public final class FrameGenConfig {
                                     frame's picture). Only the map's picture is turned, icons on it included.
             kangetsuLyricMotion     with Kangetsu Lyrics: generated frames move the lyrics drawn in the world along
                                     their own path between real frames (otherwise they step at the real frame rate).
+            autoHudMotion           (experimental) frame generation finds in-world HUD of any mod on its own, by
+                                    watching what follows the camera, and moves it smoothly (otherwise it steps
+                                    at the real frame rate). Off by default.
             xaeroWaypointMotion     with Xaero's Minimap: generated frames move the waypoint labels drawn in the world
                                     (icon, name, distance) with the camera (otherwise they step at the real frame rate).
             thirdPersonSmartLockBox third person: the area around your player where its pixels are kept still is wide
