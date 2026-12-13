@@ -340,17 +340,28 @@ vec2 snapPx(vec2 uv) {
 vec3 guiLayerA(vec2 uv) { return texture(FinalA, uv).rgb - texture(WorldA, uv).rgb; }
 vec3 guiLayerB(vec2 uv) { return texture(FinalB, uv).rgb - texture(WorldB, uv).rgb; }
 
-// Mean absolute difference between the GUI layer of A around uvA and of B around uvB.
-float guiPatchDiff(vec2 uvA, vec2 uvB) {
+// Mean absolute difference between the GUI layer of A around uvA and of B around uvB, and how much GUI
+// there is around uvA (e: its mean strength).
+float guiPatchDiff(vec2 uvA, vec2 uvB, out float e) {
     float sum = 0.0;
+    e = 0.0;
     for (int y = -2; y <= 2; y++) {
         for (int x = -2; x <= 2; x++) {
             vec2 o = vec2(x, y) * 2.0 * Params2.zw;
-            vec3 d = abs(guiLayerA(uvA + o) - guiLayerB(uvB + o));
+            vec3 ga = guiLayerA(uvA + o);
+            vec3 d = abs(ga - guiLayerB(uvB + o));
             sum += d.r + d.g + d.b;
+            e += abs(ga.r) + abs(ga.g) + abs(ga.b);
         }
     }
+    e /= 75.0;
     return sum / 75.0;
+}
+
+// Text and icons, not the faint GUI that follows the screen (vignette, a tinted panel).
+bool strongGui(sampler2D finalTex, sampler2D world, vec2 uv) {
+    vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
+    return max(diff.r, max(diff.g, diff.b)) > 0.15;
 }
 
 // Does the GUI at A's uvA turn up at uvB in B, and not at uvA in B (HUD that stays put)?
@@ -358,10 +369,12 @@ bool movesWithWorld(vec2 uvA, vec2 uvB) {
     vec2 size = 1.0 / Params2.zw;
     if (any(lessThan(min(uvA, uvB), vec2(0.0))) || any(greaterThan(max(uvA, uvB), vec2(1.0)))) return false;
     if (length((uvA - uvB) * size) < 2.0) return false; // (the camera hardly moved: nothing to tell apart)
-    if (!guiIn(FinalA, WorldA, uvA) || !guiIn(FinalB, WorldB, uvB)) return false;
-    float h = guiPatchDiff(uvA, uvB);
-    if (h > 0.10) return false;
-    float i = guiPatchDiff(uvA, uvA);
+    if (!strongGui(FinalA, WorldA, uvA) || !strongGui(FinalB, WorldB, uvB)) return false;
+    float e;
+    float h = guiPatchDiff(uvA, uvB, e);
+    if (e < 0.04 || h > 0.3 * e) return false; // (a poor match: other HUD, or text that changed)
+    float e2;
+    float i = guiPatchDiff(uvA, uvA, e2);
     return h < 0.5 * i;
 }
 
@@ -392,7 +405,7 @@ bool autoHudAt(vec2 uvDst, bool fromB, out vec2 from, out bool vacated) {
     }
     // The old spot: GUI here in the source that moves away with the world (it is not drawn there).
     vec2 here = snapPx(uvDst);
-    if (fromB ? guiIn(FinalB, WorldB, here) : guiIn(FinalA, WorldA, here)) {
+    if (fromB ? strongGui(FinalB, WorldB, here) : strongGui(FinalA, WorldA, here)) {
         bool ok;
         vec2 other = snapPx(fromB ? mapDir(here, BInvViewProj, AViewProjRot, ok) : mapDir(here, AInvViewProj, BViewProjRot, ok));
         if (ok && (fromB ? movesWithWorld(other, here) : movesWithWorld(here, other))) vacated = true;
