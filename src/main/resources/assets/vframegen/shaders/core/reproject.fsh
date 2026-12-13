@@ -410,6 +410,17 @@ bool fadingHud(vec2 uv) {
     return r / 75.0 < 0.05;
 }
 
+// The cheap first look at HUD that stays put (one pixel): the same in both frames, or B - A at this spot
+// is a share (0 to 1) of what the world changed there (a translucent panel). Most HUD ends here.
+bool quickStatic(vec2 uv) {
+    vec3 dF = texture(FinalB, uv).rgb - texture(FinalA, uv).rgb;
+    if (max(abs(dF.r), max(abs(dF.g), abs(dF.b))) < 0.02) return true;
+    vec3 dW = texture(WorldB, uv).rgb - texture(WorldA, uv).rgb;
+    float k = clamp(dot(dF, dW) / max(dot(dW, dW), 1.0e-6), 0.0, 1.0);
+    vec3 r = abs(dF - k * dW);
+    return max(r.r, max(r.g, r.b)) < 0.02;
+}
+
 // Text and icons, not the faint GUI that follows the screen (vignette, a tinted panel).
 bool strongGui(sampler2D finalTex, sampler2D world, vec2 uv) {
     vec3 diff = abs(texture(finalTex, uv).rgb - texture(world, uv).rgb);
@@ -422,6 +433,7 @@ bool movesWithWorld(vec2 uvA, vec2 uvB) {
     if (any(lessThan(min(uvA, uvB), vec2(0.0))) || any(greaterThan(max(uvA, uvB), vec2(1.0)))) return false;
     if (length((uvA - uvB) * size) < 2.0) return false; // (the camera hardly moved: nothing to tell apart)
     if (!strongGui(FinalA, WorldA, uvA) || !strongGui(FinalB, WorldB, uvB)) return false;
+    if (quickStatic(uvA)) return false;
     float e;
     float h = guiPatchDiff(uvA, uvB, e);
     if (e < 0.04 || h > 0.3 * e) return false; // (a poor match: other HUD, or text that changed)
