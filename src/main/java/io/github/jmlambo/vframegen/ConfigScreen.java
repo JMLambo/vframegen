@@ -167,6 +167,8 @@ final class ConfigScreen extends Screen {
             add("kangetsuLyricMotion", toggle("kangetsuLyricMotion", bool(cfg.kangetsuLyricMotion, def.kangetsuLyricMotion,
                     v -> cfg.kangetsuLyricMotion = v)), () -> true);
         }
+        add("autoHudMotion", toggle("autoHudMotion", bool(cfg.autoHudMotion, def.autoHudMotion,
+                v -> cfg.autoHudMotion = v)), () -> true);
         add("guiDiffThreshold", slider("guiDiffThreshold", opt(cfg.guiDiffThreshold * 1.0, def.guiDiffThreshold * 1.0,
                 v -> cfg.guiDiffThreshold = (float) (double) v), 0, 0.5, 0.001,
                 v -> Component.literal(String.format(Locale.ROOT, "%.3f", v))), () -> true);
