@@ -68,7 +68,7 @@
   "vframegen.config.xaeroWaypointMotion": "Move Xaero waypoint labels smoothly",
   "vframegen.config.xaeroWaypointMotion.tooltip": "Generated frames move the waypoint labels Xaero's Minimap draws in the world (icon, name, distance) with the camera, so they move as smoothly as the world. Off: they only move on real frames.",
   "vframegen.config.autoCompat": "Turn on smooth motion for supported mods",
-  "vframegen.config.autoCompat.tooltip": "The first time VFrameGen finds a mod it can keep smooth (Kangetsu Lyrics, Xaero's Minimap, other HUD mods), it turns on that mod's smooth-motion setting and tells you once. If you switch one off yourself, it stays off. Off here: nothing is turned on for you.",
+  "vframegen.config.autoCompat.tooltip": "The first time VFrameGen finds a mod it can keep smooth (like Xaero's Minimap, or other HUD mods), it turns on that mod's smooth-motion setting and tells you once. If you switch one off yourself, it stays off. Off here: nothing is turned on for you.",
   "vframegen.autoCompat.title": "Smooth motion turned on for %s",
   "vframegen.autoCompat.message": "Change it in VFrameGen settings.",
   "vframegen.autoCompat.kangetsu": "Kangetsu Lyrics",
