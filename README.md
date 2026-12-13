@@ -279,7 +279,7 @@ Toggle key: **F9** (rebind under Controls → VFrameGen).
 - **Experimental** (off by default): move any mod's world labels. Mods that draw names, lyrics or markers
   on the screen at a place in the world normally only update them on real frames. With this on, generated
   frames find such labels by themselves (no support needed from the mod) and move them with the camera while you turn. It costs a little extra GPU time while the camera
-  moves. It can misjudge other HUD (a message fading in during a fast turn can smear briefly), and it
+  moves. It can misjudge other HUD (a message fading in during a fast turn can smear briefly), wide text near the edge of the screen or with repeated letters can come out slightly garbled in generated frames, and it
   does nothing for labels that change every frame, faint glows over bright scenes, or HUD inside some shader
   packs' effects: those move on real frames like before.
 - **Debug** (all off by default): a magenta tint on generated frames, F8 captures (images and
