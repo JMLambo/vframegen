@@ -67,6 +67,8 @@
   "vframegen.config.thirdPersonSmartLockBox.tooltip": "In third person, your own player is kept steady in generated frames inside a wide area (so arms and a sword are not cut off). On: when another mob or player is inside that area, the area shrinks for that frame so they are not kept still too. Off: the wide area is always used.",
   "vframegen.config.xaeroWaypointMotion": "Move Xaero waypoint labels smoothly",
   "vframegen.config.xaeroWaypointMotion.tooltip": "Generated frames move the waypoint labels Xaero's Minimap draws in the world (icon, name, distance) with the camera, so they move as smoothly as the world. Off: they only move on real frames.",
+  "vframegen.config.overlayApiMotion": "Move other mods' world labels smoothly",
+  "vframegen.config.overlayApiMotion.tooltip": "Some HUD mods ask VFrameGen to keep their labels in the world moving with the camera. On: generated frames move them smoothly. Off: they only move on real frames. Kangetsu and Xaero have their own switches.",
   "vframegen.config.kangetsuLyricMotion": "Move Kangetsu lyrics smoothly",
   "vframegen.config.kangetsuLyricMotion.tooltip": "Generated frames move the lyrics Kangetsu Lyrics draws in the world along their own path, so they move as smoothly as the world. Off: they only move on real frames.",
   "vframegen.config.xaeroMinimapRotation": "Turn Xaero's minimap smoothly",
