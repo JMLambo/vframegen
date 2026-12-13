@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **New (experimental, off by default)**: "Move any mod's world labels (experimental)". Some mods draw names, lyrics or markers on your screen at a spot in the world. Normally those only move on real frames, so they look choppy when you turn the camera. With this switch on, VFrameGen finds them by itself, from any mod, and slides them smoothly with the camera. It adds a small cost while you move.
+- It can still get things wrong: a message that fades in while you turn fast can smear for a moment, and labels that change every frame, glow faintly over bright scenes, or sit inside some shader packs' effects will just move on real frames like before.
+
 ## 1.0.0-beta.14
 
 - **Fix**: in third person, your own character and its name tag no longer smear or show a faint double while you turn the camera fast. Frame generation now keeps your player steady on generated frames, including a held sword. Low latency mode can still show a little ghosting; interpolated mode looks clean.
