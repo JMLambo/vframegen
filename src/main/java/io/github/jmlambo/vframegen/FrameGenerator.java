@@ -2389,7 +2389,7 @@ public final class FrameGenerator {
             if (mapLayerPipeline == null) {
                 mapLayerPipeline = RenderPipeline.builder()
                         .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/minimaplayer"))
-                        .withVertexShader("core/screentriangle")
+                        .withVertexShader("core/screenquad")
                         .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/minimaplayer"))
                         .withBindGroupLayout(BindGroupLayout.builder()
                                 .withUniform("Pip", UniformType.COMBINED_IMAGE_SAMPLER)
