@@ -155,6 +155,7 @@ final class ConfigScreen extends Screen {
         add("entityRotation", toggle("entityRotation", bool(cfg.entityRotation, def.entityRotation, v -> cfg.entityRotation = v)), () -> true);
         add("thirdPersonSmartLockBox", toggle("thirdPersonSmartLockBox", bool(cfg.thirdPersonSmartLockBox, def.thirdPersonSmartLockBox,
                 v -> cfg.thirdPersonSmartLockBox = v)), () -> true);
+        add("autoCompat", toggle("autoCompat", bool(cfg.autoCompat, def.autoCompat, v -> cfg.autoCompat = v)), () -> true);
         if (Compat.xaeroMinimapLoaded()) {
             add("xaeroMinimapRotation", toggle("xaeroMinimapRotation", bool(cfg.xaeroMinimapRotation, def.xaeroMinimapRotation,
                     v -> cfg.xaeroMinimapRotation = v)), () -> true);
@@ -166,6 +167,10 @@ final class ConfigScreen extends Screen {
         if (KangetsuCompat.loaded()) {
             add("kangetsuLyricMotion", toggle("kangetsuLyricMotion", bool(cfg.kangetsuLyricMotion, def.kangetsuLyricMotion,
                     v -> cfg.kangetsuLyricMotion = v)), () -> true);
+        }
+        if (io.github.jmlambo.vframegen.api.VFrameGenOverlays.hasThirdParty()) {
+            add("overlayApiMotion", toggle("overlayApiMotion", bool(cfg.overlayApiMotion, def.overlayApiMotion,
+                    v -> cfg.overlayApiMotion = v)), () -> true);
         }
         add("autoHudMotion", toggle("autoHudMotion", bool(cfg.autoHudMotion, def.autoHudMotion,
                 v -> cfg.autoHudMotion = v)), () -> true);

@@ -25,6 +25,7 @@ public final class VFrameGen implements ClientModInitializer {
     public void onInitializeClient() {
         config = FrameGenConfig.load();
         GnetumCompat.apply();
+        if (KangetsuCompat.loaded()) io.github.jmlambo.vframegen.api.VFrameGenOverlays.registerBuiltIn(KangetsuCompat::collect);
 
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
         KeyMapping toggle = KeyMappingHelper.registerKeyMapping(new KeyMapping(
@@ -36,6 +37,7 @@ public final class VFrameGen implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (capture.consumeClick()) requestCapture(mc);
             while (toggle.consumeClick()) toggle(mc);
+            CompatAuto.tick(mc);
         });
 
         LOGGER.info("VFrameGen loaded (enabled={}, depthMode={}, pacing={})",
