@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **New**: other HUD mods can now ask VFrameGen to keep their in-world labels moving smoothly with the camera, so they don't smear in generated frames.
+- New setting "Move other mods' world labels smoothly" (on by default). It only shows up when another mod uses this. Turn it off to keep those labels as they were.
+- Kangetsu Lyrics uses this now. It looks exactly the same as before.
+
 ## 1.0.0-beta.14
 
 - **Fix**: in third person, your own character and its name tag no longer smear or show a faint double while you turn the camera fast. Frame generation now keeps your player steady on generated frames, including a held sword. Low latency mode can still show a little ghosting; interpolated mode looks clean.
