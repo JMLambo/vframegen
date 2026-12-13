@@ -9,7 +9,7 @@ import java.util.List;
 /**
  * Kangetsu Lyrics (soft, by reflection): lines of lyrics placed in the world around the player, but
  * drawn as HUD (over the finished frame), so a generated frame would keep them where the real frame
- * drew them. Each line is handed to the generator like an entity (an id, a world position and a box);
+ * drew them. Each line is handed to the shared overlay API (VFrameGenOverlays) with a world position and a box;
  * reproject.fsh (lyricUv) then slides the GUI inside the line's box on screen with the line and the camera.
  */
 public final class KangetsuCompat {
@@ -38,45 +38,38 @@ public final class KangetsuCompat {
     }
 
     /**
-     * Writes the lines drawn this frame: per line its id (below zero), the world position of its
-     * centre, and its box's half-width and half-height. Returns the number of lines (at most MAX_LINES).
+     * Hands the lines drawn this frame to the overlay API: per line the world position of its
+     * centre, and its box's half-width and half-height (at most MAX_LINES).
      */
-    public static int lines(int[] ids, double[] pos, float[] half) {
-        if (!LOADED || failed) return 0;
+    public static void collect(io.github.jmlambo.vframegen.api.OverlayProvider.Sink sink) {
+        if (!LOADED || failed || !VFrameGen.config().kangetsuLyricMotion) return;
         try {
             if (active == null) init();
-            if (!(boolean) active.invoke(null)) return 0;
+            if (!(boolean) active.invoke(null)) return;
             int n = 0;
             Object cur = current.get(null);
-            if (cur != null) n = put(cur, n, ids, pos, half);
+            if (cur != null) n = put(cur, n, sink);
             for (Object s : (List<?>) trail.get(null)) {
                 if (n >= MAX_LINES) break;
-                if (s != null && s != cur) n = put(s, n, ids, pos, half);
+                if (s != null && s != cur) n = put(s, n, sink);
             }
-            return n;
         } catch (Throwable t) {
             failed = true;
             VFrameGen.LOGGER.warn("Kangetsu Lyrics is installed but its lyrics could not be read; "
                     + "generated frames leave them where the real frame drew them", t);
-            return 0;
         }
     }
 
-    private static int put(Object shown, int n, int[] ids, double[] pos, float[] half) throws Exception {
+    private static int put(Object shown, int n, io.github.jmlambo.vframegen.api.OverlayProvider.Sink sink) throws Exception {
         Object p = place.get(shown);
         if (p == null || !(at.get(p) instanceof net.minecraft.world.phys.Vec3 v)) return n;
         float sc = Math.max(size.getFloat(p), 0.01f);
         float hw = (float) halfWidth.invoke(shown) * UNIT * sc;
         float hh = Math.max(height.getFloat(shown), 14f) * UNIT * sc * 0.5f;
-        // Ids below zero: never an entity's id. Per line object, not its lyric line number: a long
-        // line is split into chunks that share the number.
-        ids[n] = -1 - (System.identityHashCode(shown) & 0x3fffffff);
-        pos[n * 3] = v.x;
-        pos[n * 3 + 1] = v.y + lift.getFloat(p);
-        pos[n * 3 + 2] = v.z;
+        // Per line object, not its lyric line number: a long line is split into chunks that share the number.
         // Padded: words bounce and scale with the beat, and glow past their letters.
-        half[n * 2] = Math.min(hw * 1.15f + 0.4f, 6f);
-        half[n * 2 + 1] = Math.min(hh * 2f + 0.3f, 3f);
+        if (!sink.add(System.identityHashCode(shown) & 0x3fffffffL, v.x, v.y + lift.getFloat(p), v.z,
+                Math.min(hw * 1.15f + 0.4f, 6f), Math.min(hh * 2f + 0.3f, 3f))) return n;
         return n + 1;
     }
 
