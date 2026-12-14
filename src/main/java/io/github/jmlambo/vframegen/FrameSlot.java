@@ -65,7 +65,7 @@ final class FrameSlot {
     boolean ownTagPending;
     /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
     boolean hasMinimap;
-    final float[] minimap = new float[10];
+    final float[] minimap = new float[11];
     /**
      * Xaero's minimap picture with nothing over it (XaeroMinimapLayer), one texel per screen pixel of its rectangle:
      * rgb the picture, a 0 as it shows / 1 something drawn over it / 0.5 not the picture. mapRect: lower left corner
