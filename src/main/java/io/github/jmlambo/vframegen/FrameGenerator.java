@@ -2379,9 +2379,8 @@ public final class FrameGenerator {
             GpuBuffer queued = buffer;
             float x = m[0] + (int) (20f * m[5]), box = m[2] - x - (int) (20f * m[5]);
             float expected = box * gs;
-            encoder.copyTextureToBuffer(c.mapLayer, queued, 0L, 0);
             mapMeasuring = true;
-            RenderSystem.queueFencedTask(() -> {
+            encoder.copyTextureToBuffer(c.mapLayer, queued, 0, () -> {
                 try (GpuBufferSlice.MappedView view = queued.map(true, false)) {
                     ByteBuffer d = view.data();
                     int minX = w, maxX = -1, minY = h, maxY = -1, base = d.position();
@@ -2409,7 +2408,7 @@ public final class FrameGenerator {
                     queued.close();
                     mapMeasuring = false;
                 }
-            });
+            }, 0);
             buffer = null;
         } catch (RuntimeException e) {
             mapMeasuring = false;
