@@ -44,10 +44,24 @@ public final class EntityParts {
         ownerX = Double.NaN;
     }
 
-    /** A model part with cubes is drawn with this pose; its cubes span min..max (model units, 1/16 block). */
-    public static void part(Matrix4f m, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
-        if (Double.isNaN(ownerX) || count >= MAX || !VFrameGen.config().entityRotation) return;
-        int i = count++;
+    /**
+     * A cube of a model is drawn with this pose; it spans min..max (model units, 1/16 block). The cubes
+     * of one model part share its pose: they are one part, with the box around them all.
+     */
+    public static void cube(Matrix4f m, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        if (Double.isNaN(ownerX) || !VFrameGen.config().entityRotation) return;
+        int i = count - 1;
+        if (i >= 0 && ownerPos[i * 3] == ownerX && ownerPos[i * 3 + 1] == ownerY && ownerPos[i * 3 + 2] == ownerZ && samePose(m, i)) {
+            box[i * 6] = Math.min(box[i * 6], minX / 16f);
+            box[i * 6 + 1] = Math.min(box[i * 6 + 1], minY / 16f);
+            box[i * 6 + 2] = Math.min(box[i * 6 + 2], minZ / 16f);
+            box[i * 6 + 3] = Math.max(box[i * 6 + 3], maxX / 16f);
+            box[i * 6 + 4] = Math.max(box[i * 6 + 4], maxY / 16f);
+            box[i * 6 + 5] = Math.max(box[i * 6 + 5], maxZ / 16f);
+            return;
+        }
+        if (count >= MAX) return;
+        i = count++;
         ownerPos[i * 3] = ownerX;
         ownerPos[i * 3 + 1] = ownerY;
         ownerPos[i * 3 + 2] = ownerZ;
@@ -59,6 +73,14 @@ public final class EntityParts {
         box[i * 6 + 4] = maxY / 16f;
         box[i * 6 + 5] = maxZ / 16f;
     }
+
+    private static boolean samePose(Matrix4f m, int i) {
+        m.get(scratch, 0);
+        for (int k = 0; k < 16; k++) if (Math.abs(scratch[k] - pose[i * 16 + k]) > 1.0e-6f) return false;
+        return true;
+    }
+
+    private static final float[] scratch = new float[16];
 
     /** A new frame starts: what an uncaptured frame drew is dropped. */
     public static void reset() {

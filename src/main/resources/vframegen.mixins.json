@@ -17,6 +17,7 @@
     "MinecraftMixin",
     "ModelFeatureRendererMixin",
     "ModelPartMixin",
+    "EmfCubeMixin",
     "NameTagSubmitMixin",
     "PolyUiBlurMixin",
     "RenderSystemAccessor",
