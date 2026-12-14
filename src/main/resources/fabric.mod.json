@@ -12,7 +12,7 @@
     "sources": "https://github.com/JMLambo/vframegen",
     "issues": "https://github.com/JMLambo/vframegen/issues"
   },
-  "license": "MIT",
+  "license": "LicenseRef-VFrameGen-Community-1.0",
   "icon": "assets/vframegen/icon.png",
   "environment": "client",
   "entrypoints": {

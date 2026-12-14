@@ -1,21 +1,143 @@
-MIT License
+VFrameGen Community License, version 1.0
 
-Copyright (c) 2026 JMLambo
+Copyright (c) 2026 JMLambo (https://github.com/JMLambo)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This license is written in plain language on purpose. It is meant to keep VFrameGen free for
+players and developers to read, learn from, change and build on, while making sure the author is
+credited and that the mod is only downloaded from the author's own pages. It is not an OSI-approved
+"open source" license: it is a "source-available" license that allows a lot, with two firm rules
+(credit, and where built files may be posted).
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Words used here
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+   "VFrameGen" means this project: its source code, shaders, assets, documentation and every build
+   (jar file) made from them, in whole or in part.
+
+   "Original Repository" means https://github.com/JMLambo/vframegen.
+
+   "Official Pages" means the places where the author publishes VFrameGen builds. They are the
+   GitHub Releases of the Original Repository and the VFrameGen page on CurseForge, plus any other
+   page the author later adds to the "Official downloads" list in the README of the Original
+   Repository. Only the author can add pages to that list.
+
+   "You" means anyone using VFrameGen.
+
+2. What you may do
+
+   You may, free of charge:
+
+   a. Download, install, run and use VFrameGen, for any purpose, including on streams, videos,
+      servers and in modpacks (see section 5).
+   b. Read, study, copy, fork and change the source code.
+   c. Share the source code (changed or not), for example as a public fork, as long as you keep this
+      license file and the credit in section 3.
+   d. Reuse parts of the code, shaders or ideas in your own projects, including projects under a
+      different license, as long as you give the credit in section 3. Small snippets and
+      techniques need only the credit; they do not pull your whole project under this license.
+   e. Send changes back to the author (see section 8).
+   f. Make copies for your own use: your own computers, your own game server, backups, and handing
+      the file to friends or to the players of a server you run.
+
+3. Credit (required)
+
+   When you publish, share or show VFrameGen, or anything that contains or is built from its code,
+   you must give clear credit to the original source:
+
+   "Based on VFrameGen by JMLambo - https://github.com/JMLambo/vframegen"
+
+   Where the credit goes:
+   - In a fork or a copy of the source: keep this LICENSE file and the copyright line, and keep the
+     credit in the README.
+   - In a mod or project that reuses VFrameGen code: put the credit line in the project's README or
+     description page, and in its credits or "about" text (for a Fabric mod, a credit in
+     fabric.mod.json is enough).
+   - In a video, stream, article, modpack list or similar: naming VFrameGen and the author, with a
+     link to the Original Repository where a link is possible, is enough.
+
+   Playing with VFrameGen yourself, and changing it only for your own use, needs no credit.
+   Credit may be written in any language, but the name "VFrameGen", the name "JMLambo" and the link
+   must stay recognisable. You may not say or suggest that the author made, approved or supports
+   your version.
+
+4. Where built files may be posted
+
+   Built VFrameGen files (jar files, and any other ready-to-run build, changed or unchanged,
+   including a rebuild made from the source) may be posted for download or sold only on the
+   Official Pages, and only by the author.
+
+   In plain words: do not upload VFrameGen builds to other mod sites, mirrors, download portals,
+   file lockers, mod lists or app stores, and do not wrap them in an installer or launcher that you
+   distribute. Linking to the Official Pages is always welcome, and so is sharing the link.
+
+   This section does not stop you from:
+   - Sharing the file privately (section 2f).
+   - Putting the source code, but not built files, in a public repository (section 2c).
+   - Attaching a build to a bug report or pull request on the Original Repository or on your own
+     fork, so that others can test it. Remove it when it is no longer needed for that purpose.
+
+5. Modpacks and servers
+
+   A modpack may include VFrameGen as long as the pack only points to the Official Pages, for
+   example a CurseForge modpack that lists VFrameGen, or a pack manifest that downloads it from an
+   Official Page. A pack may not carry its own copy of the jar for
+   other people to download. Servers and server hosting panels may offer players a link to the
+   Official Pages. Modpack authors please credit VFrameGen as in section 3.
+
+6. Your own project built from VFrameGen (forks and derivatives)
+
+   If you build your own mod or tool from VFrameGen code, you may publish it wherever you like, and
+   you may use any license for your own new code, if all of these are true:
+
+   a. It is a real project of its own: it has a different name and icon, and adds or changes real
+      functionality. A re-upload of VFrameGen with only a changed name, version or metadata is still
+      VFrameGen and falls under section 4.
+   b. It gives the credit in section 3.
+   c. VFrameGen code that you copied stays under this license. Your project must not claim that
+      those parts are yours alone. Copied parts that are only small snippets are covered by
+      section 2d instead.
+   d. It does not use the VFrameGen name, icon or other branding as if it were the original.
+
+7. Other people's parts
+
+   VFrameGen contains work by others, each under its own license, with the notice kept in the
+   file where it is used: AMD FidelityFX Super Resolution 1.0 (MIT; the edge-adaptive upscaler and
+   sharpening shaders) and the SMAA reference implementation by Jorge Jimenez et al. (MIT; in
+   shaders/include/smaa.glsl). This license does not change the license of those parts. Keep their
+   notices when you copy them.
+
+8. Contributions
+
+   If you send the author a change (for example a pull request), you give the author the right to
+   use, change and publish it as part of VFrameGen under this license or under a later version of
+   it, and you confirm that you wrote it yourself or that you have the right to share it. You keep
+   the copyright of your own work, and you will be credited for it where the project lists
+   contributors. Only changes to the Original Repository are covered by this section.
+
+9. Earlier versions
+
+   Versions of VFrameGen released before this license (up to and including 1.0.0-beta.14) were
+   published under the MIT License and stay under the MIT License. Nothing here takes that back.
+   Anyone who already has such a version may keep using, copying and sharing that version under the
+   MIT terms, which are kept in the file LICENSE-MIT-1.0.0-beta.14.txt for reference. This license
+   applies to every version released after them.
+
+10. If the rules are broken
+
+    If you break sections 3 or 4, your rights under this license stop. They come back once you fix
+    the problem (remove the posted files or add the credit), and automatically if you fix it within
+    30 days of the author telling you about it. The author may ask a site to remove posted builds,
+    and may use the takedown tools of any site that hosts them. Breaking this license does not
+    affect anyone else who follows it.
+
+11. No warranty, no liability
+
+    VFrameGen is provided "as is", without warranty of any kind, express or implied, including fitness
+    for a particular purpose and non-infringement. The author is not liable for any claim, damage or
+    other liability arising from the use of VFrameGen or from dealing with it. VFrameGen is not
+    affiliated with or endorsed by Mojang Studios or Microsoft.
+
+12. General
+
+    If a part of this license is found not to be enforceable where you live, the rest still applies.
+    The author may publish new versions of this license; they apply to later releases of VFrameGen
+    and never take away rights that earlier releases already granted. This text is not legal advice.
