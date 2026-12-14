@@ -115,6 +115,7 @@ struct Warp {
     bool hit;      // a real match for this pixel (not a fill, not off screen)
     vec3 still;    // this source's world at the output pixel, not warped
     bool entity;   // the match is on a moving entity
+    bool part;     // ...and on one of its model parts: moved with that part, in the pose of this frame
     bool flowed;   // optical flow moved the match (motion depth could not see)
 };
 
@@ -144,7 +145,10 @@ vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
 // its root motion, and with entityRotation its body turning about its position (w of the motion,
 // radians; 0 otherwise). With entityRotation, a point on one of its model's parts (a leg, the head)
 // moves with that part instead: the game's own pose of it in both real frames.
+// Set by entityMotion: the last point it moved was on a model part.
+bool onPart = false;
 vec3 entityMotion(vec3 p, bool fromB, float k) {
+    onPart = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
         if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line: GUI, see lyricAt
@@ -177,6 +181,7 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
                     int o = best * 8;
                     vec3 moved = fromB ? vec3(dot(PartB[o + 3], p1), dot(PartB[o + 4], p1), dot(PartB[o + 5], p1))
                                        : vec3(dot(PartA[o + 3], p1), dot(PartA[o + 4], p1), dot(PartA[o + 5], p1));
+                    onPart = true;
                     // k scales the step linearly here (only the flow check uses k != 1).
                     return (moved - p) * k;
                 }
@@ -704,6 +709,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.near = -1.0;
     w.hit = true;
     w.entity = false;
+    w.part = false;
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
@@ -825,7 +831,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 w.flowed = abs(p.w) > 1.0e-12 && flowResidual(depthTex, clamp(uvSrc, 0.0, 1.0), p.xyz / p.w,
                         drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB), fromB) != vec2(0.0);
 #endif
+                onPart = false;
                 w.entity = abs(p.w) > 1.0e-12 && drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB) && any(notEqual(entityMotion(p.xyz / p.w, fromB, 1.0), vec3(0.0)));
+                w.part = w.entity && onPart;
             }
         }
         w.near = haveHit ? bestHitNear : bestMissNear;
@@ -988,9 +996,11 @@ void main() {
         reason = p.flowed ? R_FLOW : p.reason;
     } else {
         Warp o = useB ? warpA(uvDst) : warpB(uvDst);
-        if (o.hit && !o.entity) {
-            // (Not a moving entity from the other frame: its limbs are in another pose there, and
-            // filling from it showed both sets of legs.)
+        if (o.hit && (!o.entity || o.part)) {
+            // (Not a moving entity from the other frame, unless it is moved part by part: otherwise its
+            // limbs are in another pose there, and filling from it showed both sets of legs. A mob that
+            // moves part by part is in the output's pose from either frame, so this brings back what the
+            // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.)
             color = o.color;
             reason = o.reason;
         } else {
