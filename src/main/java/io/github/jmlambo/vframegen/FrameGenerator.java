@@ -2350,11 +2350,6 @@ public final class FrameGenerator {
     private RenderPipeline fixedMaskPipeline;
     private GpuBuffer fixedMaskUbo;
 
-    /**
-     * Mark slot c's GUI pixels (r) and GUI-or-held-item pixels (g), once per real frame, so the
-     * motion blur on every shown frame reads one texel per tap instead of comparing two full
-     * images and the hand mask each time.
-     */
     private RenderPipeline mapLayerPipeline;
     private GpuBuffer mapLayerUbo;
     private boolean mapLayerFailed;
@@ -2419,6 +2414,11 @@ public final class FrameGenerator {
         }
     }
 
+    /**
+     * Mark slot c's GUI pixels (r) and GUI-or-held-item pixels (g), once per real frame, so the
+     * motion blur on every shown frame reads one texel per tap instead of comparing two full
+     * images and the hand mask each time.
+     */
     private void buildFixedMask(FrameSlot c) {
         GpuDevice device = RenderSystem.getDevice();
         boolean handBuffer = c.hasHand && !Compat.shaderPackActive();
@@ -2503,7 +2503,6 @@ public final class FrameGenerator {
                 a.m30() + (b.m30() - a.m30()) * t, a.m31() + (b.m31() - a.m31()) * t, a.m32() + (b.m32() - a.m32()) * t, a.m33() + (b.m33() - a.m33()) * t);
     }
 
-    /** Position relative to s's camera -> clip space of other (optical flow: where depth puts a pixel there). */
     /**
      * Whether this draw reads the minimap pictures of its sources (XaeroMinimapLayer): both have one, and the
      * draw has the texture slots for them (the game's own OpenGL renderer has 12; Sodium and Iris, and Vulkan, more).
@@ -2516,6 +2515,7 @@ public final class FrameGenerator {
         return TextureSlots.count() >= slots;
     }
 
+    /** Position relative to s's camera -> clip space of other (optical flow: where depth puts a pixel there). */
     private static Matrix4f otherViewProj(FrameSlot s, FrameSlot other) {
         return new Matrix4f(other.proj).mul(other.viewRot).translate(
                 (float) (s.pos.x - other.pos.x), (float) (s.pos.y - other.pos.y), (float) (s.pos.z - other.pos.z));
