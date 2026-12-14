@@ -1636,7 +1636,8 @@ public final class FrameGenerator {
                     .putVec4(reversedZ ? 1f : 0f, zeroToOne ? 1f : 0f, 1f / width, 1f / height);
             putFlags(ub, a, shaderPack, useDepth, zeroToOne);
             putFlags(ub, bb, shaderPack, useDepth, zeroToOne);
-            ub.putVec4(t, 0f, 0f, 0f);
+            // y: "Follow mobs turning" (entityRotation) also keeps mobs in one piece (reproject.fsh, flowResidual).
+            ub.putVec4(t, cfg.entityRotation ? 1f : 0f, 0f, 0f);
             // Moving entities: only between two real frames (interpolated), where both positions are known.
             int countA = b != null ? putEntities(null, a, b, t, dstViewProjRot, dstPos) : 0;
             int countB = b != null ? putEntities(null, b, a, 1f - t, dstViewProjRot, dstPos) : 0;

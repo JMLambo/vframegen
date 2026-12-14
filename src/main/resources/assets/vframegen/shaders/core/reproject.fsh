@@ -49,7 +49,7 @@ layout(std140) uniform FrameGen {
     vec4 Params2;  // x: reversed Z, y: depth range zero-to-one, z: 1/width, w: 1/height
     vec4 AFlags;   // x: hand buffer valid, y: near-depth hand lock, z: its depth threshold, w: use depth
     vec4 BFlags;
-    vec4 Mix;      // x: position between A (0) and B (1)
+    vec4 Mix;      // x: position between A (0) and B (1), y: mobs move with their body only (setting entityRotation)
     vec4 EntCount; // x: entities in A, y: in B, z/w: TerrainA/B valid
     // Per source, 32 x (box min (w: screen motion x), box max (w: y), motion to the output frame (w:
     // body turn, radians), screen rectangle in the output, position it turns about), relative to its camera.
@@ -215,15 +215,12 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // Last, as the dearest test (5 depth reads). Entities keep it at their edges: their limbs are
     // what the flow is for.
     if (!byEntity && flowBlockOnDepthEdge(depthTex, uvSrc)) return vec2(0.0);
-    // On an entity the flow can lock onto the background behind a thin limb or an edge (one vector per
-    // 4x4 block): the match then looks nothing like this pixel, and would drag the background's colour
-    // into the mob. A true match has about the same colour in both frames.
-    if (byEntity) {
-        vec3 here = (fromB ? texture(WorldB, uvSrc) : texture(WorldA, uvSrc)).rgb;
-        vec3 there = (fromB ? texture(WorldA, uvSrc + f) : texture(WorldB, uvSrc + f)).rgb;
-        vec3 dc = abs(here - there);
-        if (max(dc.r, max(dc.g, dc.b)) > 0.25) return vec2(0.0);
-    }
+    // At a moving mob the flow is one vector per 4x4 block for both the mob and the ground right next to
+    // it, and a swinging leg or head is a few pixels wide: only some of its pixels get a usable vector, so
+    // the limb came apart in generated frames (pieces at the old pose, pieces moved, background pulled
+    // in). With "Follow mobs turning" on, a mob and its padded box move with its body only: the limb keeps
+    // its pose from the nearer real frame, in one piece.
+    if (Mix.y > 0.5 && (byEntity || any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0))))) return vec2(0.0);
     return r;
 #endif
 }
