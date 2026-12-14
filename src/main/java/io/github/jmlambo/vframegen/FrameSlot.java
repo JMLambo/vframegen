@@ -54,7 +54,7 @@ final class FrameSlot {
      * partStart[i] .. partStart[i] + partCount[i] - 1 (0 when none were recorded). Per part its pose
      * (column-major 4x4, model space to this frame's camera-relative space) and its cubes' box in model space.
      */
-    static final int MAX_PARTS = 128;
+    static final int MAX_PARTS = 256;
     final int[] partStart = new int[MAX_ENTITIES];
     final int[] partCount = new int[MAX_ENTITIES];
     final float[] partPose = new float[MAX_PARTS * 16];

@@ -95,11 +95,13 @@ public final class FrameGenerator {
     private GpuTextureView outView;
     private GpuBuffer ubo;
     /**
-     * The entities' model parts (reproject.fsh FrameGenPartsA/B): per source MAX_PARTS x 8 vec4, one
-     * block each so that neither is over 16 KiB, the least an OpenGL driver must allow for one block.
+     * The entities' model parts (reproject.fsh FrameGenPartsA0/A1/B0/B1): 8 vec4 per part, 128 parts to a
+     * block (16 KiB, the least an OpenGL driver must allow for one block), two blocks per source.
      */
-    private GpuBuffer partsUboA, partsUboB;
-    private static final int PARTS_UBO_SIZE = FrameSlot.MAX_PARTS * 8 * 16;
+    private final GpuBuffer[] partsUbo = new GpuBuffer[4];
+    private static final String[] PARTS_UNIFORMS = {"FrameGenPartsA0", "FrameGenPartsA1", "FrameGenPartsB0", "FrameGenPartsB1"};
+    private static final int PARTS_BLOCK_PARTS = 128;
+    private static final int PARTS_UBO_SIZE = PARTS_BLOCK_PARTS * 8 * 16;
     private final ByteBuffer partsData = org.lwjgl.system.MemoryUtil.memAlloc(PARTS_UBO_SIZE).order(java.nio.ByteOrder.nativeOrder());
     private GpuBuffer maskUbo;
     private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 4 * 16;
@@ -1551,8 +1553,7 @@ public final class FrameGenerator {
             }
             if (variant == 2) pass.setUniform("Upscaled", upView, nearest);
             pass.setUniform("FrameGen", ubo);
-            pass.setUniform("FrameGenPartsA", partsUboA);
-            pass.setUniform("FrameGenPartsB", partsUboB);
+            for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
             pass.draw(3, 1, 0, 0);
         }
     }
@@ -1679,12 +1680,11 @@ public final class FrameGenerator {
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
             // The parts (only the ones in use carry meaning; the rest are never read).
-            partsData.clear();
-            partsData.asFloatBuffer().put(partsA);
-            encoder.writeToBuffer(partsUboA.slice(), partsData);
-            partsData.clear();
-            partsData.asFloatBuffer().put(partsB);
-            encoder.writeToBuffer(partsUboB.slice(), partsData);
+            for (int k = 0; k < 4; k++) {
+                partsData.clear();
+                partsData.asFloatBuffer().put(k < 2 ? partsA : partsB, (k & 1) * PARTS_BLOCK_PARTS * 32, PARTS_BLOCK_PARTS * 32);
+                encoder.writeToBuffer(partsUbo[k].slice(), partsData);
+            }
         }
 
         GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
@@ -2705,8 +2705,7 @@ public final class FrameGenerator {
                 if (interpolate) layout.withUniform("PicB", UniformType.COMBINED_IMAGE_SAMPLER);
             }
             layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER);
-            layout.withUniform("FrameGenPartsA", UniformType.UNIFORM_BUFFER);
-            layout.withUniform("FrameGenPartsB", UniformType.UNIFORM_BUFFER);
+            for (String u : PARTS_UNIFORMS) layout.withUniform(u, UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
                     .withVertexShader("core/screenquad")
@@ -3167,9 +3166,10 @@ public final class FrameGenerator {
         if (ubo == null) {
             ubo = device.createBuffer(() -> "VFrameGen uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, UBO_SIZE);
         }
-        if (partsUboA == null) {
-            partsUboA = device.createBuffer(() -> "VFrameGen entity parts A", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, PARTS_UBO_SIZE);
-            partsUboB = device.createBuffer(() -> "VFrameGen entity parts B", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, PARTS_UBO_SIZE);
+        if (partsUbo[0] == null) {
+            for (int k = 0; k < 4; k++) {
+                partsUbo[k] = device.createBuffer(() -> "VFrameGen entity parts", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, PARTS_UBO_SIZE);
+            }
         }
         if (maskUbo == null) {
             maskUbo = device.createBuffer(() -> "VFrameGen mask uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, MASK_UBO_SIZE);

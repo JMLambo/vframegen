@@ -80,12 +80,25 @@ layout(std140) uniform FrameGen {
 // point (relative to the source camera) into the part's box, scaled to -1..1; rows 3-5 move it to where that
 // part is at the output frame; then the moved part's rectangle in the output (uv) and the screen motion of its
 // centre (xy, uv). An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
-layout(std140) uniform FrameGenPartsA {
-    vec4 PartA[1024];
+// 128 parts per block (16 KiB, the least a driver must allow for one block), two blocks per source.
+layout(std140) uniform FrameGenPartsA0 {
+    vec4 PartA0[1024];
 };
-layout(std140) uniform FrameGenPartsB {
-    vec4 PartB[1024];
+layout(std140) uniform FrameGenPartsA1 {
+    vec4 PartA1[1024];
 };
+layout(std140) uniform FrameGenPartsB0 {
+    vec4 PartB0[1024];
+};
+layout(std140) uniform FrameGenPartsB1 {
+    vec4 PartB1[1024];
+};
+
+// Row r (0-7) of part pk of a source.
+vec4 partRow(bool fromB, int pk, int r) {
+    int i = (pk & 127) * 8 + r;
+    return pk < 128 ? (fromB ? PartB0[i] : PartA0[i]) : (fromB ? PartB1[i] : PartA1[i]);
+}
 
 #ifdef MAPLAYER
 uniform sampler2D PicA; // rgb: the minimap's own picture, a: 0 as shown, 1 something drawn over it, 0.5 not the picture
@@ -168,9 +181,7 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
                 int best = -1;
                 float bestDepth = 1.0;
                 for (int pk = first; pk < first + count; pk++) {
-                    int o = pk * 8;
-                    vec3 q = fromB ? vec3(dot(PartB[o], p1), dot(PartB[o + 1], p1), dot(PartB[o + 2], p1))
-                                   : vec3(dot(PartA[o], p1), dot(PartA[o + 1], p1), dot(PartA[o + 2], p1));
+                    vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
                     float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
                     if (depth <= bestDepth) {
                         best = pk;
@@ -178,9 +189,7 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
                     }
                 }
                 if (best >= 0) {
-                    int o = best * 8;
-                    vec3 moved = fromB ? vec3(dot(PartB[o + 3], p1), dot(PartB[o + 4], p1), dot(PartB[o + 5], p1))
-                                       : vec3(dot(PartA[o + 3], p1), dot(PartA[o + 4], p1), dot(PartA[o + 5], p1));
+                    vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
                     onPart = true;
                     // k scales the step linearly here (only the flow check uses k != 1).
                     return (moved - p) * k;
@@ -781,9 +790,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             if (pw > 0.5) {
                 int first = int(pw) / 256, count = int(pw) - first * 256;
                 for (int pk = first; pk < first + count && seedCount < 8; pk++) {
-                    vec4 pr = fromB ? PartB[pk * 8 + 6] : PartA[pk * 8 + 6];
+                    vec4 pr = partRow(fromB, pk, 6);
                     if (uvDst.x < pr.x || uvDst.y < pr.y || uvDst.x > pr.z || uvDst.y > pr.w) continue;
-                    vec2 pm = fromB ? PartB[pk * 8 + 7].xy : PartA[pk * 8 + 7].xy;
+                    vec2 pm = partRow(fromB, pk, 7).xy;
                     if (any(greaterThan(abs((pm - motion) / Params2.zw), vec2(1.0)))) seeds[seedCount++] = uvDst - pm;
                 }
             }
