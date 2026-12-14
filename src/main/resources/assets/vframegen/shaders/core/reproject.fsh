@@ -505,6 +505,16 @@ bool autoHudAt(vec2 uvDst, bool fromB, out vec2 from, out bool vacated) {
 }
 #endif
 
+#ifdef INTERPOLATE
+// Whether an output pixel is inside the source's rotating minimap box (see minimapUv).
+bool inMinimap(vec2 uvDst, bool fromB) {
+    vec4 m = fromB ? MapB : MapA;
+    if (m.w < 0.5) return false;
+    vec2 d = uvDst / Params2.zw - m.xy;
+    return abs(d.x) <= m.z && abs(d.y) <= m.z;
+}
+#endif
+
 bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out vec2 lyricFrom, out bool vacated) {
     vacated = false;
     lyricFrom = uvDst;
@@ -514,7 +524,8 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
     // case (no Kangetsu, or no lyrics shown) ends here, before any texture read.
     bool noLines = n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0;
 #ifdef INTERPOLATE
-    if (noLines) return autoHud && autoHudAt(uvDst, fromB, lyricFrom, vacated);
+    // Not inside Xaero's turned minimap: that picture is turned in place by minimapUv, not moved like a label.
+    if (noLines) return autoHud && !inMinimap(uvDst, fromB) && autoHudAt(uvDst, fromB, lyricFrom, vacated);
 #else
     if (noLines) return false;
 #endif
