@@ -1,0 +1,67 @@
+package io.github.jmlambo.vframegen;
+
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import org.joml.Matrix4f;
+
+/**
+ * The parts (head, legs, arms, body...) of the mob models drawn this frame, each with where it was drawn:
+ * its pose (model space to camera-relative space, as the game drew it) and the box its cubes fill in model
+ * space. Recorded while the game draws a model (ModelFeatureRendererMixin, ModelPartMixin) and taken by
+ * the frame that is captured (FrameGenerator.captureEntities), so a generated frame can move every pixel
+ * of a mob with the limb it belongs to, not with the whole body. Only models drawn for an entity (its
+ * render state) are recorded; any model mod that draws with the game's model parts works the same way.
+ * Render thread only.
+ */
+public final class EntityParts {
+    /** Parts kept per frame (all entities together). */
+    public static final int MAX = 192;
+
+    /** The entity whose model is being drawn now: its drawn position, or NaN when none. */
+    private static double ownerX = Double.NaN, ownerY, ownerZ;
+
+    static int count;
+    /** Per part: the drawn position of the entity it belongs to. */
+    static final double[] ownerPos = new double[MAX * 3];
+    /** Per part: pose (column-major 4x4), and its cubes' box in model space (min xyz, max xyz). */
+    static final float[] pose = new float[MAX * 16];
+    static final float[] box = new float[MAX * 6];
+
+    private EntityParts() {
+    }
+
+    /** A model starts being drawn for this render state (null: not an entity's). */
+    public static void begin(Object state) {
+        if (state instanceof EntityRenderState es) {
+            ownerX = es.x;
+            ownerY = es.y;
+            ownerZ = es.z;
+        } else {
+            ownerX = Double.NaN;
+        }
+    }
+
+    public static void end() {
+        ownerX = Double.NaN;
+    }
+
+    /** A model part with cubes is drawn with this pose; its cubes span min..max (model units, 1/16 block). */
+    public static void part(Matrix4f m, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        if (Double.isNaN(ownerX) || count >= MAX || !VFrameGen.config().entityRotation) return;
+        int i = count++;
+        ownerPos[i * 3] = ownerX;
+        ownerPos[i * 3 + 1] = ownerY;
+        ownerPos[i * 3 + 2] = ownerZ;
+        m.get(pose, i * 16);
+        box[i * 6] = minX / 16f;
+        box[i * 6 + 1] = minY / 16f;
+        box[i * 6 + 2] = minZ / 16f;
+        box[i * 6 + 3] = maxX / 16f;
+        box[i * 6 + 4] = maxY / 16f;
+        box[i * 6 + 5] = maxZ / 16f;
+    }
+
+    /** A new frame starts: what an uncaptured frame drew is dropped. */
+    public static void reset() {
+        count = 0;
+    }
+}

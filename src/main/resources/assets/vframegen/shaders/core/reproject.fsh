@@ -76,6 +76,17 @@ layout(std140) uniform FrameGen {
     vec4 LayerB;
 };
 
+// The parts of the moving entities' models (head, legs, body...), per source, 8 vec4 each: rows 0-2 map a
+// point (relative to the source camera) into the part's box, scaled to -1..1; rows 3-5 move it to where that
+// part is at the output frame; then the moved part's rectangle in the output (uv) and the screen motion of its
+// centre (xy, uv). An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
+layout(std140) uniform FrameGenPartsA {
+    vec4 PartA[1024];
+};
+layout(std140) uniform FrameGenPartsB {
+    vec4 PartB[1024];
+};
+
 #ifdef MAPLAYER
 uniform sampler2D PicA; // rgb: the minimap's own picture, a: 0 as shown, 1 something drawn over it, 0.5 not the picture
 #ifdef INTERPOLATE
@@ -130,9 +141,9 @@ vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
 }
 
 // A point (relative to the source camera) inside a moving entity's box moves with it as well:
-// its root motion, and with entityRotation (experimental) its body turning about its position (w
-// of the motion, radians; 0 otherwise). Not the limbs or head, so it is the same for any model or
-// animation mod.
+// its root motion, and with entityRotation its body turning about its position (w of the motion,
+// radians; 0 otherwise). With entityRotation, a point on one of its model's parts (a leg, the head)
+// moves with that part instead: the game's own pose of it in both real frames.
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
@@ -141,7 +152,35 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
         if (all(greaterThanEqual(p, lo)) && all(lessThanEqual(p, hi))) {
             vec4 m = fromB ? EntB[i * 5 + 2] : EntA[i * 5 + 2];
-            vec3 pivot = fromB ? EntB[i * 5 + 4].xyz : EntA[i * 5 + 4].xyz;
+            vec4 pv = fromB ? EntB[i * 5 + 4] : EntA[i * 5 + 4];
+            vec3 pivot = pv.xyz;
+            // The model part this point is on (a leg, the head...): it moves with that part, which swings
+            // about its own joint. Where padded parts overlap (a leg at the hip), the one the point is
+            // deepest in. Not on any part (between them, or a model drawn some other way): the whole
+            // body's motion below.
+            if (pv.w > 0.5) {
+                int first = int(pv.w) / 256, count = int(pv.w) - first * 256;
+                vec4 p1 = vec4(p, 1.0);
+                int best = -1;
+                float bestDepth = 1.0;
+                for (int pk = first; pk < first + count; pk++) {
+                    int o = pk * 8;
+                    vec3 q = fromB ? vec3(dot(PartB[o], p1), dot(PartB[o + 1], p1), dot(PartB[o + 2], p1))
+                                   : vec3(dot(PartA[o], p1), dot(PartA[o + 1], p1), dot(PartA[o + 2], p1));
+                    float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
+                    if (depth <= bestDepth) {
+                        best = pk;
+                        bestDepth = depth;
+                    }
+                }
+                if (best >= 0) {
+                    int o = best * 8;
+                    vec3 moved = fromB ? vec3(dot(PartB[o + 3], p1), dot(PartB[o + 4], p1), dot(PartB[o + 5], p1))
+                                       : vec3(dot(PartA[o + 3], p1), dot(PartA[o + 4], p1), dot(PartA[o + 5], p1));
+                    // k scales the step linearly here (only the flow check uses k != 1).
+                    return (moved - p) * k;
+                }
+            }
             vec2 r = p.xz - pivot.xz;
             // k scales the step (1: to the output frame; 1 / frac: the whole step to the other
             // frame), the angle as well as the translation (a turn is not linear in its angle).
@@ -215,12 +254,12 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // Last, as the dearest test (5 depth reads). Entities keep it at their edges: their limbs are
     // what the flow is for.
     if (!byEntity && flowBlockOnDepthEdge(depthTex, uvSrc)) return vec2(0.0);
-    // At a moving mob the flow is one vector per 4x4 block for both the mob and the ground right next to
-    // it, and a swinging leg or head is a few pixels wide: only some of its pixels get a usable vector, so
-    // the limb came apart in generated frames (pieces at the old pose, pieces moved, background pulled
-    // in). With "Follow mobs turning" on, a mob and its padded box move with its body only: the limb keeps
-    // its pose from the nearer real frame, in one piece.
-    if (Mix.y > 0.5 && (byEntity || any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0))))) return vec2(0.0);
+    // The flow is one vector per 4x4 block, and a swinging leg or head is a few pixels wide: only some of
+    // its pixels got a usable vector, so the limb came apart in generated frames (pieces at the old pose,
+    // pieces moved, background pulled in). With "Follow mobs turning" on, the pixels a moving mob drew
+    // move with its body only (not what is around it in its padded box: water, particles keep their flow):
+    // the limb keeps its pose from the nearer real frame, in one piece.
+    if (Mix.y > 0.5 && byEntity && any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0)))) return vec2(0.0);
     return r;
 #endif
 }
@@ -721,15 +760,27 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // Extra starting points: where a moving entity whose output rectangle covers this pixel
         // came from. Without them, an entity that moved farther than its own width is never found
         // (both other searches start on the background it left).
-        vec2 seeds[4];
+        vec2 seeds[8];
         int seedCount = 0;
         int ents = int(fromB ? EntCount.y : EntCount.x);
-        for (int e = 0; e < ents && seedCount < 4; e++) {
+        for (int e = 0; e < ents && seedCount < 8; e++) {
             if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
             if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
             seeds[seedCount++] = uvDst - motion;
+            // A limb that swung away from the body: also from where each part whose moved rectangle covers
+            // this pixel came from, when it moved differently from the body (by more than a pixel).
+            float pw = fromB ? EntB[e * 5 + 4].w : EntA[e * 5 + 4].w;
+            if (pw > 0.5) {
+                int first = int(pw) / 256, count = int(pw) - first * 256;
+                for (int pk = first; pk < first + count && seedCount < 8; pk++) {
+                    vec4 pr = fromB ? PartB[pk * 8 + 6] : PartA[pk * 8 + 6];
+                    if (uvDst.x < pr.x || uvDst.y < pr.y || uvDst.x > pr.z || uvDst.y > pr.w) continue;
+                    vec2 pm = fromB ? PartB[pk * 8 + 7].xy : PartA[pk * 8 + 7].xy;
+                    if (any(greaterThan(abs((pm - motion) / Params2.zw), vec2(1.0)))) seeds[seedCount++] = uvDst - pm;
+                }
+            }
         }
         for (int chain = skyBehind ? 1 : 0; chain < 2 + seedCount; chain++) {
             vec2 uv = chain == 0 ? skyUv : chain == 1 ? uvDst : seeds[chain - 2];

@@ -50,6 +50,16 @@ final class FrameSlot {
     /** Body rotation (yaw, degrees) the model is drawn with. */
     final float[] entityYaw = new float[MAX_ENTITIES];
     /**
+     * The parts of each entity's model as drawn in this frame (EntityParts): entity i has parts
+     * partStart[i] .. partStart[i] + partCount[i] - 1 (0 when none were recorded). Per part its pose
+     * (column-major 4x4, model space to this frame's camera-relative space) and its cubes' box in model space.
+     */
+    static final int MAX_PARTS = 128;
+    final int[] partStart = new int[MAX_ENTITIES];
+    final int[] partCount = new int[MAX_ENTITIES];
+    final float[] partPose = new float[MAX_PARTS * 16];
+    final float[] partBox = new float[MAX_PARTS * 6];
+    /**
      * First person with the own body drawn (First-person Model): ownBox is a box around it,
      * relative to the camera. Its pixels are kept still like the held item's.
      */
