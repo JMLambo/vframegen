@@ -280,7 +280,7 @@ Toggle key: **F9** (rebind under Controls → VFrameGen).
   following mobs turning (experimental, off by default: generated frames also turn moving mobs
   with their body rotation, not just move them; no visible difference in tests so far), GUI
   detection threshold.
-- **Experimental** (off by default): move any mod's world labels. Mods that draw names, lyrics or markers
+- **Move any mod's world labels** (on by default; switch it off here if you prefer). Mods that draw names, lyrics or markers
   on the screen at a place in the world normally only update them on real frames. With this on, generated
   frames find such labels by themselves (no support needed from the mod) and move them with the camera while you turn. It costs a little extra GPU time while the camera
   moves. It can misjudge other HUD (a message fading in during a fast turn can smear briefly), wide text near the edge of the screen or with repeated letters can come out slightly garbled in generated frames, and it
