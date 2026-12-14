@@ -215,6 +215,15 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // Last, as the dearest test (5 depth reads). Entities keep it at their edges: their limbs are
     // what the flow is for.
     if (!byEntity && flowBlockOnDepthEdge(depthTex, uvSrc)) return vec2(0.0);
+    // On an entity the flow can lock onto the background behind a thin limb or an edge (one vector per
+    // 4x4 block): the match then looks nothing like this pixel, and would drag the background's colour
+    // into the mob. A true match has about the same colour in both frames.
+    if (byEntity) {
+        vec3 here = (fromB ? texture(WorldB, uvSrc) : texture(WorldA, uvSrc)).rgb;
+        vec3 there = (fromB ? texture(WorldA, uvSrc + f) : texture(WorldB, uvSrc + f)).rgb;
+        vec3 dc = abs(here - there);
+        if (max(dc.r, max(dc.g, dc.b)) > 0.25) return vec2(0.0);
+    }
     return r;
 #endif
 }
