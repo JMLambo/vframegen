@@ -29,6 +29,8 @@
     "VulkanQueueMixin",
     "VulkanSurfaceMixin",
     "VulkanTransientMemoryMixin",
+    "XaeroMinimapPipMixin",
+    "PictureInPictureRendererAccessor",
     "XaeroWaypointDrawMixin"
   ],
   "injectors": {

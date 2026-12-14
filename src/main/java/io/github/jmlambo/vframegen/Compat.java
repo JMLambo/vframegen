@@ -291,6 +291,8 @@ public final class Compat {
             // Exactly the call Xaero makes (MinimapRenderer.renderMinimap): the processor's own size over 2 (the
             // pip state's size is not the same number, and a large square map is north locked from 180 up).
             out[9] = (Boolean) xaeroNorthLocked.invoke(null, (Integer) xaeroProcessorSize.invoke(processor) / 2, (Integer) shape) ? 1f : 0f;
+            // 1: a round map (Xaero's shape 1); its corners hold no picture.
+            out[10] = (Integer) shape == 1 ? 1f : 0f;
             return true;
         } catch (Throwable t) {
             xaeroLookupFailed = true;

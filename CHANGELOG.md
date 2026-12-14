@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix**: with Xaero's Minimap turning smoothly, anything drawn on top of the minimap, like controller button hints, no longer turns around with the map. Only the map itself turns now; the hints stay where they are, on every frame. With a round minimap, the corners outside the circle and the ring around it stay still too. If the map's picture can't be read, it works as before.
 - **New (experimental, off by default)**: "Move any mod's world labels (experimental)". Some mods draw names, lyrics or markers on your screen at a spot in the world. Normally those only move on real frames, so they look choppy when you turn the camera. With this switch on, VFrameGen finds them by itself, from any mod, and slides them smoothly with the camera. It adds a small cost while you move.
 - It can still get things wrong: a message that fades in while you turn fast can smear for a moment, and labels that change every frame, glow faintly over bright scenes, or sit inside some shader packs' effects will just move on real frames like before. Wide text near the edge of the screen, or text with repeated letters, can also come out slightly garbled on generated frames while you turn fast.
 - **New**: the first time VFrameGen finds a mod it can keep smooth (Kangetsu Lyrics, Xaero's Minimap, or other HUD mods), it now turns on that mod's smooth-motion setting for you and shows a small message about it, once. If you switch one off yourself, it stays off.

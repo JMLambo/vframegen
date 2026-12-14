@@ -64,12 +64,24 @@ layout(std140) uniform FrameGen {
                      // z: World is the temporal upscaler's image (read with Catmull-Rom),
                      // w: autoHudMotion on (any mod's world-anchored HUD is found and moved)
     // Xaero's rotating minimap, per source: centre and half size (output pixels, y up; w: on), then
-    // the turn to the output frame (radians) and the radius at its centre (player arrow) kept still.
+    // the turn to the output frame (radians), the radius at its centre (player arrow) kept still and, in z,
+    // 1 for a round map (turned inside its disc, not its square).
     vec4 MapA;
     vec4 MapA2;
     vec4 MapB;
     vec4 MapB2;
+    // Where each source's minimap picture (MapA / MapB, nothing of the rest of the HUD over it) is on screen:
+    // lower left corner and size (output pixels, y up); empty without one.
+    vec4 LayerA;
+    vec4 LayerB;
 };
+
+#ifdef MAPLAYER
+uniform sampler2D PicA; // rgb: the minimap's own picture, a: 0 as shown, 1 something drawn over it, 0.5 not the picture
+#ifdef INTERPOLATE
+uniform sampler2D PicB;
+#endif
+#endif
 
 #ifdef COMPOSITE
 // LOWRES + COMPOSITE: generated frames drawn at the render scale. The LOWRES pass does the search
@@ -584,7 +596,9 @@ vec2 minimapUv(vec2 uvDst, bool fromB) {
     vec4 m2 = fromB ? MapB2 : MapA2;
     vec2 size = 1.0 / Params2.zw;
     vec2 d = uvDst * size - m.xy;
-    if (abs(d.x) > m.z || abs(d.y) > m.z || dot(d, d) < m2.y * m2.y) return uvDst;
+    // A round map (m2.z) is turned inside its disc only, a square one inside its square.
+    bool outside = m2.z > 0.5 ? dot(d, d) > m.z * m.z : (abs(d.x) > m.z || abs(d.y) > m.z);
+    if (outside || dot(d, d) < m2.y * m2.y) return uvDst;
     float c = cos(m2.x), s = sin(m2.x);
     vec2 src = m.xy + vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
     // Turned past the map's edge (its corners): there is no picture there. Mirror the picture back in
@@ -592,6 +606,40 @@ vec2 minimapUv(vec2 uvDst, bool fromB) {
     vec2 q = src - m.xy;
     q = sign(q) * (m.z - abs(m.z - abs(q)));
     return (m.xy + q) / size;
+}
+
+// What this source shows at output pixel uvDst in the GUI (px), and where the world behind it is read (guiUv):
+// the turned minimap picture inside the minimap's box. With the map's own picture (MAPLAYER), only the picture
+// turns: where something else is drawn over the map (controller hints, other mods' widgets) it stays where it
+// was drawn, and the map under it comes from the clean picture, not from what the real frame shows there.
+void guiPixel(vec2 uvDst, bool fromB, sampler2D finalTex, out vec2 guiUv, out vec3 px) {
+    guiUv = minimapUv(uvDst, fromB);
+    px = texture(finalTex, guiUv).rgb;
+#ifdef MAPLAYER
+    if (guiUv != uvDst) {
+        vec4 r = fromB ? LayerB : LayerA;
+        if (r.z > 0.5) {
+            vec2 size = 1.0 / Params2.zw;
+            vec2 here = (uvDst * size - r.xy) / r.zw;
+            vec2 turned = (guiUv * size - r.xy) / r.zw;
+            if (all(greaterThanEqual(min(here, turned), vec2(0.0))) && all(lessThan(max(here, turned), vec2(1.0)))) {
+#ifdef INTERPOLATE
+                vec4 over = fromB ? textureLod(PicB, here, 0.0) : textureLod(PicA, here, 0.0);
+                vec4 clean = fromB ? textureLod(PicB, turned, 0.0) : textureLod(PicA, turned, 0.0);
+#else
+                vec4 over = textureLod(PicA, here, 0.0);
+                vec4 clean = textureLod(PicA, turned, 0.0);
+#endif
+                if (over.a > 0.75) {
+                    guiUv = uvDst;
+                    px = texture(finalTex, uvDst).rgb;
+                } else if (clean.a < 0.25 || clean.a > 0.75) {
+                    px = clean.rgb;
+                }
+            }
+        }
+    }
+#endif
 }
 
 Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand, sampler2D finalTex,
@@ -603,8 +651,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
-    vec2 guiUv = minimapUv(uvDst, fromB);
-    vec3 finalPx = texture(finalTex, guiUv).rgb;
+    vec2 guiUv;
+    vec3 finalPx;
+    guiPixel(uvDst, fromB, finalTex, guiUv, finalPx);
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
     bool lyric = false;
@@ -791,8 +840,10 @@ bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, ve
     bool vacated;
     vec2 lyricFrom;
     if (lyricAt(uvDst, finalTex, world, fromB, lyricFrom, vacated)) return true;
-    vec2 guiUv = minimapUv(uvDst, fromB);
-    vec3 diff = abs(texture(finalTex, guiUv).rgb - texture(world, guiUv).rgb);
+    vec2 guiUv;
+    vec3 guiPx;
+    guiPixel(uvDst, fromB, finalTex, guiUv, guiPx);
+    vec3 diff = abs(guiPx - texture(world, guiUv).rgb);
     if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
     vec2 m = texture(mask, uvDst).rg;
