@@ -66,7 +66,7 @@ public final class FrameGenConfig {
     public boolean debugFrameLog = false;
     public boolean debugOpticalFlow = false;
     public boolean opticalFlow = true;
-    public boolean entityRotation = false;
+    public boolean entityRotation = true;
     // Off until CompatAuto turns them on (autoCompat) or the player does; configs from before that existed
     // keep what they had (see load()).
     public boolean xaeroMinimapRotation = false;
@@ -152,7 +152,7 @@ public final class FrameGenConfig {
                                     frames, so generated frames also follow what depth alone cannot (limbs,
                                     particles, water, animated textures). NVIDIA RTX on Vulkan uses its optical
                                     flow hardware; other GPUs measure it with shaders (experimental).
-            entityRotation          (experimental) interpolated mode: generated frames also turn moving mobs
+            entityRotation          interpolated mode: generated frames also turn moving mobs
                                     with their body rotation, not only move them (head and limbs are not
                                     followed). Uses the game's own body rotation, so it works with model mods.
             autoCompat              the first time a mod VFrameGen has smooth-motion support for is found (Kangetsu
