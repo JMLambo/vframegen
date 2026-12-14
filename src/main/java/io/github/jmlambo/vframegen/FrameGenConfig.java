@@ -77,7 +77,7 @@ public final class FrameGenConfig {
     /** Mods CompatAuto has already dealt with (comma separated), so it runs once per mod and never overrides the player later. */
     public String announcedCompat = "";
     // EXPERIMENT: detect world-anchored HUD of any mod from the GUI layers (no per-mod hook). Off.
-    public boolean autoHudMotion = false;
+    public boolean autoHudMotion = true;
     public boolean thirdPersonSmartLockBox = true;
     public boolean debugStatsLog = false;
     public boolean debugPacingLog = false;
@@ -168,9 +168,9 @@ public final class FrameGenConfig {
             overlayApiMotion        with other HUD mods that ask VFrameGen (through its overlay API) to keep their
                                     in-world labels moving: generated frames move them with the camera (otherwise
                                     they step at the real frame rate). Does not affect Kangetsu or Xaero above.
-            autoHudMotion           (experimental) frame generation finds in-world HUD of any mod on its own, by
-                                    watching what follows the camera, and moves it smoothly (otherwise it steps
-                                    at the real frame rate). Off by default.
+            autoHudMotion           frame generation finds in-world HUD of any mod on its own, by watching what
+                                    follows the camera, and moves it smoothly (otherwise it steps at the real
+                                    frame rate). On by default.
             xaeroWaypointMotion     with Xaero's Minimap: generated frames move the waypoint labels drawn in the world
                                     (icon, name, distance) with the camera (otherwise they step at the real frame rate).
             thirdPersonSmartLockBox third person: the area around your player where its pixels are kept still is wide
