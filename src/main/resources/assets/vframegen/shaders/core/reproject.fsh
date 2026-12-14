@@ -64,7 +64,8 @@ layout(std140) uniform FrameGen {
                      // z: World is the temporal upscaler's image (read with Catmull-Rom),
                      // w: autoHudMotion on (any mod's world-anchored HUD is found and moved)
     // Xaero's rotating minimap, per source: centre and half size (output pixels, y up; w: on), then
-    // the turn to the output frame (radians) and the radius at its centre (player arrow) kept still.
+    // the turn to the output frame (radians), the radius at its centre (player arrow) kept still and, in z,
+    // 1 for a round map (turned inside its disc, not its square).
     vec4 MapA;
     vec4 MapA2;
     vec4 MapB;
@@ -595,7 +596,9 @@ vec2 minimapUv(vec2 uvDst, bool fromB) {
     vec4 m2 = fromB ? MapB2 : MapA2;
     vec2 size = 1.0 / Params2.zw;
     vec2 d = uvDst * size - m.xy;
-    if (abs(d.x) > m.z || abs(d.y) > m.z || dot(d, d) < m2.y * m2.y) return uvDst;
+    // A round map (m2.z) is turned inside its disc only, a square one inside its square.
+    bool outside = m2.z > 0.5 ? dot(d, d) > m.z * m.z : (abs(d.x) > m.z || abs(d.y) > m.z);
+    if (outside || dot(d, d) < m2.y * m2.y) return uvDst;
     float c = cos(m2.x), s = sin(m2.x);
     vec2 src = m.xy + vec2(d.x * c + d.y * s, -d.x * s + d.y * c);
     // Turned past the map's edge (its corners): there is no picture there. Mirror the picture back in

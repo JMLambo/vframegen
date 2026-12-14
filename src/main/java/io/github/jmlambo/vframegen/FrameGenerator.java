@@ -1727,7 +1727,7 @@ public final class FrameGenerator {
         float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
         float half = box * 0.5f * gs - minimapFrameInsetPx(m);
         float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstCamYaw - s.camYaw));
-        ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, 0f, 0f);
+        ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, m[10], 0f);
     }
 
     /**
