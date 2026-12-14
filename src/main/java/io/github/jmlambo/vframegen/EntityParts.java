@@ -14,7 +14,7 @@ import org.joml.Matrix4f;
  */
 public final class EntityParts {
     /** Parts kept per frame (all entities together). */
-    public static final int MAX = 192;
+    public static final int MAX = 384;
 
     /** The entity whose model is being drawn now: its drawn position, or NaN when none. */
     private static double ownerX = Double.NaN, ownerY, ownerZ;
