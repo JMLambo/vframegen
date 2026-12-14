@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- **Fix**: with Xaero's Minimap, waypoint names in the world glide smoothly again when you turn the camera, instead of jumping between real frames. The latest Xaero changed how it places those labels, and VFrameGen was looking for them in the wrong spot.
 - **New (experimental, off by default)**: "Move any mod's world labels (experimental)". Some mods draw names, lyrics or markers on your screen at a spot in the world. Normally those only move on real frames, so they look choppy when you turn the camera. With this switch on, VFrameGen finds them by itself, from any mod, and slides them smoothly with the camera. It adds a small cost while you move.
 - It can still get things wrong: a message that fades in while you turn fast can smear for a moment, and labels that change every frame, glow faintly over bright scenes, or sit inside some shader packs' effects will just move on real frames like before. Wide text near the edge of the screen, or text with repeated letters, can also come out slightly garbled on generated frames while you turn fast.
 - **New**: the first time VFrameGen finds a mod it can keep smooth (Kangetsu Lyrics, Xaero's Minimap, or other HUD mods), it now turns on that mod's smooth-motion setting for you and shows a small message about it, once. If you switch one off yourself, it stays off.
@@ -11,6 +10,7 @@
 - **New**: other HUD mods can now ask VFrameGen to keep their in-world labels moving smoothly with the camera, so they don't smear in generated frames.
 - New setting "Move other mods' world labels smoothly" (on by default). It only shows up when another mod uses this. Turn it off to keep those labels as they were.
 - Kangetsu Lyrics uses this now. It looks exactly the same as before.
+- **Fix**: with Xaero's Minimap, waypoint names in the world glide smoothly again when you turn the camera, instead of jumping between real frames. The latest Xaero changed how it places those labels, and VFrameGen was looking for them in the wrong spot.
 
 ## 1.0.0-beta.14
 
