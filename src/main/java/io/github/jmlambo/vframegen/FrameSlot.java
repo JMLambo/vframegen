@@ -120,7 +120,7 @@ final class FrameSlot {
         try {
             GpuDevice device = RenderSystem.getDevice();
             mapLayer = device.createTexture("VFrameGen " + name + " minimap picture",
-                    GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+                    GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
             mapLayerView = device.createTextureView(mapLayer);
             return true;
         } catch (RuntimeException e) {

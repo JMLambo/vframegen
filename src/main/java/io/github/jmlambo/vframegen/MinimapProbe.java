@@ -64,7 +64,7 @@ final class MinimapProbe {
         try {
             float x = m[0] + (int) (20f * m[5]), y = m[1] + (int) (5f * m[5]);
             float box = m[2] - x - (int) (20f * m[5]);
-            float half = (box * 0.5f - 4.5f * m[5]) * gs;
+            float half = box * 0.5f * gs - FrameGenerator.minimapFrameInsetPx(m);
             float cx = (x + box * 0.5f) * gs, cyDown = (y + box * 0.5f) * gs;
             int side = SIDE;
             // The square sits a little below the middle: all of it, with a pixel of margin, must be inside the picture.
