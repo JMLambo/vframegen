@@ -65,7 +65,17 @@ final class FrameSlot {
     boolean ownTagPending;
     /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
     boolean hasMinimap;
-    final float[] minimap = new float[10];
+    final float[] minimap = new float[11];
+    /**
+     * Xaero's minimap picture with nothing over it (XaeroMinimapLayer), one texel per screen pixel of its rectangle:
+     * rgb the picture, a 0 as it shows / 1 something drawn over it / 0.5 not the picture. mapRect: lower left corner
+     * (pixels, y up) and size of that rectangle on screen.
+     */
+    GpuTexture mapLayer;
+    GpuTextureView mapLayerView;
+    boolean hasMapLayer;
+    final float[] mapRect = new float[4];
+
     /** Camera.yRot of this frame (what Xaero's minimap turns with). */
     float camYaw;
     /** GUI scale the minimap was laid out with. */
@@ -100,6 +110,32 @@ final class FrameSlot {
             VFrameGen.LOGGER.warn("Could not allocate the depth for the own-body lock; it stays off", e);
             return false;
         }
+    }
+
+    /** The minimap layer texture, made (or remade) at w x h. False if it cannot be. */
+    boolean ensureMapLayer(int w, int h) {
+        if (mapLayer != null && mapLayer.getWidth(0) == w && mapLayer.getHeight(0) == h) return true;
+        closeMapLayer();
+        if (w < 1 || h < 1 || w > 4096 || h > 4096) return false;
+        try {
+            GpuDevice device = RenderSystem.getDevice();
+            mapLayer = device.createTexture("VFrameGen " + name + " minimap picture",
+                    GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+            mapLayerView = device.createTextureView(mapLayer);
+            return true;
+        } catch (RuntimeException e) {
+            closeMapLayer();
+            VFrameGen.LOGGER.warn("Could not allocate the minimap picture texture; the minimap is turned with what is over it", e);
+            return false;
+        }
+    }
+
+    private void closeMapLayer() {
+        hasMapLayer = false;
+        if (mapLayerView != null) mapLayerView.close();
+        if (mapLayer != null) mapLayer.close();
+        mapLayerView = null;
+        mapLayer = null;
     }
 
     FrameSlot(String name) {
@@ -142,6 +178,7 @@ final class FrameSlot {
     }
 
     void release() {
+        closeMapLayer();
         for (GpuTextureView v : new GpuTextureView[]{worldView, noHandView, finalView, depthView, handDepthView, maskView, terrainDepthView, fixedMaskView, fullDepthView}) {
             if (v != null) v.close();
         }
