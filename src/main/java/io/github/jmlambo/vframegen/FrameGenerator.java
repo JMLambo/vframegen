@@ -2355,6 +2355,9 @@ public final class FrameGenerator {
     /** What the measured picture size below belongs to: the minimap's layout and the GUI scale (0 = none yet). */
     private long mapHalfKey;
     private float mapHalf;
+    private float mapInsetMin;
+    private int mapMeasures;
+    private int mapMeasureWait;
     private boolean mapMeasuring;
 
     private static long mapKey(float[] m, int gs) {
@@ -2364,49 +2367,79 @@ public final class FrameGenerator {
     }
 
     /**
-     * Measures how far the minimap picture really reaches (the texels of the layer that are not marked "not the
-     * picture"), so the turned region ends at its edge at any minimap scale, frame style or shape, instead of at
-     * a fixed inset from the box. Reads the layer back once per layout (not every frame). Until it is known, or
-     * if it is not a plausible size, the old inset is used.
+     * Measures where the minimap picture really starts inside Xaero's frame, so the turned region ends at the
+     * frame's inner edge at any minimap scale, frame style or shape, instead of a fixed inset from the box.
+     * Xaero draws the frame into the same picture, so it is told apart by structure: the frame is the same on
+     * every row (or column) near the middle, the map is not. Counting from the outer edge inward, the frame is
+     * the run of columns that do not change across a few middle rows (and the same for rows, from all four
+     * sides). A map that happens to be flat at its edge can only make the run longer, so the measurement
+     * is repeated a few times and the shortest is kept; the cap keeps a flat map from cutting far in.
+     * Until it is known, or if it is not plausible, the old inset is used.
      */
     private void measureMapBounds(CommandEncoder encoder, FrameSlot c, float[] m, int gs, int w, int h) {
         long key = mapKey(m, gs);
-        if (key == mapHalfKey || mapMeasuring) return;
+        if (mapMeasuring) return;
+        if (key != mapHalfKey) {
+            mapMeasures = 0;
+            mapMeasureWait = 0;
+        } else if (mapMeasures >= 12 || ++mapMeasureWait < 20) {
+            return;
+        }
+        mapMeasureWait = 0;
         GpuBuffer buffer = null;
         try {
             GpuDevice device = RenderSystem.getDevice();
             buffer = device.createBuffer(() -> "VFrameGen minimap picture size", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, (long) w * h * 4);
             GpuBuffer queued = buffer;
             float x = m[0] + (int) (20f * m[5]), box = m[2] - x - (int) (20f * m[5]);
-            float expected = box * gs;
+            float oldHalf = (box * 0.5f - 4.5f * m[5]) * gs;
+            float cap = 6f * m[5] * gs;
             mapMeasuring = true;
             encoder.copyTextureToBuffer(c.mapLayer, queued, 0, () -> {
                 try (GpuBufferSlice.MappedView view = queued.map(true, false)) {
                     ByteBuffer d = view.data();
-                    int minX = w, maxX = -1, minY = h, maxY = -1, base = d.position();
-                    for (int yy = 0; yy < h; yy++) {
-                        for (int xx = 0; xx < w; xx++) {
-                            int a = d.get(base + (yy * w + xx) * 4 + 3) & 0xFF;
-                            // Flag 0 (alpha about 0): the final frame shows exactly the clean picture there, so it is
-                            // the map itself. 1 is something drawn over it (the frame, icons) and 0.5 is not the picture.
-                            if (a < 64) {
-                                if (xx < minX) minX = xx;
-                                if (xx > maxX) maxX = xx;
-                                if (yy < minY) minY = yy;
-                                if (yy > maxY) maxY = yy;
+                    int base = d.position();
+                    int cx = w / 2, cy = h / 2;
+                    int win = Math.max(2, Math.min(w, h) / 70);
+                    // Horizontal: outer edge = first/last texel (on the middle row) that is not "not the picture".
+                    float inset = Float.MAX_VALUE, outerHalf = 0;
+                    for (int axis = 0; axis < 2; axis++) {
+                        int len = axis == 0 ? w : h, mid = axis == 0 ? cx : cy, across = axis == 0 ? h : w;
+                        int cross = axis == 0 ? cy : cx;
+                        int lo = -1, hi = -1;
+                        for (int i = 0; i < len; i++) {
+                            if (alphaAt(d, base, w, axis, i, cross) != 128) {
+                                if (lo < 0) lo = i;
+                                hi = i;
                             }
                         }
+                        if (lo < 0) return; // nothing drawn yet: measure again later
+                        outerHalf = axis == 0 ? (hi - lo + 1) * 0.5f : Math.min(outerHalf, (hi - lo + 1) * 0.5f);
+                        for (int side = 0; side < 2; side++) {
+                            int run = 0;
+                            for (int k = 0; k < len; k++) {
+                                int i = side == 0 ? lo + k : hi - k;
+                                if (i < 0 || i >= len || (side == 0 ? i >= mid : i <= mid)) break;
+                                int ref = pixelAt(d, base, w, axis, i, cross);
+                                boolean same = true;
+                                for (int o = -win; o <= win && same; o++) {
+                                    int cc = cross + o;
+                                    if (cc < 0 || cc >= across) continue;
+                                    same = nearPixel(pixelAt(d, base, w, axis, i, cc), ref);
+                                }
+                                if (!same) break;
+                                run++;
+                            }
+                            inset = Math.min(inset, run);
+                        }
                     }
-                    float side = Math.min(maxX - minX + 1, maxY - minY + 1);
-                    // Plausible: from 60% of the box up to the old inset plus 4 GUI units a side (the frame is
-                    // never part of the map). Otherwise the old inset stays.
-                    float old = (box * 0.5f - 4.5f * m[5]) * gs * 2f;
-                    if (maxX < 0) return; // nothing drawn yet: measure again next frame
-                    if (side >= expected * 0.6f && side <= old + 8f * m[5] * gs) {
-                        mapHalf = side * 0.5f;
-                    } else {
-                        mapHalf = old * 0.5f;
-                    }
+                    inset = Math.min(inset, cap);
+                    float half = outerHalf - inset;
+                    if (mapMeasures == 0 || inset < mapInsetMin) mapInsetMin = inset;
+                    half = outerHalf - mapInsetMin;
+                    mapMeasures++;
+                    // Plausible: not more than 25% off the old estimate. Otherwise the old inset stays.
+                    mapHalf = half > 0 && half <= oldHalf * 1.25f && half >= oldHalf * 0.8f ? half : oldHalf;
                     mapHalfKey = key;
                 } catch (RuntimeException e) {
                     mapHalfKey = 0;
@@ -2420,6 +2453,26 @@ public final class FrameGenerator {
             mapMeasuring = false;
             if (buffer != null) buffer.close();
         }
+    }
+
+    /** Texel (i along the axis, j across it) of the layer readback: axis 0 is x, axis 1 is y. */
+    private static int pixelAt(ByteBuffer d, int base, int w, int axis, int i, int j) {
+        int x = axis == 0 ? i : j, y = axis == 0 ? j : i;
+        return d.getInt(base + (y * w + x) * 4);
+    }
+
+    /** Same colour give or take a few levels (the frame has small notches), same alpha. */
+    private static boolean nearPixel(int a, int b) {
+        // Bytes in memory order: r, g, b, a (little endian int: r is the lowest byte).
+        for (int sh = 0; sh < 24; sh += 8) {
+            if (Math.abs(((a >>> sh) & 0xFF) - ((b >>> sh) & 0xFF)) > 8) return false;
+        }
+        return (a >>> 24) == (b >>> 24);
+    }
+
+    private static int alphaAt(ByteBuffer d, int base, int w, int axis, int i, int j) {
+        int x = axis == 0 ? i : j, y = axis == 0 ? j : i;
+        return d.get(base + (y * w + x) * 4 + 3) & 0xFF;
     }
 
     private RenderPipeline mapLayerPipeline;
