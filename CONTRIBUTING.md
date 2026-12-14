@@ -53,5 +53,6 @@ required, so a solo maintainer can still merge their own pull requests.
 | Settings | `FrameGenConfig.java`, `ConfigScreen.java`, `lang/en_us.json` |
 | Debug tools | `DebugCapture.java`, `StallProbe.java` |
 
-By contributing you agree that your contribution is licensed under the MIT License, like the rest
-of the project.
+By contributing you agree to section 8 of the [VFrameGen Community License](LICENSE): your change is
+published as part of VFrameGen under that license, you keep the copyright of what you wrote, and you
+are credited for it. (Versions up to 1.0.0-beta.14 were MIT; nothing in them changes.)
