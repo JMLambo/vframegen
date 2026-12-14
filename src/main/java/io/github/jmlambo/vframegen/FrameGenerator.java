@@ -6,6 +6,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
 import com.mojang.renderpearl.api.commands.RenderPass;
@@ -1718,7 +1719,8 @@ public final class FrameGenerator {
         // The picture inside the box's frame: the frame takes 4.5 * minimap scale off each side (measured at
         // scale 2: box 75 GUI units, picture 114 px wide at GUI scale 2). Taking only 2.5 included the frame's own
         // ring, which then turned with the map.
-        float half = (box * 0.5f - 4.5f * m[5]) * gs;
+        // The picture's measured half size (measureMapBounds); the fixed frame inset only until it is known.
+        float half = mapHalfKey == mapKey(m, s.guiScale) ? mapHalf : (box * 0.5f - 4.5f * m[5]) * gs;
         float turn = (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(dstCamYaw - s.camYaw));
         ub.putVec4(cx, height - cyDown, half, 1f).putVec4(turn, 3f * m[5] * gs, 0f, 0f);
     }
@@ -2350,6 +2352,71 @@ public final class FrameGenerator {
     private RenderPipeline fixedMaskPipeline;
     private GpuBuffer fixedMaskUbo;
 
+    /** What the measured picture size below belongs to: the minimap's layout and the GUI scale (0 = none yet). */
+    private long mapHalfKey;
+    private float mapHalf;
+    private boolean mapMeasuring;
+
+    private static long mapKey(float[] m, int gs) {
+        long k = 17;
+        for (int i : new int[] {0, 1, 2, 3, 5}) k = k * 31 + Float.floatToIntBits(m[i]);
+        return (k * 31 + gs) | 1L;
+    }
+
+    /**
+     * Measures how far the minimap picture really reaches (the texels of the layer that are not marked "not the
+     * picture"), so the turned region ends at its edge at any minimap scale, frame style or shape, instead of at
+     * a fixed inset from the box. Reads the layer back once per layout (not every frame). Until it is known, or
+     * if it is not a plausible size, the old inset is used.
+     */
+    private void measureMapBounds(CommandEncoder encoder, FrameSlot c, float[] m, int gs, int w, int h) {
+        long key = mapKey(m, gs);
+        if (key == mapHalfKey || mapMeasuring) return;
+        GpuBuffer buffer = null;
+        try {
+            GpuDevice device = RenderSystem.getDevice();
+            buffer = device.createBuffer(() -> "VFrameGen minimap picture size", GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_COPY_DST, (long) w * h * 4);
+            GpuBuffer queued = buffer;
+            float x = m[0] + (int) (20f * m[5]), box = m[2] - x - (int) (20f * m[5]);
+            float expected = box * gs;
+            encoder.copyTextureToBuffer(c.mapLayer, queued, 0L, 0);
+            mapMeasuring = true;
+            RenderSystem.queueFencedTask(() -> {
+                try (GpuBufferSlice.MappedView view = queued.map(true, false)) {
+                    ByteBuffer d = view.data();
+                    int minX = w, maxX = -1, minY = h, maxY = -1, base = d.position();
+                    for (int yy = 0; yy < h; yy++) {
+                        for (int xx = 0; xx < w; xx++) {
+                            int a = d.get(base + (yy * w + xx) * 4 + 3) & 0xFF;
+                            // 0.5 (about 128) is "not the picture"; 0 and 1 are the picture.
+                            if (a < 96 || a > 160) {
+                                if (xx < minX) minX = xx;
+                                if (xx > maxX) maxX = xx;
+                                if (yy < minY) minY = yy;
+                                if (yy > maxY) maxY = yy;
+                            }
+                        }
+                    }
+                    float side = Math.min(maxX - minX + 1, maxY - minY + 1);
+                    // Plausible: between 60% and 100% of the box. Otherwise (nothing drawn yet) try again.
+                    if (maxX >= 0 && side >= expected * 0.6f && side <= expected + 1f) {
+                        mapHalf = side * 0.5f;
+                        mapHalfKey = key;
+                    }
+                } catch (RuntimeException e) {
+                    mapHalfKey = 0;
+                } finally {
+                    queued.close();
+                    mapMeasuring = false;
+                }
+            });
+            buffer = null;
+        } catch (RuntimeException e) {
+            mapMeasuring = false;
+            if (buffer != null) buffer.close();
+        }
+    }
+
     private RenderPipeline mapLayerPipeline;
     private GpuBuffer mapLayerUbo;
     private boolean mapLayerFailed;
@@ -2403,6 +2470,7 @@ public final class FrameGenerator {
                 pass.setUniform("LayerParams", mapLayerUbo);
                 pass.draw(3, 1, 0, 0);
             }
+            measureMapBounds(encoder, c, m, gs, w, h);
             c.mapRect[0] = left;
             c.mapRect[1] = bottom;
             c.mapRect[2] = w;
