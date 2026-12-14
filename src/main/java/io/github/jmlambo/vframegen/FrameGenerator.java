@@ -2387,8 +2387,9 @@ public final class FrameGenerator {
                     for (int yy = 0; yy < h; yy++) {
                         for (int xx = 0; xx < w; xx++) {
                             int a = d.get(base + (yy * w + xx) * 4 + 3) & 0xFF;
-                            // 0.5 (about 128) is "not the picture"; 0 and 1 are the picture.
-                            if (a < 96 || a > 160) {
+                            // Flag 0 (alpha about 0): the final frame shows exactly the clean picture there, so it is
+                            // the map itself. 1 is something drawn over it (the frame, icons) and 0.5 is not the picture.
+                            if (a < 64) {
                                 if (xx < minX) minX = xx;
                                 if (xx > maxX) maxX = xx;
                                 if (yy < minY) minY = yy;
@@ -2397,11 +2398,16 @@ public final class FrameGenerator {
                         }
                     }
                     float side = Math.min(maxX - minX + 1, maxY - minY + 1);
-                    // Plausible: between 60% and 100% of the box. Otherwise (nothing drawn yet) try again.
-                    if (maxX >= 0 && side >= expected * 0.6f && side <= expected + 1f) {
+                    // Plausible: from 60% of the box up to the old inset plus 4 GUI units a side (the frame is
+                    // never part of the map). Otherwise the old inset stays.
+                    float old = (box * 0.5f - 4.5f * m[5]) * gs * 2f;
+                    if (maxX < 0) return; // nothing drawn yet: measure again next frame
+                    if (side >= expected * 0.6f && side <= old + 8f * m[5] * gs) {
                         mapHalf = side * 0.5f;
-                        mapHalfKey = key;
+                    } else {
+                        mapHalf = old * 0.5f;
                     }
+                    mapHalfKey = key;
                 } catch (RuntimeException e) {
                     mapHalfKey = 0;
                 } finally {
