@@ -152,7 +152,7 @@ public final class FrameGenConfig {
                                     frames, so generated frames also follow what depth alone cannot (limbs,
                                     particles, water, animated textures). NVIDIA RTX on Vulkan uses its optical
                                     flow hardware; other GPUs measure it with shaders (experimental).
-            entityRotation          (experimental) interpolated mode: generated frames also turn moving mobs
+            entityRotation          (experimental, off by default) interpolated mode: generated frames also turn moving mobs
                                     with their body rotation, not only move them (head and limbs are not
                                     followed). Uses the game's own body rotation, so it works with model mods.
             autoCompat              the first time a mod VFrameGen has smooth-motion support for is found (Kangetsu

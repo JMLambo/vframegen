@@ -1764,8 +1764,11 @@ public final class FrameGenerator {
                 // ...a waypoint label of Xaero's Minimap (ids below the lyric lines' range): fixed size on screen.
                 boolean label = src.entityIds[i] < -0x40000000;
                 // Body rotation too (setting entityRotation, experimental): it turns the mob as well.
-                float turn = VFrameGen.config().entityRotation && !lyric
-                        ? (float) Math.toRadians(net.minecraft.util.Mth.wrapDegrees(other.entityYaw[j] - src.entityYaw[i])) : 0f;
+                // A turn of more than 90 degrees between two real frames is a snap (spawn, teleport, a mod
+                // resetting the body), not a motion to follow: it is left out instead of spinning the mob.
+                float turnDeg = net.minecraft.util.Mth.wrapDegrees(other.entityYaw[j] - src.entityYaw[i]);
+                float turn = VFrameGen.config().entityRotation && !lyric && Math.abs(turnDeg) <= 90f
+                        ? (float) Math.toRadians(turnDeg) : 0f;
                 double moved2 = dx * dx + dy * dy + dz * dz;
                 if ((!lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f) || moved2 > 64.0) continue; // still, or teleported
                 if (label && (Float.isNaN(src.entityRect[i * 4]) || other.entityCount == 0)) continue; // not drawn: left as it is
