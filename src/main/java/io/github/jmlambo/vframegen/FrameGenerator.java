@@ -94,6 +94,15 @@ public final class FrameGenerator {
     private GpuTexture outTex;
     private GpuTextureView outView;
     private GpuBuffer ubo;
+    /**
+     * The entities' model parts (reproject.fsh FrameGenPartsA0/A1/B0/B1): 8 vec4 per part, 128 parts to a
+     * block (16 KiB, the least an OpenGL driver must allow for one block), two blocks per source.
+     */
+    private final GpuBuffer[] partsUbo = new GpuBuffer[4];
+    private static final String[] PARTS_UNIFORMS = {"FrameGenPartsA0", "FrameGenPartsA1", "FrameGenPartsB0", "FrameGenPartsB1"};
+    private static final int PARTS_BLOCK_PARTS = 128;
+    private static final int PARTS_UBO_SIZE = PARTS_BLOCK_PARTS * 8 * 16;
+    private final ByteBuffer partsData = org.lwjgl.system.MemoryUtil.memAlloc(PARTS_UBO_SIZE).order(java.nio.ByteOrder.nativeOrder());
     private GpuBuffer maskUbo;
     private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 4 * 16;
     private RenderPipeline maskPipeline;
@@ -1544,6 +1553,7 @@ public final class FrameGenerator {
             }
             if (variant == 2) pass.setUniform("Upscaled", upView, nearest);
             pass.setUniform("FrameGen", ubo);
+            for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
             pass.draw(3, 1, 0, 0);
         }
     }
@@ -1636,13 +1646,20 @@ public final class FrameGenerator {
                     .putVec4(reversedZ ? 1f : 0f, zeroToOne ? 1f : 0f, 1f / width, 1f / height);
             putFlags(ub, a, shaderPack, useDepth, zeroToOne);
             putFlags(ub, bb, shaderPack, useDepth, zeroToOne);
-            ub.putVec4(t, 0f, 0f, 0f);
+            // y: "Follow mobs turning" (entityRotation) also keeps mobs in one piece (reproject.fsh, flowResidual).
+            ub.putVec4(t, cfg.entityRotation ? 1f : 0f, 0f, 0f);
             // Moving entities: only between two real frames (interpolated), where both positions are known.
             int countA = b != null ? putEntities(null, a, b, t, dstViewProjRot, dstPos) : 0;
             int countB = b != null ? putEntities(null, b, a, 1f - t, dstViewProjRot, dstPos) : 0;
             ub.putVec4(countA, countB, a.hasTerrainDepth ? 1f : 0f, (b != null ? b : a).hasTerrainDepth ? 1f : 0f);
+            boolean parts = cfg.entityRotation && b != null;
+            partsOut = parts ? partsA : null;
+            partsUsed = 0;
             putEntities(ub, a, b, t, dstViewProjRot, dstPos);
+            partsOut = parts ? partsB : null;
+            partsUsed = 0;
             putEntities(ub, b != null ? b : a, b != null ? a : null, 1f - t, dstViewProjRot, dstPos);
+            partsOut = null;
             flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
@@ -1662,6 +1679,12 @@ public final class FrameGenerator {
             putMapLayer(ub, bb);
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
+            // The parts (only the ones in use carry meaning; the rest are never read).
+            for (int k = 0; k < 4; k++) {
+                partsData.clear();
+                partsData.asFloatBuffer().put(k < 2 ? partsA : partsB, (k & 1) * PARTS_BLOCK_PARTS * 32, PARTS_BLOCK_PARTS * 32);
+                encoder.writeToBuffer(partsUbo[k].slice(), partsData);
+            }
         }
 
         GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
@@ -1872,7 +1895,10 @@ public final class FrameGenerator {
                     if (lyric) {
                         ub.putVec4(sx0, sy0, sx1, sy1);
                     } else {
-                        ub.putVec4(ox, oy, oz, 0f);
+                        // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole.
+                        int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f) : 0;
+                        ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : 0f);
+                        partsUsed += parts;
                     }
                 }
                 n++;
@@ -1883,6 +1909,114 @@ public final class FrameGenerator {
                 ub.putVec4(0f, 0f, 0f, 0f).putVec4(-1f, -1f, -1f, 0f).putVec4(0f, 0f, 0f, 0f).putVec4(2f, 2f, -1f, -1f)
                         .putVec4(0f, 0f, 0f, 0f);
             }
+        }
+        return n;
+    }
+
+    /**
+     * The model parts drawn this frame (EntityParts), given to the entities of c they were drawn for: an
+     * entity's model is drawn at the same position captureEntities took for it (both lerped with the
+     * frame's partial tick). Parts of models drawn for anything else (not in the list) are dropped.
+     */
+    private static void takeParts(FrameSlot c) {
+        int used = 0;
+        for (int i = 0; i < c.entityCount; i++) {
+            c.partStart[i] = used;
+            c.partCount[i] = 0;
+            double x = c.entityPos[i * 3], y = c.entityPos[i * 3 + 1], z = c.entityPos[i * 3 + 2];
+            int start = used;
+            for (int k = 0; k < EntityParts.count; k++) {
+                if (Math.abs(EntityParts.ownerPos[k * 3] - x) > 1.0e-3 || Math.abs(EntityParts.ownerPos[k * 3 + 1] - y) > 1.0e-3
+                        || Math.abs(EntityParts.ownerPos[k * 3 + 2] - z) > 1.0e-3) continue;
+                if (used >= FrameSlot.MAX_PARTS) { // not all of it fits: the entity moves as a whole
+                    used = start;
+                    break;
+                }
+                System.arraycopy(EntityParts.pose, k * 16, c.partPose, used * 16, 16);
+                System.arraycopy(EntityParts.box, k * 6, c.partBox, used * 6, 6);
+                used++;
+            }
+            c.partCount[i] = used - start;
+        }
+        EntityParts.reset();
+    }
+
+    /** Where putEntities writes the parts of the source it is given (8 vec4 per part), and how many it wrote. */
+    private float[] partsOut;
+    private int partsUsed;
+    private final float[] partsA = new float[FrameSlot.MAX_PARTS * 32], partsB = new float[FrameSlot.MAX_PARTS * 32];
+    private final Matrix4f pSrc = new Matrix4f(), pOther = new Matrix4f(), pInv = new Matrix4f(), pRel = new Matrix4f(), pOut = new Matrix4f();
+    private final org.joml.Quaternionf pRot = new org.joml.Quaternionf(), pNone = new org.joml.Quaternionf();
+    private final org.joml.Vector3f pPivot = new org.joml.Vector3f(), pMoved = new org.joml.Vector3f();
+    private final org.joml.Vector4f pRow = new org.joml.Vector4f();
+
+    /**
+     * Entity i of src (j of other): each part of its model, as 8 vec4 at part index first of out. Rows 0-2
+     * map a point (relative to src's camera) into the part's box, scaled to -1..1 (a little padding); rows
+     * 3-5 move a point of the part to where it is at the output frame, a fraction f of the way to other;
+     * then the moved part's rectangle on the output screen (uv) and its centre's screen motion, source to
+     * output (uv): the warp starts a search there, or a limb that swung away from the body is never found.
+     * The motion: the part's pivot moves in a straight line and the part turns about it (slerp), so a leg
+     * swings about its hip instead of sliding. Returns the parts written: 0 when the two frames' models do not match
+     * part for part (then the entity moves as a whole, as before).
+     */
+    private int putParts(float[] out, int first, FrameSlot src, int i, FrameSlot other, int j, float f) {
+        int n = src.partCount[i];
+        if (n == 0 || other.partCount[j] != n || first + n > FrameSlot.MAX_PARTS) return 0;
+        float cx = (float) (other.pos.x - src.pos.x), cy = (float) (other.pos.y - src.pos.y), cz = (float) (other.pos.z - src.pos.z);
+        for (int k = 0; k < n; k++) {
+            int ps = src.partStart[i] + k, po = other.partStart[j] + k;
+            pSrc.set(src.partPose, ps * 16);
+            // The other frame's pose, moved into src's camera-relative space.
+            pOther.set(other.partPose, po * 16);
+            pOther.m30(pOther.m30() + cx).m31(pOther.m31() + cy).m32(pOther.m32() + cz);
+            if (Math.abs(pSrc.determinant3x3()) < 1.0e-12f) return 0;
+            pSrc.invert(pInv);
+            // The whole step src -> other, a rigid motion (any mirroring in both poses cancels out).
+            pOther.mul(pInv, pRel);
+            pRel.getNormalizedRotation(pRot);
+            pSrc.getTranslation(pPivot);
+            pRel.transformPosition(pPivot, pMoved);
+            pNone.identity().slerp(pRot, f, pRot);
+            // Out = translate(pivot + f * (moved - pivot)) * rotate(rot^f) * translate(-pivot).
+            pOut.translation(pPivot.x + f * (pMoved.x - pPivot.x), pPivot.y + f * (pMoved.y - pPivot.y), pPivot.z + f * (pMoved.z - pPivot.z))
+                    .rotate(pRot).translate(-pPivot.x, -pPivot.y, -pPivot.z);
+            float[] b = src.partBox;
+            float pad = 0.04f;
+            float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad, hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad, hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad;
+            float mx = (b[ps * 6 + 3] + b[ps * 6]) * 0.5f, my = (b[ps * 6 + 4] + b[ps * 6 + 1]) * 0.5f, mz = (b[ps * 6 + 5] + b[ps * 6 + 2]) * 0.5f;
+            pInv.translateLocal(-mx, -my, -mz).scaleLocal(1f / hx, 1f / hy, 1f / hz);
+            int o = (first + k) * 32;
+            for (int r = 0; r < 3; r++) {
+                pInv.getRow(r, pRow);
+                out[o + r * 4] = pRow.x; out[o + r * 4 + 1] = pRow.y; out[o + r * 4 + 2] = pRow.z; out[o + r * 4 + 3] = pRow.w;
+                pOut.getRow(r, pRow);
+                out[o + 12 + r * 4] = pRow.x; out[o + 12 + r * 4 + 1] = pRow.y; out[o + 12 + r * 4 + 2] = pRow.z; out[o + 12 + r * 4 + 3] = pRow.w;
+            }
+            // Screen: the box's corners, posed in src, moved, on the output screen; the centre's motion.
+            float ux0 = 2f, uy0 = 2f, ux1 = -1f, uy1 = -1f, su = 0f, sv = 0f;
+            boolean front = true;
+            for (int c = 0; c < 9 && front; c++) {
+                float lx = c == 8 ? mx : (c & 1) == 0 ? b[ps * 6] : b[ps * 6 + 3];
+                float ly = c == 8 ? my : (c & 2) == 0 ? b[ps * 6 + 1] : b[ps * 6 + 4];
+                float lz = c == 8 ? mz : (c & 4) == 0 ? b[ps * 6 + 2] : b[ps * 6 + 5];
+                pSrc.transformPosition(lx, ly, lz, pPivot);
+                pOut.transformPosition(pPivot, pMoved);
+                org.joml.Vector4f cd = entDstViewProj.transform(entCorner.set(pMoved.x, pMoved.y, pMoved.z, 1f));
+                if (cd.w <= 1.0e-4f) { front = false; break; }
+                float u = cd.x / cd.w * 0.5f + 0.5f, v = cd.y / cd.w * 0.5f + 0.5f;
+                if (c < 8) {
+                    ux0 = Math.min(ux0, u); uy0 = Math.min(uy0, v); ux1 = Math.max(ux1, u); uy1 = Math.max(uy1, v);
+                } else {
+                    org.joml.Vector4f cs = entSrcViewProj.transform(entCs.set(pPivot.x, pPivot.y, pPivot.z, 1f));
+                    if (cs.w <= 1.0e-4f) { front = false; break; }
+                    su = u - (cs.x / cs.w * 0.5f + 0.5f);
+                    sv = v - (cs.y / cs.w * 0.5f + 0.5f);
+                }
+            }
+            if (!front) { ux0 = uy0 = 2f; ux1 = uy1 = -1f; su = sv = 0f; }
+            out[o + 24] = ux0; out[o + 25] = uy0; out[o + 26] = ux1; out[o + 27] = uy1;
+            out[o + 28] = su; out[o + 29] = sv; out[o + 30] = 0f; out[o + 31] = 0f;
         }
         return n;
     }
@@ -2031,6 +2165,7 @@ public final class FrameGenerator {
     /** The entities near the camera this frame, nearest first (FrameSlot.MAX_ENTITIES at most). */
     private void captureEntities(FrameSlot c, boolean firstPerson) {
         c.entityCount = 0;
+        java.util.Arrays.fill(c.partCount, 0);
         Minecraft mc = Minecraft.getInstance();
         captureOwnBody(c, mc, firstPerson);
         // Only interpolation uses them (low latency has no next frame to take motion from).
@@ -2103,6 +2238,7 @@ public final class FrameGenerator {
                     ? net.minecraft.util.Mth.rotLerp(pt, le.yBodyRotO, le.yBodyRot)
                     : net.minecraft.util.Mth.rotLerp(pt, e.yRotO, e.getYRot());
         }
+        takeParts(c);
         for (int k = 0; k < lyricLines; k++) {
             int i = c.entityCount++;
             c.entityIds[i] = lyricIds[k];
@@ -2569,6 +2705,7 @@ public final class FrameGenerator {
                 if (interpolate) layout.withUniform("PicB", UniformType.COMBINED_IMAGE_SAMPLER);
             }
             layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER);
+            for (String u : PARTS_UNIFORMS) layout.withUniform(u, UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
                     .withVertexShader("core/screentriangle")
@@ -3027,6 +3164,11 @@ public final class FrameGenerator {
         }
         if (ubo == null) {
             ubo = device.createBuffer(() -> "VFrameGen uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, UBO_SIZE);
+        }
+        if (partsUbo[0] == null) {
+            for (int k = 0; k < 4; k++) {
+                partsUbo[k] = device.createBuffer(() -> "VFrameGen entity parts", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, PARTS_UBO_SIZE);
+            }
         }
         if (maskUbo == null) {
             maskUbo = device.createBuffer(() -> "VFrameGen mask uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, MASK_UBO_SIZE);

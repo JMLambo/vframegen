@@ -34,6 +34,7 @@ public abstract class GameRendererMixin {
 
     @Inject(method = "renderLevel", at = @At("HEAD"), require = 0)
     private void vframegen$levelStart(CallbackInfo ci) {
+        io.github.jmlambo.vframegen.EntityParts.reset(); // what an uncaptured frame drew is dropped
         io.github.jmlambo.vframegen.TemporalUpscaler.beginLevel((GameRenderer) (Object) this);
     }
 

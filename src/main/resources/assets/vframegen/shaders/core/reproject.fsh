@@ -49,7 +49,7 @@ layout(std140) uniform FrameGen {
     vec4 Params2;  // x: reversed Z, y: depth range zero-to-one, z: 1/width, w: 1/height
     vec4 AFlags;   // x: hand buffer valid, y: near-depth hand lock, z: its depth threshold, w: use depth
     vec4 BFlags;
-    vec4 Mix;      // x: position between A (0) and B (1)
+    vec4 Mix;      // x: position between A (0) and B (1), y: mobs move with their body only (setting entityRotation)
     vec4 EntCount; // x: entities in A, y: in B, z/w: TerrainA/B valid
     // Per source, 32 x (box min (w: screen motion x), box max (w: y), motion to the output frame (w:
     // body turn, radians), screen rectangle in the output, position it turns about), relative to its camera.
@@ -75,6 +75,30 @@ layout(std140) uniform FrameGen {
     vec4 LayerA;
     vec4 LayerB;
 };
+
+// The parts of the moving entities' models (head, legs, body...), per source, 8 vec4 each: rows 0-2 map a
+// point (relative to the source camera) into the part's box, scaled to -1..1; rows 3-5 move it to where that
+// part is at the output frame; then the moved part's rectangle in the output (uv) and the screen motion of its
+// centre (xy, uv). An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
+// 128 parts per block (16 KiB, the least a driver must allow for one block), two blocks per source.
+layout(std140) uniform FrameGenPartsA0 {
+    vec4 PartA0[1024];
+};
+layout(std140) uniform FrameGenPartsA1 {
+    vec4 PartA1[1024];
+};
+layout(std140) uniform FrameGenPartsB0 {
+    vec4 PartB0[1024];
+};
+layout(std140) uniform FrameGenPartsB1 {
+    vec4 PartB1[1024];
+};
+
+// Row r (0-7) of part pk of a source.
+vec4 partRow(bool fromB, int pk, int r) {
+    int i = (pk & 127) * 8 + r;
+    return pk < 128 ? (fromB ? PartB0[i] : PartA0[i]) : (fromB ? PartB1[i] : PartA1[i]);
+}
 
 #ifdef MAPLAYER
 uniform sampler2D PicA; // rgb: the minimap's own picture, a: 0 as shown, 1 something drawn over it, 0.5 not the picture
@@ -104,6 +128,7 @@ struct Warp {
     bool hit;      // a real match for this pixel (not a fill, not off screen)
     vec3 still;    // this source's world at the output pixel, not warped
     bool entity;   // the match is on a moving entity
+    bool part;     // ...and on one of its model parts: moved with that part, in the pose of this frame
     bool flowed;   // optical flow moved the match (motion depth could not see)
 };
 
@@ -130,10 +155,13 @@ vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
 }
 
 // A point (relative to the source camera) inside a moving entity's box moves with it as well:
-// its root motion, and with entityRotation (experimental) its body turning about its position (w
-// of the motion, radians; 0 otherwise). Not the limbs or head, so it is the same for any model or
-// animation mod.
+// its root motion, and with entityRotation its body turning about its position (w of the motion,
+// radians; 0 otherwise). With entityRotation, a point on one of its model's parts (a leg, the head)
+// moves with that part instead: the game's own pose of it in both real frames.
+// Set by entityMotion: the last point it moved was on a model part.
+bool onPart = false;
 vec3 entityMotion(vec3 p, bool fromB, float k) {
+    onPart = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
         if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line: GUI, see lyricAt
@@ -141,7 +169,32 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
         if (all(greaterThanEqual(p, lo)) && all(lessThanEqual(p, hi))) {
             vec4 m = fromB ? EntB[i * 5 + 2] : EntA[i * 5 + 2];
-            vec3 pivot = fromB ? EntB[i * 5 + 4].xyz : EntA[i * 5 + 4].xyz;
+            vec4 pv = fromB ? EntB[i * 5 + 4] : EntA[i * 5 + 4];
+            vec3 pivot = pv.xyz;
+            // The model part this point is on (a leg, the head...): it moves with that part, which swings
+            // about its own joint. Where padded parts overlap (a leg at the hip), the one the point is
+            // deepest in. Not on any part (between them, or a model drawn some other way): the whole
+            // body's motion below.
+            if (pv.w > 0.5) {
+                int first = int(pv.w) / 256, count = int(pv.w) - first * 256;
+                vec4 p1 = vec4(p, 1.0);
+                int best = -1;
+                float bestDepth = 1.0;
+                for (int pk = first; pk < first + count; pk++) {
+                    vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
+                    float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
+                    if (depth <= bestDepth) {
+                        best = pk;
+                        bestDepth = depth;
+                    }
+                }
+                if (best >= 0) {
+                    vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
+                    onPart = true;
+                    // k scales the step linearly here (only the flow check uses k != 1).
+                    return (moved - p) * k;
+                }
+            }
             vec2 r = p.xz - pivot.xz;
             // k scales the step (1: to the output frame; 1 / frac: the whole step to the other
             // frame), the angle as well as the translation (a turn is not linear in its angle).
@@ -215,6 +268,12 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // Last, as the dearest test (5 depth reads). Entities keep it at their edges: their limbs are
     // what the flow is for.
     if (!byEntity && flowBlockOnDepthEdge(depthTex, uvSrc)) return vec2(0.0);
+    // The flow is one vector per 4x4 block, and a swinging leg or head is a few pixels wide: only some of
+    // its pixels got a usable vector, so the limb came apart in generated frames (pieces at the old pose,
+    // pieces moved, background pulled in). With "Follow mobs turning" on, the pixels a moving mob drew
+    // move with its body only (not what is around it in its padded box: water, particles keep their flow):
+    // the limb keeps its pose from the nearer real frame, in one piece.
+    if (Mix.y > 0.5 && byEntity && any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0)))) return vec2(0.0);
     return r;
 #endif
 }
@@ -659,6 +718,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.near = -1.0;
     w.hit = true;
     w.entity = false;
+    w.part = false;
     w.flowed = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
@@ -715,15 +775,27 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // Extra starting points: where a moving entity whose output rectangle covers this pixel
         // came from. Without them, an entity that moved farther than its own width is never found
         // (both other searches start on the background it left).
-        vec2 seeds[4];
+        vec2 seeds[8];
         int seedCount = 0;
         int ents = int(fromB ? EntCount.y : EntCount.x);
-        for (int e = 0; e < ents && seedCount < 4; e++) {
+        for (int e = 0; e < ents && seedCount < 8; e++) {
             if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
             if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
             seeds[seedCount++] = uvDst - motion;
+            // A limb that swung away from the body: also from where each part whose moved rectangle covers
+            // this pixel came from, when it moved differently from the body (by more than a pixel).
+            float pw = fromB ? EntB[e * 5 + 4].w : EntA[e * 5 + 4].w;
+            if (pw > 0.5) {
+                int first = int(pw) / 256, count = int(pw) - first * 256;
+                for (int pk = first; pk < first + count && seedCount < 8; pk++) {
+                    vec4 pr = partRow(fromB, pk, 6);
+                    if (uvDst.x < pr.x || uvDst.y < pr.y || uvDst.x > pr.z || uvDst.y > pr.w) continue;
+                    vec2 pm = partRow(fromB, pk, 7).xy;
+                    if (any(greaterThan(abs((pm - motion) / Params2.zw), vec2(1.0)))) seeds[seedCount++] = uvDst - pm;
+                }
+            }
         }
         for (int chain = skyBehind ? 1 : 0; chain < 2 + seedCount; chain++) {
             vec2 uv = chain == 0 ? skyUv : chain == 1 ? uvDst : seeds[chain - 2];
@@ -768,7 +840,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 w.flowed = abs(p.w) > 1.0e-12 && flowResidual(depthTex, clamp(uvSrc, 0.0, 1.0), p.xyz / p.w,
                         drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB), fromB) != vec2(0.0);
 #endif
+                onPart = false;
                 w.entity = abs(p.w) > 1.0e-12 && drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB) && any(notEqual(entityMotion(p.xyz / p.w, fromB, 1.0), vec3(0.0)));
+                w.part = w.entity && onPart;
             }
         }
         w.near = haveHit ? bestHitNear : bestMissNear;
@@ -931,9 +1005,11 @@ void main() {
         reason = p.flowed ? R_FLOW : p.reason;
     } else {
         Warp o = useB ? warpA(uvDst) : warpB(uvDst);
-        if (o.hit && !o.entity) {
-            // (Not a moving entity from the other frame: its limbs are in another pose there, and
-            // filling from it showed both sets of legs.)
+        if (o.hit && (!o.entity || o.part)) {
+            // (Not a moving entity from the other frame, unless it is moved part by part: otherwise its
+            // limbs are in another pose there, and filling from it showed both sets of legs. A mob that
+            // moves part by part is in the output's pose from either frame, so this brings back what the
+            // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.)
             color = o.color;
             reason = o.reason;
         } else {
