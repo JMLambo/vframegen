@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/JMLambo/vframegen/actions/workflows/build.yml"><img src="https://github.com/JMLambo/vframegen/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://github.com/JMLambo/vframegen/releases"><img src="https://img.shields.io/github/v/release/JMLambo/vframegen?include_prereleases&label=release" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-VFrameGen%20Community-blue.svg" alt="License: VFrameGen Community License"></a>
 </p>
 
 Frame generation for Minecraft **26.3** (Fabric) that works on the **Vulkan** renderer, as well as
@@ -398,7 +398,36 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE). The edge-adaptive upscaler is based on AMD FidelityFX Super Resolution 1.0
+VFrameGen uses the [VFrameGen Community License](LICENSE) (plain language, one page). The short
+version:
+
+- **Free to use.** Play with it, put it in your streams, videos, servers and modpacks.
+- **Open to developers.** You can read, fork, change and learn from the source, send fixes back,
+  and reuse parts of the code in your own projects, even under another license.
+- **Credit is required** when you publish or share VFrameGen or code from it:
+  "Based on VFrameGen by JMLambo - https://github.com/JMLambo/vframegen".
+- **Built files only from the official pages.** Please don't upload the jar to other websites,
+  mirrors or mod lists; share the link instead. A modpack may list VFrameGen, but should point to the
+  official pages. A real fork with its own name and credit can publish its own builds anywhere.
+
+This is a "source-available" license, not an OSI-approved open-source license, and this summary is
+not legal advice; the [LICENSE](LICENSE) text is what counts.
+
+**Older versions.** Everything released up to and including 1.0.0-beta.14 was published under the MIT
+License and stays MIT, for everyone who already has it (the text is kept in
+[LICENSE-MIT-1.0.0-beta.14.txt](LICENSE-MIT-1.0.0-beta.14.txt)). The new license applies to releases
+after that.
+
+### Official downloads
+
+- [GitHub Releases](https://github.com/JMLambo/vframegen/releases)
+- [CurseForge](https://www.curseforge.com/minecraft/mc-mods/vframegen)
+
+Anywhere else is not an official download of VFrameGen.
+
+### Third-party parts
+
+The edge-adaptive upscaler is based on AMD FidelityFX Super Resolution 1.0
 (MIT, © Advanced Micro Devices, Inc.); its notice is in the shader files. SMAA is the reference
 implementation by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego
-Gutierrez (MIT); its notice is in `shaders/include/smaa.glsl`.
+Gutierrez (MIT); its notice is in `shaders/include/smaa.glsl`. Those parts keep their own licenses.
