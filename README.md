@@ -25,7 +25,7 @@ VFrameGen doesn't rely on any proprietary hardware features. Every GPU gets the 
 they work a bit differently on each one. For example, optical flow uses the dedicated hardware on NVIDIA RTX
 cards and a shader version on other GPUs (see [How it works](#how-it-works)).
 
-> **Status: beta** (current version: 1.0.0-beta.14). All planned features are in and it works well on the setups it was tested on
+> **Status: beta** (current version: 1.0.0-beta.15). All planned features are in and it works well on the setups it was tested on
 > (see [Tested with](#tested-with)). Expect rough edges on other hardware and mod combinations, and
 > please [report them](https://github.com/JMLambo/vframegen/issues/new/choose).
 
