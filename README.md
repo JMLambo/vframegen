@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/JMLambo/vframegen/actions/workflows/build.yml"><img src="https://github.com/JMLambo/vframegen/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <a href="https://github.com/JMLambo/vframegen/releases"><img src="https://img.shields.io/github/v/release/JMLambo/vframegen?include_prereleases&label=release" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-VFrameGen%20Community-blue.svg" alt="License: VFrameGen Community License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL%202.0-blue.svg" alt="License: MPL-2.0"></a>
 </p>
 
 Frame generation for Minecraft **26.3** (Fabric) that works on the **Vulkan** renderer, as well as
@@ -398,32 +398,30 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-VFrameGen uses the [VFrameGen Community License](LICENSE) (plain language, one page). The short
-version:
+VFrameGen is open source under the [Mozilla Public License 2.0](LICENSE) (MPL-2.0). The short
+version, which is not legal advice (the [LICENSE](LICENSE) text is what counts):
 
 - **Free to use.** Play with it, put it in your streams, videos, servers and modpacks.
-- **Open to developers.** You can read, fork, change and learn from the source, send fixes back,
-  and reuse parts of the code in your own projects, even under another license.
-- **Credit is required** when you publish or share VFrameGen or code from it:
-  "Based on VFrameGen by JMLambo - https://github.com/JMLambo/vframegen".
-- **Built files only from the official pages.** Please don't upload the jar to other websites,
-  mirrors or mod lists; share the link instead. A modpack may list VFrameGen, but should point to the
-  official pages. A real fork with its own name and credit can publish its own builds anywhere.
+- **Open to developers.** You can read, fork, change and learn from the source, and share builds
+  of it, including your own changed ones.
+- **Share changes to VFrameGen's own files.** If you share a version where you changed VFrameGen's
+  files, those changed files stay under MPL-2.0 and their source must be available. You can still
+  combine VFrameGen with your own code under any license, as long as your own files are separate.
+- **Credit stays.** Keep the copyright notices and the license text with the code.
 
-This is a "source-available" license, not an OSI-approved open-source license, and this summary is
-not legal advice; the [LICENSE](LICENSE) text is what counts.
-
-**Older versions.** Everything released up to and including 1.0.0-beta.14 was published under the MIT
-License and stays MIT, for everyone who already has it (the text is kept in
-[LICENSE-MIT-1.0.0-beta.14.txt](LICENSE-MIT-1.0.0-beta.14.txt)). The new license applies to releases
-after that.
+**Older versions.** Up to and including 1.0.0-beta.14 VFrameGen was published under the MIT License
+(text in [LICENSE-MIT-1.0.0-beta.14.txt](LICENSE-MIT-1.0.0-beta.14.txt)), and 1.0.0-beta.15 under the
+VFrameGen Community License (text in
+[LICENSE-Community-1.0.0-beta.15.txt](LICENSE-Community-1.0.0-beta.15.txt)). Those releases stay
+under the license they came with, for everyone who already has them. The next release after
+1.0.0-beta.15 uses MPL-2.0.
 
 ### Official downloads
 
 - [GitHub Releases](https://github.com/JMLambo/vframegen/releases)
 - [CurseForge](https://www.curseforge.com/minecraft/mc-mods/vframegen)
 
-Anywhere else is not an official download of VFrameGen.
+These are the places the author publishes builds to; builds from elsewhere are not made by the author.
 
 ### Third-party parts
 

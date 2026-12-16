@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **New license**: I changed my mind about the license. The VFrameGen Community License from 1.0.0-beta.15 is gone, and VFrameGen is now properly open source under the Mozilla Public License 2.0 (MPL-2.0). Playing with it, making your own changes and sharing them is all fine, and the old rule about only downloading from the official pages no longer applies. If you share a changed version, the files you changed stay open under the same license. Earlier versions keep the license they were released with.
+
 ## 1.0.0-beta.15
 
 - **New license**: from this release on, VFrameGen uses the VFrameGen Community License instead of MIT. It is short and written in plain words. You can still play with it, read and change the code, make your own fork and reuse parts of it in your own projects. What is new: you must credit the original ("Based on VFrameGen by JMLambo") when you share it or reuse its code, and the mod itself may only be downloaded from the official pages (GitHub Releases and CurseForge), not from other websites. Every version up to 1.0.0-beta.14 was released under MIT and stays MIT for good.
