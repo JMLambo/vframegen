@@ -2687,7 +2687,9 @@ public final class FrameGenerator {
         return useShaderFlow() ? ShaderFlow.forPair(a.noHand, b.noHand) : OpticalFlow.forPair(a.noHand, b.noHand);
     }
     private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, boolean flowTex, boolean mapLayer) {
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
+        boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -2714,6 +2716,7 @@ public final class FrameGenerator {
                     .withColorTargetState(new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
             if (interpolate) builder.withShaderDefine("INTERPOLATE");
+            if (autoHud) builder.withShaderDefine("AUTOHUD");
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
             if (mapLayer) builder.withShaderDefine("MAPLAYER");
             if (variant == 1) builder.withShaderDefine("LOWRES");
