@@ -2045,7 +2045,8 @@ public final class FrameGenerator {
     }
 
     private final java.util.HashMap<Integer, PadCache> padCache = new java.util.HashMap<>();
-    private net.minecraft.world.level.Level padCacheLevel;
+    // (Weak: this must not keep a world in memory after you leave it.)
+    private java.lang.ref.WeakReference<net.minecraft.world.level.Level> padCacheLevel = new java.lang.ref.WeakReference<>(null);
     /** A cached pad is looked up again after this many game ticks (a block placed next to a mob that stands still). */
     private static final long PAD_CACHE_TICKS = 10;
 
@@ -2055,9 +2056,9 @@ public final class FrameGenerator {
      * frame with a few dozen mobs around. A mob that has not moved keeps the result for half a second.
      */
     private double[] sidePads(Minecraft mc, net.minecraft.world.entity.Entity e, net.minecraft.world.phys.AABB world) {
-        if (padCacheLevel != mc.level || padCache.size() > 1024) {
+        if (padCacheLevel.get() != mc.level || padCache.size() > 1024) {
             padCache.clear();
-            padCacheLevel = mc.level;
+            padCacheLevel = new java.lang.ref.WeakReference<>(mc.level);
         }
         long now = mc.level.getGameTime();
         PadCache c = padCache.computeIfAbsent(e.getId(), k -> new PadCache());
