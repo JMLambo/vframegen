@@ -2037,6 +2037,42 @@ public final class FrameGenerator {
 
     private static final double ENTITY_SIDE_PAD = 0.3;
 
+    /** The four side pads of an entity (west, north, east, south) found while it stood at this hitbox. */
+    private static final class PadCache {
+        net.minecraft.world.phys.AABB box;
+        long tick;
+        final double[] pads = new double[4];
+    }
+
+    private final java.util.HashMap<Integer, PadCache> padCache = new java.util.HashMap<>();
+    // (Weak: this must not keep a world in memory after you leave it.)
+    private java.lang.ref.WeakReference<net.minecraft.world.level.Level> padCacheLevel = new java.lang.ref.WeakReference<>(null);
+    /** A cached pad is looked up again after this many game ticks (a block placed next to a mob that stands still). */
+    private static final long PAD_CACHE_TICKS = 10;
+
+    /**
+     * The side pads (see sidePad) of an entity. Looking them up asks the level for the blocks around the
+     * entity, four times, for every nearby mob on every real frame: that was about half a millisecond a
+     * frame with a few dozen mobs around. A mob that has not moved keeps the result for half a second.
+     */
+    private double[] sidePads(Minecraft mc, net.minecraft.world.entity.Entity e, net.minecraft.world.phys.AABB world) {
+        if (padCacheLevel.get() != mc.level || padCache.size() > 1024) {
+            padCache.clear();
+            padCacheLevel = new java.lang.ref.WeakReference<>(mc.level);
+        }
+        long now = mc.level.getGameTime();
+        PadCache c = padCache.computeIfAbsent(e.getId(), k -> new PadCache());
+        if (c.box == null || !c.box.equals(world) || now - c.tick >= PAD_CACHE_TICKS || now < c.tick) {
+            c.pads[0] = sidePad(mc, e, world, 0, -1);
+            c.pads[1] = sidePad(mc, e, world, 2, -1);
+            c.pads[2] = sidePad(mc, e, world, 0, 1);
+            c.pads[3] = sidePad(mc, e, world, 2, 1);
+            c.box = world;
+            c.tick = now;
+        }
+        return c.pads;
+    }
+
     /**
      * How far an entity's box may reach past its hitbox on one side (axis 0 = x, 2 = z; dir -1 or
      * 1): ENTITY_SIDE_PAD, or less when a block is nearer, stopping just short of its face.
@@ -2214,9 +2250,10 @@ public final class FrameGenerator {
             // it (flicker).
             net.minecraft.world.phys.AABB world = e.getBoundingBox();
             net.minecraft.world.phys.AABB hit = world.move(-e.getX(), -e.getY(), -e.getZ());
+            double[] pads = sidePads(mc, e, world);
             net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(
-                    hit.minX - sidePad(mc, e, world, 0, -1), hit.minY + 0.02, hit.minZ - sidePad(mc, e, world, 2, -1),
-                    hit.maxX + sidePad(mc, e, world, 0, 1), hit.maxY + 0.35, hit.maxZ + sidePad(mc, e, world, 2, 1));
+                    hit.minX - pads[0], hit.minY + 0.02, hit.minZ - pads[1],
+                    hit.maxX + pads[2], hit.maxY + 0.35, hit.maxZ + pads[3]);
             int i = c.entityCount++;
             c.entityIds[i] = e.getId();
             c.entityPos[i * 3] = px;
