@@ -2,11 +2,16 @@
 
 ## Unreleased
 
-- **Fixed**: on OpenGL in low latency mode, adaptive could barely add any generated frames, for example about 100 shown instead of 230. It treated the time the game spends waiting for your graphics card as a cost of each generated frame. That wait happens anyway, so it is not counted any more.
-- **Fix**: on OpenGL, turning frame generation on no longer drops your real frame rate so much. In beta.15 the extra frames got far more expensive to make (about 15 times as much GPU time on an RTX 4050 in interpolated mode), which cut real FPS by half or more and kept adaptive mode from getting anywhere near its target. They are cheap again: about the same as in beta.14 with "Move any mod's world labels" off, and still much cheaper than in beta.15 with it on.
-- **Faster**: with frame generation on, the game no longer spends about half a millisecond on every frame checking the blocks around each nearby mob. Mobs that stand still reuse the answer for half a second. It helps most with many mobs around and a slower CPU.
-- **Fixed**: Adaptive mode could drag your real frame rate to about half when you play with a heavy shader pack. It asked for too many generated frames because it forgot to count the short pauses used to space them out evenly. It now counts them, so your real frame rate stays close to what you get with frame generation off.
+## 1.0.0-beta.16
+
+This update is mostly about speed. If you use frame generation on OpenGL (the default on Minecraft 26.3), or with a shader pack, you should get a lot more frames per second than in beta.15.
+
+- **Much faster on OpenGL**: in beta.15, turning frame generation on could cut your real frame rate in half or more. The extra frames were far too costly to make (about 15 times more than before on an RTX 4050). They are cheap again, about the same as in beta.14, and still much cheaper than in beta.15 with "Move any mod's world labels" on.
+- **Low latency mode on OpenGL works properly again**: Adaptive mode could barely add any extra frames, for example about 100 shown instead of 230. It was counting the time the game spends waiting for your graphics card as a cost of each extra frame. That wait happens anyway, so it is not counted any more.
+- **Better with heavy shader packs**: Adaptive mode could drag your real frame rate down to about half. It asked for too many extra frames because it forgot the short pauses used to space them out evenly. It counts them now, so your real frame rate stays close to what you get with frame generation off.
+- **A little faster with many mobs**: the game no longer spends about half a millisecond on every frame checking the blocks around each nearby mob. Mobs that stand still reuse the answer for half a second. It helps most with lots of mobs around and a slower processor.
 - **New license**: I changed my mind about the license. The VFrameGen Community License from 1.0.0-beta.15 is gone, and VFrameGen is now properly open source under the Mozilla Public License 2.0 (MPL-2.0). Playing with it, making your own changes and sharing them is all fine, and the old rule about only downloading from the official pages no longer applies. If you share a changed version, the files you changed stay open under the same license. Earlier versions keep the license they were released with.
+- **Minecraft 26.4.1**: the 26.4 download also works on Minecraft 26.4.1.
 
 ## 1.0.0-beta.15
 

@@ -148,6 +148,18 @@ jobs:
             jq -c '.' types.json | head -c 4000
             exit 1
           fi
+          # The 26.4 jar also runs on 26.4.1 (fabric.mod.json allows >=26.4 <26.5), so tag that too.
+          # Only when CurseForge already lists it; otherwise the file is tagged 26.4 alone.
+          if [ "${mc}" = "26.4" ]; then
+            extra=$(jq -c --slurpfile types types.json '
+              ($types[0] | map({key: (.id | tostring), value: .slug}) | from_entries) as $slug
+              | [ .[] | select(.name == "26.4.1" and ($slug[.gameVersionTypeID | tostring] // "" | startswith("minecraft"))) ] | max_by(.id) | .id' versions.json)
+            if [ "${extra}" != "null" ] && [ -n "${extra}" ]; then
+              ids=$(echo "${ids}" | jq -c ". + [${extra}]")
+            else
+              echo "::warning::CurseForge has no 26.4.1 game version yet; tagging 26.4 only"
+            fi
+          fi
           echo "CurseForge tags: ${ids}"
 
           metadata=$(jq -n \
