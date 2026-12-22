@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed**: on OpenGL in low latency mode, adaptive could barely add any generated frames, for example about 100 shown instead of 230. It treated the time the game spends waiting for your graphics card as a cost of each generated frame. That wait happens anyway, so it is not counted any more.
 - **Fix**: on OpenGL, turning frame generation on no longer drops your real frame rate so much. In beta.15 the extra frames got far more expensive to make (about 15 times as much GPU time on an RTX 4050 in interpolated mode), which cut real FPS by half or more and kept adaptive mode from getting anywhere near its target. They are cheap again: about the same as in beta.14 with "Move any mod's world labels" off, and still much cheaper than in beta.15 with it on.
 - **Faster**: with frame generation on, the game no longer spends about half a millisecond on every frame checking the blocks around each nearby mob. Mobs that stand still reuse the answer for half a second. It helps most with many mobs around and a slower CPU.
 - **Fixed**: Adaptive mode could drag your real frame rate to about half when you play with a heavy shader pack. It asked for too many generated frames because it forgot to count the short pauses used to space them out evenly. It now counts them, so your real frame rate stays close to what you get with frame generation off.

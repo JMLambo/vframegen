@@ -838,7 +838,8 @@ public final class FrameGenerator {
         // Signalled when the GPU has finished this loop's submission (the real frame and its blit).
         if (realFence != null) realFence.close();
         realFence = null;
-        if (v != null && active() && interpolated()) {
+        // (Low latency mode without a present thread has the next loop wait for it: generateLowLatency.)
+        if (v != null && active() && (interpolated() || !presentThreadActive())) {
             try {
                 realFence = RenderSystem.getDevice().createCommandEncoder().createFence();
             } catch (RuntimeException ignored) {
@@ -1413,6 +1414,14 @@ public final class FrameGenerator {
                 long waited = waitUntil(lastRealPresentNs + (long) (emaLoopNs * f), budget);
                 budget -= waited;
                 paceWaitedNs += waited;
+            }
+            if (k == 1 && !presentThread && !queue && realFence != null) {
+                // Where the GPU is the limit, handing the first generated frame over blocks until the GPU has
+                // finished the last real frame. That wait is not the generated frame's cost (the next real
+                // frame waits for it just the same), and counted as one it made adaptive mode think a
+                // frame under 1 ms cost about 10 ms: 25 generated frames a second where 75% of the real
+                // frame rate allows many more. Wait here, uncounted, so the hand-over below times only itself.
+                realFence.awaitCompletion(Math.min(loopNs, 50_000_000L));
             }
             dstPos = new Vector3d(a.pos).lerp(curPos, f);
             q0.slerp(q1, (float) f, q2);
