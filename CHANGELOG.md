@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix**: on OpenGL, turning frame generation on no longer drops your real frame rate so much. In beta.15 the extra frames got far more expensive to make (about 15 times as much GPU time on an RTX 4050 in interpolated mode), which cut real FPS by half or more and kept adaptive mode from getting anywhere near its target. They are cheap again: about the same as in beta.14 with "Move any mod's world labels" off, and still much cheaper than in beta.15 with it on.
 - **New license**: I changed my mind about the license. The VFrameGen Community License from 1.0.0-beta.15 is gone, and VFrameGen is now properly open source under the Mozilla Public License 2.0 (MPL-2.0). Playing with it, making your own changes and sharing them is all fine, and the old rule about only downloading from the official pages no longer applies. If you share a changed version, the files you changed stay open under the same license. Earlier versions keep the license they were released with.
 
 ## 1.0.0-beta.15
