@@ -398,7 +398,9 @@ bool staticHud(vec2 uv, bool strict) {
 #endif
 }
 
-#ifdef INTERPOLATE
+// AUTOHUD is defined only while autoHudMotion is on (FrameGenerator.pipeline): this code is large, and
+// even when never reached it slowed the whole shader, for every pixel, on some OpenGL drivers.
+#if defined(INTERPOLATE) && defined(AUTOHUD)
 // EXPERIMENT (autoHudMotion): world-anchored HUD from any mod, found from the two real GUI layers alone.
 // The GUI layer of a frame is what the final image adds to the world (final - world). A label fixed to a
 // place in the world moves on screen like the far world does (a rotation: no depth needed), so the same
@@ -432,25 +434,28 @@ float guiPatchDiff(vec2 uvA, vec2 uvB, out float e) {
 
 // How far B - A at the same spot is from a share of the world's change there (0 = HUD that stays put).
 float staticResidual(vec2 uv) {
+    // (Two passes over the patch rather than arrays of its samples: local arrays this size made the
+    // whole shader slow on some OpenGL drivers, for every pixel, whether this ran or not.)
     float sfw = 0.0, sww = 0.0;
-    vec3 dF[25];
-    vec3 dW[25];
-    int n = 0;
     for (int y = -2; y <= 2; y++) {
         for (int x = -2; x <= 2; x++) {
             vec2 o = vec2(x, y) * 2.0 * Params2.zw;
-            dF[n] = texture(FinalB, uv + o).rgb - texture(FinalA, uv + o).rgb;
-            dW[n] = texture(WorldB, uv + o).rgb - texture(WorldA, uv + o).rgb;
-            sfw += dot(dF[n], dW[n]);
-            sww += dot(dW[n], dW[n]);
-            n++;
+            vec3 dF = texture(FinalB, uv + o).rgb - texture(FinalA, uv + o).rgb;
+            vec3 dW = texture(WorldB, uv + o).rgb - texture(WorldA, uv + o).rgb;
+            sfw += dot(dF, dW);
+            sww += dot(dW, dW);
         }
     }
     float k = sww > 1.0e-6 ? clamp(sfw / sww, 0.0, 1.0) : 0.0;
     float r = 0.0;
-    for (int i = 0; i < 25; i++) {
-        vec3 d = abs(dF[i] - k * dW[i]);
-        r += d.r + d.g + d.b;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            vec3 dF = texture(FinalB, uv + o).rgb - texture(FinalA, uv + o).rgb;
+            vec3 dW = texture(WorldB, uv + o).rgb - texture(WorldA, uv + o).rgb;
+            vec3 d = abs(dF - k * dW);
+            r += d.r + d.g + d.b;
+        }
     }
     return r / 75.0;
 }
@@ -459,25 +464,24 @@ float staticResidual(vec2 uv) {
 // a hovered slot): B's GUI layer is a share of A's at the same spot. Moved text leaves nothing (share 0).
 bool fadingHud(vec2 uv) {
     float sab = 0.0, saa = 0.0;
-    vec3 gA[25];
-    vec3 gB[25];
-    int n = 0;
     for (int y = -2; y <= 2; y++) {
         for (int x = -2; x <= 2; x++) {
             vec2 o = vec2(x, y) * 2.0 * Params2.zw;
-            gA[n] = guiLayerA(uv + o);
-            gB[n] = guiLayerB(uv + o);
-            sab += dot(gA[n], gB[n]);
-            saa += dot(gA[n], gA[n]);
-            n++;
+            vec3 gA = guiLayerA(uv + o);
+            vec3 gB = guiLayerB(uv + o);
+            sab += dot(gA, gB);
+            saa += dot(gA, gA);
         }
     }
     float c = saa > 1.0e-6 ? clamp(sab / saa, 0.0, 2.0) : 0.0;
     if (c < 0.25) return false;
     float r = 0.0;
-    for (int i = 0; i < 25; i++) {
-        vec3 d = abs(gB[i] - c * gA[i]);
-        r += d.r + d.g + d.b;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            vec2 o = vec2(x, y) * 2.0 * Params2.zw;
+            vec3 d = abs(guiLayerB(uv + o) - c * guiLayerA(uv + o));
+            r += d.r + d.g + d.b;
+        }
     }
     return r / 75.0 < 0.05;
 }
@@ -582,7 +586,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
     // Lines come last in the list (captureEntities): none without one in the last place. The common
     // case (no Kangetsu, or no lyrics shown) ends here, before any texture read.
     bool noLines = n == 0 || (fromB ? EntB[(n - 1) * 5 + 2].w : EntA[(n - 1) * 5 + 2].w) < 5.0;
-#ifdef INTERPOLATE
+#if defined(INTERPOLATE) && defined(AUTOHUD)
     // Not inside Xaero's turned minimap: that picture is turned in place by minimapUv, not moved like a label.
     if (noLines) return autoHud && !inMinimap(uvDst, fromB) && autoHudAt(uvDst, fromB, lyricFrom, vacated);
 #else
