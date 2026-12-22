@@ -151,12 +151,23 @@ public final class FrameGenerator {
     // while the GPU keeps up; when it is overloaded the hand-over waits for it, so this grows: the
     // copies, presents and other programs' GPU work (a screen recorder) the pass timer can't see.
     private double genWallAvgNs;
+    // Smoothed time per generated frame that pacing held the next real frame back at the start of a
+    // loop (0 for frames that went out during the limiter's sleep: that time was idle anyway). It
+    // delays the real frame as much as drawing does, so the budget counts it: left out, a heavy
+    // shader pack (no sleep to hide in, a long loop to wait in) took 65 real fps down to 30.
+    private double genHoldAvgNs;
 
     // Last time either cost average got a sample; the budget decays them when none comes (below).
     private long costSampleNs;
     // No single sample may be worth more than this: a bad timestamp or a one-off stall (a world
     // loading) must not push the budget to "no generated frames" for long.
     private static final long COST_SAMPLE_MAX_NS = 50_000_000L;
+
+    private void noteGenHold(long ns) {
+        ns = Math.min(ns, COST_SAMPLE_MAX_NS);
+        costSampleNs = System.nanoTime();
+        genHoldAvgNs = genHoldAvgNs <= 0 ? ns : genHoldAvgNs + (ns - genHoldAvgNs) * 0.05;
+    }
 
     private void noteGenWall(long ns) {
         ns = Math.min(ns, COST_SAMPLE_MAX_NS);
@@ -393,6 +404,7 @@ public final class FrameGenerator {
     private void resetAdaptiveBudget() {
         gpuPassAvgNs = 0;
         genWallAvgNs = 0;
+        genHoldAvgNs = 0;
         gpuPassStale = gpuTimers.size();
         dropCeiling = FrameGenConfig.ADAPTIVE_MAX_MULTIPLIER;
         adaptiveCarry = 0;
@@ -750,10 +762,14 @@ public final class FrameGenerator {
             // Not in this sleep: it goes out at the start of the next loop (judged there).
             if (!loopStart && due > until - 300_000L) return;
             if (!loopStart) minSlackMs = Math.min(minSlackMs, (until - due) / 1e6);
+            long held = 0;
             if (pace) {
                 // At the start of a loop, waiting holds the real frame back: only a little.
-                waitUntilAlways(loopStart ? Math.min(due, System.nanoTime() + interval / (2L * frames)) : due);
+                long w0 = System.nanoTime();
+                waitUntilAlways(loopStart ? Math.min(due, w0 + interval / (2L * frames)) : due);
+                if (loopStart) held = System.nanoTime() - w0;
             }
+            noteGenHold(held);
             // On time or not, wherever it went out: that is what the auto cap adapts to.
             long errNs = System.nanoTime() - due;
             if (errNs > -2_000_000L && errNs < 3_000_000L) fitCount++;
@@ -1153,7 +1169,7 @@ public final class FrameGenerator {
         // Without the GPU timer (timestamp queries unsupported) the cost is unknown: the hand-over
         // wait alone would undercount it, so no budget rather than a wrong one.
         if (gpuPassAvgNs <= 0 || adaptiveIntervalNs <= 0) return FrameGenConfig.ADAPTIVE_MAX_MULTIPLIER;
-        double cost = gpuPassAvgNs + Math.max(0, genWallAvgNs);
+        double cost = gpuPassAvgNs + Math.max(0, genWallAvgNs) + Math.max(0, genHoldAvgNs);
         return Math.clamp(1.0 + GPU_BUDGET_SHARE * adaptiveIntervalNs / cost, 1.0, FrameGenConfig.ADAPTIVE_MAX_MULTIPLIER);
     }
 
@@ -1188,6 +1204,7 @@ public final class FrameGenerator {
         if (costSampleNs != 0 && System.nanoTime() - costSampleNs > 1_000_000_000L) {
             gpuPassAvgNs *= 0.98;
             genWallAvgNs *= 0.98;
+            genHoldAvgNs *= 0.98;
         }
         double most = adaptiveCeiling();
         if (intervalNs > 0 && intervalNs < 250_000_000L) {
