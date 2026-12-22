@@ -1421,7 +1421,11 @@ public final class FrameGenerator {
                 // frame waits for it just the same), and counted as one it made adaptive mode think a
                 // frame under 1 ms cost about 10 ms: 25 generated frames a second where 75% of the real
                 // frame rate allows many more. Wait here, uncounted, so the hand-over below times only itself.
-                realFence.awaitCompletion(Math.min(loopNs, 50_000_000L));
+                try {
+                    realFence.awaitCompletion(Math.min(loopNs, 50_000_000L));
+                } catch (RuntimeException ignored) {
+                    // (A fence that cannot be waited for only means this wait is counted, as before.)
+                }
             }
             dstPos = new Vector3d(a.pos).lerp(curPos, f);
             q0.slerp(q1, (float) f, q2);
