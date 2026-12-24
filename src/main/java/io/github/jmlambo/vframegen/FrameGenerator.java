@@ -201,6 +201,10 @@ public final class FrameGenerator {
     private boolean frameDrawnViewCaptured;
     /** The depth was taken before water and other translucents were drawn (captureOpaqueDepth). */
     private boolean frameOpaqueDepthCaptured;
+    /** The picture of the world was also kept before translucents were drawn (captureOpaqueDepth). */
+    private boolean frameOpaqueColorCaptured;
+    /** Off with -Dvframegen.noLayerDepth=true (to compare against the old behaviour). */
+    private static final boolean LAYER_DEPTH = !Boolean.getBoolean("vframegen.noLayerDepth");
     /** The depth was also taken before entities were drawn (captureTerrainDepth). */
     private boolean frameTerrainDepthCaptured;
     private boolean frameOwnBodyDrawn;
@@ -493,6 +497,7 @@ public final class FrameGenerator {
         frameDrawnViewCaptured = false;
         frameWorldDepthCaptured = false;
         frameOpaqueDepthCaptured = false;
+        frameOpaqueColorCaptured = false;
         frameTerrainDepthCaptured = false;
         frameOwnBodyDrawn = false;
         NameTags.beginFrame();
@@ -3064,6 +3069,12 @@ public final class FrameGenerator {
         FrameSlot c = prepare(gr);
         if (c == null) return;
         frameOpaqueDepthCaptured = copy(gr.mainRenderTarget().getDepthTexture(), c.depth);
+        // Also the picture of the opaque world: with the finished one it tells which surfaces of translucent blocks
+        // are what is seen there (layerDepth).
+        frameOpaqueColorCaptured = false;
+        if (frameOpaqueDepthCaptured && LAYER_DEPTH && !Compat.aetheriumShadersActive() && c.ensureLayers()) {
+            frameOpaqueColorCaptured = copy(gr.mainRenderTarget().getColorTexture(), c.opaqueColor);
+        }
         if (Compat.aetheriumShadersActive()) {
             // Aetherium puts view bobbing and the hurt tilt into the camera's view instead of the
             // projection, and takes them out again before the held item: read it while it is in.
@@ -3107,6 +3118,10 @@ public final class FrameGenerator {
         // The own body (First-person Model) is not in the depth from before translucents.
         c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.ensureFullDepth() && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
+        // Everything drawn up to here, translucents included: with the opaque depth and picture
+        // from captureOpaqueDepth this makes the depth of the translucent blocks (layerDepth).
+        c.layerSources = frameOpaqueColorCaptured && frameWorldDepthCaptured && c.surfaceDepth != null
+                && copy(main.getDepthTexture(), c.surfaceDepth);
     }
 
     /**
@@ -3219,12 +3234,69 @@ public final class FrameGenerator {
         }
         ownTagRect(c);
         buildMask(c);
+        // After buildMask, which needs the depth as it is (the held item's lock, the own body's).
+        if (c.layerSources) layerDepth(c);
         // With a shader pack the depth buffer has the water surface in it (see captureOpaqueDepth);
         // Iris keeps the depth from before translucents. Taken after buildMask, which needs the
         // held item's depth (not in that copy); the mask keeps the item locked.
         if (Compat.irisShadersActive()) {
             GpuTexture opaque = Compat.irisDepthNoTranslucents();
             if (opaque != null) drawDepth(opaque, c);
+        }
+    }
+
+    private final RenderPipeline[] layerDepthPipeline = new RenderPipeline[2];
+    private boolean layerDepthFailed;
+
+    /**
+     * Translucent blocks and generated frames. The depth kept for a frame is the one from before translucents were
+     * drawn (captureOpaqueDepth), because the water surface in it moved what is seen through the water as if it were
+     * at the surface. But ice, stained glass and the like are not seen through: their own surface (its texture, a
+     * glass frame) is what is seen, and with the depth of whatever is behind it that surface moved with the
+     * background, so it tore into a speckled outline at its edges in generated frames.
+     * <p>
+     * So where a translucent surface is in front, the pixel is moved by the depth of the surface when the picture there
+     * is its detail, and by the depth behind it when the detail is the background's showing through (layerdepth.fsh
+     * tells them apart by comparing the picture with and without the translucents). The result replaces the opaque
+     * depth in the frame's slot.
+     */
+    private void layerDepth(FrameSlot c) {
+        if (layerDepthFailed || c.surfaceDepthView == null) return;
+        try {
+            GpuDevice device = RenderSystem.getDevice();
+            boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
+            int variant = reversedZ ? 1 : 0;
+            if (layerDepthPipeline[variant] == null) {
+                BindGroupLayout.Builder layout = BindGroupLayout.builder();
+                for (String tex : new String[]{"OpaqueDepth", "SurfaceDepth", "ColorBefore", "ColorAfter"}) {
+                    layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+                }
+                RenderPipeline.Builder builder = RenderPipeline.builder()
+                        .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, reversedZ ? "pipeline/layerdepth_reversed" : "pipeline/layerdepth"))
+                        .withVertexShader("core/screentriangle")
+                        .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/layerdepth"))
+                        .withBindGroupLayout(layout.build())
+                        .withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true))
+                        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+                if (reversedZ) builder.withShaderDefine("REVERSED");
+                layerDepthPipeline[variant] = builder.build();
+            }
+            CommandEncoder encoder = device.createCommandEncoder();
+            // The pass writes the slot's own depth, so what it reads of that is a copy.
+            if (!copy(c.depth, c.opaqueDepth)) return;
+            GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen translucent block depth",
+                    net.minecraft.client.renderer.RenderPassLayouts.DEPTH_ONLY, c.depthView)) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(layerDepthPipeline[variant], pass.activeSubpass()));
+                pass.setUniform("OpaqueDepth", c.opaqueDepthView, nearest);
+                pass.setUniform("SurfaceDepth", c.surfaceDepthView, nearest);
+                pass.setUniform("ColorBefore", c.opaqueColorView, nearest);
+                pass.setUniform("ColorAfter", c.noHandView, nearest);
+                pass.draw(3, 1, 0, 0);
+            }
+        } catch (RuntimeException e) {
+            layerDepthFailed = true;
+            VFrameGen.LOGGER.warn("Could not make the depth of translucent blocks; they are moved by the depth behind them", e);
         }
     }
 
@@ -3318,6 +3390,7 @@ public final class FrameGenerator {
                 s.valid = false;
                 s.hasFinal = false;
                 s.hasFullDepth = false;
+                s.layerSources = false;
                 building = s;
                 return s;
             }
