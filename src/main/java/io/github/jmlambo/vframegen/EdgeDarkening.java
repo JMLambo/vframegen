@@ -1,7 +1,6 @@
 package io.github.jmlambo.vframegen;
 
 import com.mojang.blaze3d.buffers.Std140Builder;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -11,6 +10,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -108,10 +108,10 @@ final class EdgeDarkening {
                 for (String tex : new String[]{"WorldA", "WorldB", "DepthB", "MaskA", "MaskB"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
                 pipeline = RenderPipeline.builder()
                         .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/edgedarkening"))
-                        .withVertexShader("core/screentriangle")
+                        .withVertexShader("core/screenquad")
                         .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/edgedarkening"))
                         .withBindGroupLayout(layout.withUniform("EdgeProbe", UniformType.UNIFORM_BUFFER).build())
-                        .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
+                        .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL))
                         .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
                         .build();
             }
@@ -124,8 +124,8 @@ final class EdgeDarkening {
             }
             var linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
             var nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen edge darkening", Passes.color(targetView), targetView, Optional.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline, pass.activeSubpass()));
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen edge darkening", targetView, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
                 pass.setUniform("WorldA", a.worldView, linear);
                 pass.setUniform("WorldB", b.worldView, linear);
                 pass.setUniform("DepthB", b.depthView, nearest);
@@ -138,8 +138,7 @@ final class EdgeDarkening {
             GpuBuffer queued = buffer;
             int gen = generation;
             inFlight++;
-            encoder.copyTextureToBuffer(target, queued, 0L, 0);
-            RenderSystem.queueFencedTask(() -> finish(queued, gen));
+            encoder.copyTextureToBuffer(target, queued, 0, () -> finish(queued, gen), 0);
         } catch (RuntimeException e) {
             if (buffer != null && inFlight == 0) buffer.close();
             failed = true;
