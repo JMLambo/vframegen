@@ -3109,9 +3109,13 @@ public final class FrameGenerator {
     /** Right before the held item is drawn: the depth buffer still has the whole world in it. */
     public void captureWorldDepth(GameRenderer gr) {
         FrameSlot c = prepare(gr);
-        // Aetherium finishes the pack's image after the held item: both are taken in captureWorld.
-        if (c == null || Compat.aetheriumShadersActive()) return;
         RenderTarget main = gr.mainRenderTarget();
+        // Aetherium finishes the pack's image after the held item: both are taken in captureWorld.
+        if (c == null || Compat.aetheriumShadersActive()) {
+            if (beforeBlocksCaptured) fillAlpha(main, true);
+            beforeBlocksCaptured = false;
+            return;
+        }
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
         // The own body (First-person Model) is not in the depth from before translucents.
         c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.ensureFullDepth() && copy(main.getDepthTexture(), c.fullDepth);
@@ -3356,8 +3360,8 @@ public final class FrameGenerator {
             boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
             // At a render scale generated frames are built from the picture before the upscale, not the finished one.
             boolean scene = c.world.getWidth(0) == c.noHand.getWidth(0) && c.world.getHeight(0) == c.noHand.getHeight(0);
-            splitPass(c, c.layerView, false, reversedZ, "LAYER");
-            splitPass(c, c.noHandView, scene, reversedZ, scene ? "SCENE" : "BASE");
+            splitPass(c, c.layerView, scene, reversedZ, "LAYER");
+            splitPass(c, c.noHandView, scene, reversedZ, "BEHIND");
             c.layered = true;
         } catch (RuntimeException e) {
             layersFailed(c, e);
@@ -3367,8 +3371,10 @@ public final class FrameGenerator {
     private void splitPass(FrameSlot c, GpuTextureView to, boolean scene, boolean reversedZ, String define) {
         String[] textures = scene ? new String[]{"Before", "BeforeDepth", "After", "AfterDepth", "World", "Mask"}
                 : new String[]{"Before", "BeforeDepth", "After", "AfterDepth"};
-        RenderPipeline split = reversedZ ? layerPipeline("splitlayers", ColorTargetState.WRITE_ALL, textures, define, "REVERSED")
-                : layerPipeline("splitlayers", ColorTargetState.WRITE_ALL, textures, define);
+        java.util.List<String> defines = new java.util.ArrayList<>(java.util.List.of(define));
+        if (scene) defines.add("SCENE");
+        if (reversedZ) defines.add("REVERSED");
+        RenderPipeline split = layerPipeline("splitlayers", ColorTargetState.WRITE_ALL, textures, defines.toArray(new String[0]));
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "VFrameGen translucent blocks", Passes.color(to), to, Optional.empty())) {

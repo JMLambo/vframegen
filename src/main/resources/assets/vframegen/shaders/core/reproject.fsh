@@ -1269,7 +1269,8 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
     bool skyBehind = sky.z < 0.5;
     found = false;
     vec2 hit = uvDst, miss = skyBehind ? uvDst : sky.xy;
-    float hitNear = -2.0, lowNear = 2.0, missNear = 2.0;
+    float hitNear = -2.0, missNear = 2.0;
+    bool hitBlock = !useDepth;
     if (!useDepth) {
         found = !skyBehind;
         hit = sky.xy;
@@ -1282,6 +1283,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
             bool far = isSky(d);
             if (far && skyBehind) break;
             vec2 landed;
+            bool block = false;
             if (far) landed = uvDst + (uvc - sky.xy);
             else {
                 vec4 p = invViewProj * vec4(uvc * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
@@ -1289,7 +1291,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
                 vec3 pos = p.xyz / p.w;
                 // A mob in front of the blocks hides them where it is in the output. (The blocks themselves are in
                 // no mob, only sometimes in the padded box around one.)
-                bool block = texelFetch(layer, clamp(ivec2(uvc * vec2(size)), ivec2(0), size - 1), 0).a > 0.0;
+                block = texelFetch(layer, clamp(ivec2(uvc * vec2(size)), ivec2(0), size - 1), 0).a > 0.0;
                 if (!block && drawnByEntity(uvc, d, fromB)) pos += entityMotion(pos, fromB, 1.0);
                 vec4 clip = dstViewProj * vec4(pos, 1.0);
                 if (clip.w <= 1.0e-6) break;
@@ -1298,10 +1300,12 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
             float err = length((landed - uvDst) * screen);
             float near = far ? -1.0 : nearness(d);
             if (err < 1.0) {
-                lowNear = min(lowNear, near);
                 if (near > hitNear) {
                     hitNear = near;
-                    hit = uvc;
+                    // The rest of the way too: a match is up to a pixel off, and an edge read a fraction of a pixel
+                    // off here and not there came out as a second, faint line along it.
+                    hit = block ? uvc + uvDst - landed : uvc;
+                    hitBlock = block;
                     found = true;
                 }
             } else if (near < missNear) {
@@ -1315,8 +1319,8 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
     vec2 at = found ? hit : miss;
     if (offscreen(at)) found = false;
     at = clamp(at, 0.0, 1.0);
-    // At an edge between depths, not a mix of the two (see warp()).
-    if (!found || hitNear - lowNear > 1.0e-4) return texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
+    // Filtered on a block, so that its edges are smooth. What is no block has no layer, whatever is next to it.
+    if (!found || !hitBlock) return texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
     return textureLod(layer, at, 0.0);
 }
 
