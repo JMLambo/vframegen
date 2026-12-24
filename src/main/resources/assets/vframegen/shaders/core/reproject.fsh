@@ -35,6 +35,10 @@ uniform sampler2D TerrainB;
 uniform sampler2D FlowA;
 uniform sampler2D FlowB;
 #endif
+// Between two real frames the picture is drawn twice. FIRST: from the frame nearer in time alone, at every pixel.
+// The few that need more (the other frame, the memory, a guess) it leaves out, and marks in the depth buffer.
+// Then all of this, but the depth test lets only the marked pixels through. In one draw every pixel paid for code
+// that one in twenty runs.
 #ifdef MEMORY
 // The world behind the held item, remembered from earlier real frames, in A's camera (scenememory.fsh).
 uniform sampler2D Memory;
@@ -1132,19 +1136,29 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
 #endif
 }
 
-// Whether a source read here is the world and nothing of the held item.
-bool clean(sampler2D mask, vec2 uv, vec4 flags) {
-    vec4 m = texture(mask, uv);
-    return !(flags.x > 0.5 && m.r > 0.5) && !(flags.y > 0.5 && max(m.g, m.b) > 0.5);
+// Whether real frame A or B, read here, is the world and nothing of the held item. (These take which frame instead
+// of its textures, so that their code is in the shader once: every copy slowed all pixels, used or not.)
+bool clean(bool fromB, vec2 uv) {
+    vec4 m = fromB ? textureLod(MaskB, uv, 0.0) : textureLod(MaskA, uv, 0.0);
+    vec2 on = fromB ? BFlags.xy : AFlags.xy;
+    return !(on.x > 0.5 && m.r > 0.5) && !(on.y > 0.5 && max(m.g, m.b) > 0.5);
+}
+
+// The world at a clean spot, plainly filtered: it is only averaged.
+vec3 plainWorld(bool fromB, vec2 uv) {
+#ifdef LOWRES
+    if (Out.y > 0.5) return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
+#endif
+    return fromB ? textureLod(WorldB, uv, 0.0).rgb : textureLod(WorldA, uv, 0.0).rgb;
 }
 
 // Hidden behind the held item in this source and never seen: made up from the scenery around the item, the
 // nearest most. From a little past the item's edge, as deep as the spot is behind it but never far: scenery from
 // farther away showed as patches (snow in a gap with water all around). uv: the hidden spot. False: no clean
 // scenery near, or the item does not hide it (a spot behind a block's edge: the usual fill is better).
-bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags, vec2 uvDst, out vec3 color) {
+bool besideItem(bool fromB, vec2 uv, vec2 uvDst, out vec3 color) {
     color = vec3(0.0);
-    if (offscreen(uv) || clean(mask, uv, flags)) return false;
+    if (offscreen(uv) || clean(fromB, uv)) return false;
     float total = 0.0;
     for (int k = 0; k < 12; k++) {
         float angle = float(k) * 0.52359878;
@@ -1152,7 +1166,7 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
         float hidden = 0.0, d = 0.004;
         for (int i = 0; i < 20; i++) {
             if (offscreen(uv + dir * d)) break;
-            if (!clean(mask, uv + dir * d, flags)) {
+            if (!clean(fromB, uv + dir * d)) {
                 hidden = d;
                 d *= 1.25;
                 continue;
@@ -1160,7 +1174,7 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
             // Where the item's edge is, closer than the steps: they would show as bands.
             for (int j = 0; j < 4; j++) {
                 float mid = (hidden + d) * 0.5;
-                if (clean(mask, uv + dir * mid, flags)) d = mid; else hidden = mid;
+                if (clean(fromB, uv + dir * mid)) d = mid; else hidden = mid;
             }
             // Spread out more the farther away: one spot each drew streaks across the gap.
             vec2 side = vec2(-sin(angle) * Params2.z / Params2.w, cos(angle)) * d * 0.35;
@@ -1168,8 +1182,8 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
             for (int j = 0; j < 4; j++) {
                 float s = float(j) * 0.6666667 - 1.0;
                 vec2 from = uv + dir * (d + min(d, 0.015) * (1.0 + 1.5 * abs(s))) + side * s;
-                if (offscreen(from) || !clean(mask, from, flags)) continue;
-                color += moveDarkening(sceneColor(world, noHand, mask, from, flags), from, uvDst) * weight;
+                if (offscreen(from) || !clean(fromB, from)) continue;
+                color += moveDarkening(plainWorld(fromB, from), from, uvDst) * weight;
                 total += weight;
             }
             break;
@@ -1184,6 +1198,9 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
 
 void main() {
     vec2 uvDst = texCoord;
+#ifdef FIRST
+    gl_FragDepth = 0.0; // done; 1: marked
+#endif
 #ifdef COMPOSITE
     // GUI or held item in the frame that decides those (the one nearer in time): from it, at full
     // resolution. Everything else: the upscaled world (already tinted / debug-coloured).
@@ -1228,19 +1245,62 @@ void main() {
     bool pFixed = isFixed(p.reason);
     bool oFixed = useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)
                        : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true);
+    bool pClean = p.hit && !p.tainted;
+    color = p.color;
+    reason = p.reason;
+#ifdef SMOOTHEDGES
+    // First what the other frame has, then the memory (looked up in one place in the code: a second copy
+    // slowed every pixel), then what comes of them.
+    bool fixedSpot = pFixed || oFixed;
+    float e = fixedSpot ? 0.0 : pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
+    bool wantMemory = fixedSpot && !pFixed && !pClean && p.rest < 1.0;
+    bool missing = false, oOk = false, have = false, oKeep = false;
+    vec3 made = color, other = color;
+    int madeReason = reason, otherReason = reason;
+    float oe = 0.0;
+#ifdef FIRST
+    if (e > 0.0 || (fixedSpot && !pFixed && !pClean)) {
+        gl_FragDepth = 1.0;
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+#else
+    if (e > 0.0) {
+        Warp o = useB ? warpA(uvDst) : warpB(uvDst);
+        other = made = o.color;
+        otherReason = madeReason = o.reason;
+        // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
+        // limbs are in another pose there, and filling from it showed both sets of legs. A mob that
+        // moves part by part is in the output's pose from either frame, so this brings back what the
+        // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.
+        // Where the main frame's picture ends there is no mob of its own to double, and leaving the other's
+        // out stretched the last pixels into stripes: a limb a fraction of a step off is right by comparison.
+        oOk = o.hit && (!o.entity || o.part || pClean || offscreen(p.uv));
+        oKeep = p.hit && o.tainted;
+        have = oOk && !o.tainted;
+        // The other frame's picture ends as well, and past that neither has the spot: the same fade there.
+        oe = have && !pClean && !o.entity ? edgeBand(o.uv, uvDst, o.uv) : 0.0;
+        // Better than a smeared or made-up spot: the scenery remembered there, or made up from both sides
+        // of the item. (The memory has no mobs: do not fade one out into it.)
+        missing = oe > 0.0 || (!have && !(o.hit && !o.tainted) && !(pClean && p.entity));
+        // (The memory is in A's camera and ends where A does: at A's own edge it is only A again,
+        // and fading to that left the line where it was.)
+        wantMemory = missing && !(pClean ? !useB : oe > 0.0 && useB);
+    }
+#endif
+    vec3 seen = vec3(0.0);
+    bool remembered = wantMemory && memoryAt(uvDst, seen);
+#endif
     if (pFixed || oFixed) {
         // GUI or held item in either source: the source nearer in time decides the whole pixel
         // (its hand, its GUI, or its world there). Mixing would show both hand positions at once.
-        color = p.color;
-        reason = p.reason;
 #ifdef SMOOTHEDGES
-        vec3 seen;
-        if (!pFixed && (!p.hit || p.tainted) && p.rest < 1.0 && memoryAt(uvDst, seen)) {
+        if (remembered) {
             color = seen;
             reason = R_MEMORY;
         } else
 #endif
-        if (!pFixed && (!p.hit || p.tainted)) {
+        if (!pFixed && !pClean) {
             // Where the other frame's hand was, and this one's warp found nothing (it lands on
             // its own hand edge) or only what a shader pack smeared around its own hand: the world there
             // barely moves in a fraction of a frame, so show it unwarped instead of a fill that streaks.
@@ -1257,82 +1317,49 @@ void main() {
         // shader pack's TAA (soft, jittered edges that differ frame to frame) showed as every block
         // edge shimmering. So the other frame only fills what the main one could not see (uncovered
         // behind a moving edge, or off its screen).
-        bool pClean = p.hit && !p.tainted;
-        color = p.color;
-        reason = pClean && p.flowed ? R_FLOW : p.reason;
+        if (pClean && p.flowed) reason = R_FLOW;
 #ifdef SMOOTHEDGES
-        float e = pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
         if (e > 0.0) {
-#else
-        if (!pClean && p.rest < 1.0) {
-#endif
-            // (One place for the other frame's search: each one more in the code slowed every pixel.)
-            Warp o = useB ? warpA(uvDst) : warpB(uvDst);
-            // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
-            // limbs are in another pose there, and filling from it showed both sets of legs. A mob that
-            // moves part by part is in the output's pose from either frame, so this brings back what the
-            // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.
-            bool oOk = o.hit && (!o.entity || o.part);
-#ifdef SMOOTHEDGES
-            // Where the main frame's picture ends there is no mob of its own to double, and leaving the other's
-            // out stretched the last pixels into stripes: a limb a fraction of a step off is right by comparison.
-            if (o.hit && (pClean || offscreen(p.uv))) oOk = true;
-            // Better than a smeared or made-up spot: the scenery remembered there, or made up from both sides
-            // of the item. (The memory has no mobs: do not fade one out into it.)
-            vec3 made = o.color;
-            int madeReason = o.reason;
-            bool have = oOk && !o.tainted;
-            // The other frame's picture ends as well, and past that neither has the spot: the same fade there.
-            float oe = have && !pClean && !o.entity ? edgeBand(o.uv, uvDst, o.uv) : 0.0;
-            if (oe > 0.0 || (!have && !(o.hit && !o.tainted) && !(pClean && p.entity))) {
-                // (The memory is in A's camera and ends where A does: at A's own edge it is only A again,
-                // and fading to that left the line where it was.)
-                bool atEdgeOfA = pClean ? !useB : oe > 0.0 && useB;
-                have = !atEdgeOfA && memoryAt(uvDst, made);
+            if (missing) {
+                have = remembered;
                 madeReason = R_MEMORY;
                 makeUp = !have && (pClean || !p.hit);
                 over = oe > 0.0 ? oe : e;
                 if (oe > 0.0) {
-                    made = have ? mix(o.color, made, oe) : o.color;
-                    madeReason = o.reason;
+                    made = have ? mix(other, seen, oe) : other;
+                    madeReason = otherReason;
                     have = true;
-                }
+                } else if (have) made = seen;
             }
             if (have) {
                 color = mix(p.color, made, e);
                 if (!pClean) reason = madeReason;
             } else if (pClean) {
                 // Nothing to blend with: the main frame as it is.
-            } else
-#endif
-            if (oOk) {
+            } else if (oOk) {
                 // (A main frame with only a smeared read keeps it unless the other has a clean one.)
-                bool keep = p.hit && o.tainted;
-                color = keep ? p.color : o.color;
-                reason = keep ? p.reason : o.reason;
+                color = oKeep ? p.color : other;
+                reason = oKeep ? p.reason : otherReason;
             } else {
                 // Neither: fill from the main frame. Next to the held item (the search stepped past
                 // it) the unwarped world is steadier than the fill.
                 color = p.reason == R_PAST_HAND ? p.still : p.color;
-                reason = p.reason;
             }
-#ifdef SMOOTHEDGES
             under = color;
             if (pClean || oe > 0.0) madeUp = reason;
-#endif
         }
+#endif
     }
-#ifdef SMOOTHEDGES
+#if defined(SMOOTHEDGES) && !defined(FIRST)
     if (makeUp) {
         // Where the camera's turn puts the spot, in the source that has it behind the item (the search of a hidden
         // spot ends somewhere beside it); after a step to the side, where that search ended.
-        vec3 made;
-        bool have = false;
+        have = false;
         if (look) {
             // Between where the item is in the two frames the other one was not looked at yet, and it often has
             // the spot in plain sight, where the turn puts it.
             vec2 at = turnedTo(uvDst, !useB);
-            have = !offscreen(at) && (useB ? clean(MaskA, at, AFlags) : clean(MaskB, at, BFlags));
+            have = !offscreen(at) && clean(!useB, at);
             if (have) {
                 made = moveDarkening(useB ? sceneColor(WorldA, NoHandA, MaskA, at, AFlags)
                                           : sceneColor(WorldB, NoHandB, MaskB, at, BFlags), at, uvDst);
@@ -1342,8 +1369,7 @@ void main() {
         for (int k = 0; k < 3 && !have; k++) {
             bool fromB = k == 1 ? !useB : useB;
             vec2 at = k == 2 ? p.uv : turnedTo(uvDst, fromB);
-            have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, uvDst, made)
-                         : besideItem(WorldA, NoHandA, MaskA, at, AFlags, uvDst, made);
+            have = besideItem(fromB, at, uvDst, made);
         }
         if (have) {
             color = mix(under, made, over);
