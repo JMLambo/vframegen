@@ -153,7 +153,23 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
         vframegen$runDeferredSolid();
         if (FrameGenerator.INSTANCE.wantsOpaqueDepth()) {
             FrameGenerator.INSTANCE.captureOpaqueDepth(Minecraft.getInstance().gameRenderer);
+            FrameGenerator.INSTANCE.captureBeforeBlocks(Minecraft.getInstance().gameRenderer);
         }
+    }
+
+    @Unique
+    private boolean vframegen$featuresDrawn;
+    // The wrapper below is in place: without it, drawing them early would draw them twice.
+    @Unique
+    private boolean vframegen$featuresWrapped;
+
+    // Translucent entities (players among them) come before translucent blocks: drawn in a pass of their own by
+    // vframegen$runDeferredTransparency, so the world can be kept in between (FrameGenerator.captureBeforeBlocks).
+    @WrapOperation(method = "executeClassicTransparency", require = 0, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;executeTranslucent(Lcom/mojang/renderpearl/api/commands/RenderPass;)V"))
+    private void vframegen$translucentFeatures(FeatureRenderDispatcher.PreparedFrame features, RenderPass pass, Operation<Void> original) {
+        vframegen$featuresWrapped = true;
+        if (!vframegen$featuresDrawn) original.call(features, pass);
     }
 
     @WrapOperation(method = "lambda$addMainPass$0", require = 0, at = @At(value = "INVOKE",
@@ -192,11 +208,23 @@ public abstract class LevelRendererMixin implements DeferredSolidAccess {
         vframegen$deferredCall = null;
         FrameGenerator.INSTANCE.captureOpaqueDepth(Minecraft.getInstance().gameRenderer);
         RenderTarget main = targets.main.get();
+        if (vframegen$featuresWrapped && FrameGenerator.INSTANCE.wantsLayers()) {
+            try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                    () -> "Translucent features", main.getColorTextureView(), Optional.empty(),
+                    main.getDepthTextureView(), OptionalDouble.empty())) {
+                RenderSystem.bindDefaultUniforms(pass);
+                features.executeTranslucent(pass);
+            }
+            vframegen$featuresDrawn = true;
+            FrameGenerator.INSTANCE.captureBeforeBlocks(Minecraft.getInstance().gameRenderer);
+        }
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "Main (translucent)", main.getColorTextureView(), Optional.empty(),
                 main.getDepthTextureView(), OptionalDouble.empty())) {
             RenderSystem.bindDefaultUniforms(pass);
             call.call((LevelRenderer) (Object) this, sections, features, pass);
+        } finally {
+            vframegen$featuresDrawn = false;
         }
     }
 }
