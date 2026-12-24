@@ -1261,8 +1261,9 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
 //
 // Which spot of the source's layer is at output pixel uvDst: the search of warp(), by the surfaces' own depth.
 // found: false where the source does not have the spot (hidden behind something nearer, or off its screen).
-vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot,
-             bool useDepth, bool fromB, out bool found) {
+vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, mat4 invViewProj, mat4 dstViewProj,
+             mat4 viewProjRot, vec4 flags, bool fromB, out bool found) {
+    bool useDepth = flags.w > 0.5;
     ivec2 size = textureSize(layer, 0);
     vec2 screen = Out.x / Params2.zw;
     vec3 sky = projectDirection(uvDst, viewProjRot);
@@ -1299,7 +1300,8 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
             }
             float err = length((landed - uvDst) * screen);
             float near = far ? -1.0 : nearness(d);
-            if (err < 1.0) {
+            // (With a shader pack, what is behind the held item is not in this source.)
+            if (err < 1.0 && (block || !nearLocked(mask, uvc, flags))) {
                 if (near > hitNear) {
                     hitNear = near;
                     // The rest of the way too: a match is up to a pixel off, and an edge read a fraction of a pixel
@@ -1308,7 +1310,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
                     hitBlock = block;
                     found = true;
                 }
-            } else if (near < missNear) {
+            } else if (err >= 1.0 && near < missNear) {
                 missNear = near;
                 miss = uvc;
             }
@@ -1320,15 +1322,16 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, 
     if (offscreen(at)) found = false;
     at = clamp(at, 0.0, 1.0);
     // Filtered on a block, so that its edges are smooth. What is no block has no layer, whatever is next to it.
-    if (!found || !hitBlock) return texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
-    return textureLod(layer, at, 0.0);
+    vec4 c = found && hitBlock ? textureLod(layer, at, 0.0)
+                               : texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
+    return vec4(moveDarkening(c.rgb, at, uvDst), c.a);
 }
 
 vec4 layerFrom(bool fromB, vec2 uvDst, out bool found) {
 #ifdef INTERPOLATE
-    if (fromB) return layerAt(uvDst, NoHandB, DepthB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags.w > 0.5, true, found);
+    if (fromB) return layerAt(uvDst, NoHandB, DepthB, MaskB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, found);
 #endif
-    return layerAt(uvDst, NoHandA, DepthA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags.w > 0.5, false, found);
+    return layerAt(uvDst, NoHandA, DepthA, MaskA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, found);
 }
 
 void main() {

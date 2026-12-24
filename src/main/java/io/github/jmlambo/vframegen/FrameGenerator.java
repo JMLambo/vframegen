@@ -495,6 +495,8 @@ public final class FrameGenerator {
         frameWorldDepthCaptured = false;
         frameOpaqueDepthCaptured = false;
         beforeBlocksCaptured = false;
+        packBeforeCaptured = packAfterCaptured = false;
+        if (packCurveView != null && !Compat.irisShadersActive()) closePackScene();
         frameTerrainDepthCaptured = false;
         frameOwnBodyDrawn = false;
         NameTags.beginFrame();
@@ -3232,6 +3234,7 @@ public final class FrameGenerator {
         ownTagRect(c);
         buildMask(c);
         if (beforeBlocksCaptured && frameWorldDepthCaptured) splitLayers(c);
+        else if (packBeforeCaptured && packAfterCaptured && frameWorldDepthCaptured) splitPack(c);
         // (After splitLayers: a pane's own motion is not the motion of the world behind it.)
         // Interpolated mode only: the flow is between two real frames, and only that mode has both.
         if (interpolated() && TextureSlots.fitsFlow() && (VFrameGen.config().opticalFlow || VFrameGen.config().debugOpticalFlow)) {
@@ -3266,7 +3269,7 @@ public final class FrameGenerator {
     }
 
     /**
-     * Whether translucent blocks are kept apart. Not with a shader pack (it blends them its own way) or the temporal
+     * Whether translucent blocks are kept apart. Not here with a shader pack (see capturePackScene) or the temporal
      * upscaler (its finished picture and the one before it do not match pixel for pixel).
      */
     public boolean wantsLayers() {
@@ -3292,6 +3295,109 @@ public final class FrameGenerator {
             beforeBlocksCaptured = true;
         } catch (RuntimeException e) {
             layersFailed(c, e);
+        }
+    }
+
+    // With a shader pack: its scene before and after translucent blocks.
+    private GpuTexture packBefore, packAfter, packCurve;
+    private GpuTextureView packBeforeView, packAfterView, packCurveView;
+    private boolean packBeforeCaptured, packAfterCaptured;
+
+    /** From IrisPipelineMixin: the shader pack's scene, right before or right after translucent blocks are drawn into it. */
+    public void capturePackScene(GameRenderer gr, boolean after) {
+        if (!LAYERS || layersFailed || !active() || !Compat.irisShadersActive() || TemporalUpscaler.wanted()) return;
+        if (after && !packBeforeCaptured) return;
+        FrameSlot c = prepare(gr);
+        if (c == null || (colorFormat != GpuFormat.RGBA8_UNORM && colorFormat != GpuFormat.RGBA16_FLOAT)) return;
+        GpuTextureView view = Compat.irisTranslucentScene();
+        if (view == null) return;
+        GpuTexture scene = view.texture();
+        int w = c.noHand.getWidth(0), h = c.noHand.getHeight(0);
+        if ((scene.usage() & GpuTexture.USAGE_COPY_SRC) == 0 || scene.getWidth(0) != w || scene.getHeight(0) != h) return;
+        try {
+            if (packCurveView == null || packBefore.getWidth(0) != w || packBefore.getHeight(0) != h || packBefore.getFormat() != scene.getFormat()) {
+                closePackScene();
+                GpuDevice device = RenderSystem.getDevice();
+                int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
+                packBefore = device.createTexture("VFrameGen shader pack scene before translucent blocks", usage, scene.getFormat(), w, h, 1, 1);
+                packBeforeView = device.createTextureView(packBefore);
+                packAfter = device.createTexture("VFrameGen shader pack scene after translucent blocks", usage, scene.getFormat(), w, h, 1, 1);
+                packAfterView = device.createTextureView(packAfter);
+                packCurve = device.createTexture("VFrameGen shader pack scene curve", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
+                        GpuFormat.RGBA16_FLOAT, 1, 1, 1, 1);
+                packCurveView = device.createTextureView(packCurve);
+            }
+            boolean ok = copy(scene, after ? packAfter : packBefore);
+            if (after) packAfterCaptured = ok;
+            else packBeforeCaptured = ok;
+        } catch (RuntimeException e) {
+            packBeforeCaptured = packAfterCaptured = false;
+            layersFailed(c, e);
+        }
+    }
+
+    private void closePackScene() {
+        for (GpuTextureView v : new GpuTextureView[]{packBeforeView, packAfterView, packCurveView}) if (v != null) v.close();
+        for (GpuTexture t : new GpuTexture[]{packBefore, packAfter, packCurve}) if (t != null) t.close();
+        packBeforeView = packAfterView = packCurveView = null;
+        packBefore = packAfter = packCurve = null;
+    }
+
+    /** splitLayers with a shader pack (splitpack.fsh). Before slot c's depth is replaced by the opaque world's. */
+    private void splitPack(FrameSlot c) {
+        GpuTexture opaque = Compat.irisDepthNoTranslucents();
+        if (opaque == null || !irisDepthView(opaque, c)) return;
+        try {
+            c.ensureLayer();
+            // At a render scale: the picture before the upscale, as in splitLayers. (A copy: noHand is written below.)
+            boolean scene = c.world.getWidth(0) == c.noHand.getWidth(0) && c.world.getHeight(0) == c.noHand.getHeight(0);
+            if (!scene) {
+                ensureBefore(c);
+                if (!copy(c.noHand, afterColor)) return;
+            }
+            GpuTextureView picture = scene ? c.worldView : afterColorView;
+            boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
+            packPass(c, null, picture, reversedZ, "SURFACE");
+            packPass(c, packCurveView, picture, false, "CURVE");
+            packPass(c, c.noHandView, picture, reversedZ, "BEHIND");
+            packPass(c, c.layerView, picture, false, "LAYER");
+            c.layered = true;
+        } catch (RuntimeException e) {
+            layersFailed(c, e);
+        }
+    }
+
+    private void packPass(FrameSlot c, GpuTextureView to, GpuTextureView picture, boolean reversedZ, String define) {
+        boolean surface = to == null, curve = to == packCurveView, layer = to == c.layerView;
+        String[] textures = surface ? new String[]{"OpaqueDepth", "Surface", "Mask"} : curve ? new String[]{"Mask", "After", "Picture"}
+                : layer ? new String[]{"Picture", "Behind"}
+                : new String[]{"OpaqueDepth", "Surface", "Mask", "After", "Picture", "Before", "Curve"};
+        RenderPipeline split = layerPipeline("splitpack", ColorTargetState.WRITE_ALL, textures,
+                reversedZ ? new String[]{define, "REVERSED"} : new String[]{define});
+        GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+        java.util.function.Supplier<String> name = () -> "VFrameGen translucent blocks (shader pack)";
+        try (RenderPass pass = surface
+                ? encoder.createRenderPass(com.mojang.renderpearl.api.commands.RenderPassDescriptor.builder(name)
+                        .withDepthAttachment(c.layerDepthView, java.util.OptionalDouble.empty()).build())
+                : encoder.createRenderPass(name, to, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(split));
+            if (!surface) pass.setUniform("Picture", picture, nearest);
+            if (layer) {
+                pass.setUniform("Behind", c.noHandView, nearest);
+            } else {
+                pass.setUniform("Mask", c.maskView, nearest);
+                if (!surface) pass.setUniform("After", packAfterView, nearest);
+                if (!curve) {
+                    pass.setUniform("OpaqueDepth", irisDepthSourceView, nearest);
+                    pass.setUniform("Surface", surface ? c.depthView : c.layerDepthView, nearest);
+                    if (!surface) {
+                        pass.setUniform("Before", packBeforeView, nearest);
+                        pass.setUniform("Curve", packCurveView, nearest);
+                    }
+                }
+            }
+            pass.draw(3, 1, 0, 0);
         }
     }
 
@@ -3330,8 +3436,10 @@ public final class FrameGenerator {
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/" + k))
                     .withVertexShader("core/screenquad")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/" + shader))
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), colorFormat, writeMask))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (java.util.Arrays.asList(defines).contains("SURFACE")) builder.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true));
+            else builder.withColorTargetState(new ColorTargetState(Optional.empty(),
+                    java.util.Arrays.asList(defines).contains("CURVE") ? GpuFormat.RGBA16_FLOAT : colorFormat, writeMask));
             if (textures.length > 0) {
                 BindGroupLayout.Builder layout = BindGroupLayout.builder();
                 for (String tex : textures) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
@@ -3394,15 +3502,21 @@ public final class FrameGenerator {
     private GpuTexture irisDepthSource;
     private GpuTextureView irisDepthSourceView;
 
-    /** Iris' textures can't be copied from, only sampled: draw the depth in with vanilla's depth blit. */
-    private void drawDepth(GpuTexture src, FrameSlot c) {
-        if (src.getWidth(0) != c.depth.getWidth(0) || src.getHeight(0) != c.depth.getHeight(0)) return;
-        if ((src.usage() & GpuTexture.USAGE_TEXTURE_BINDING) == 0) return;
+    /** irisDepthSourceView for Iris' depth texture src. False: it can't be read, or is not slot c's size. */
+    private boolean irisDepthView(GpuTexture src, FrameSlot c) {
+        if (src.getWidth(0) != c.depth.getWidth(0) || src.getHeight(0) != c.depth.getHeight(0)) return false;
+        if ((src.usage() & GpuTexture.USAGE_TEXTURE_BINDING) == 0) return false;
         if (src != irisDepthSource) {
             if (irisDepthSourceView != null) irisDepthSourceView.close();
             irisDepthSource = src;
             irisDepthSourceView = RenderSystem.getDevice().createTextureView(src);
         }
+        return true;
+    }
+
+    /** Iris' textures can't be copied from, only sampled: draw the depth in with vanilla's depth blit. */
+    private void drawDepth(GpuTexture src, FrameSlot c) {
+        if (!irisDepthView(src, c)) return;
         var descriptor = com.mojang.renderpearl.api.commands.RenderPassDescriptor.builder(() -> "VFrameGen depth before translucents")
                 .withDepthAttachment(c.depthView, java.util.OptionalDouble.empty()).build();
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(descriptor)) {

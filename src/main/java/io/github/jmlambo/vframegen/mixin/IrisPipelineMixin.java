@@ -1,6 +1,7 @@
 package io.github.jmlambo.vframegen.mixin;
 
 import io.github.jmlambo.vframegen.DeferredSolidAccess;
+import io.github.jmlambo.vframegen.FrameGenerator;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -27,6 +28,18 @@ public abstract class IrisPipelineMixin {
     @Inject(method = "beginTranslucents", at = @At("HEAD"), require = 0)
     private void vframegen$entitiesBeforeTranslucents(CallbackInfo ci) {
         vframegen$drawEntities();
+    }
+
+    // The pack's scene right before and after translucent blocks are drawn into it (FrameGenerator.splitPack).
+    @Inject(method = "beginTranslucents", at = @At("RETURN"), require = 0)
+    private void vframegen$sceneBeforeBlocks(CallbackInfo ci) {
+        FrameGenerator.INSTANCE.capturePackScene(Minecraft.getInstance().gameRenderer, false);
+    }
+
+    @Inject(method = "finalizeLevelRendering", require = 0, at = @At(value = "INVOKE", ordinal = 0,
+            target = "Lnet/irisshaders/iris/pipeline/CompositeRenderer;renderAll()V"))
+    private void vframegen$sceneAfterBlocks(CallbackInfo ci) {
+        FrameGenerator.INSTANCE.capturePackScene(Minecraft.getInstance().gameRenderer, true);
     }
 
     @org.spongepowered.asm.mixin.Unique

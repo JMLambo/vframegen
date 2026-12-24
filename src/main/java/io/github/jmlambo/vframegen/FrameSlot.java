@@ -136,7 +136,7 @@ final class FrameSlot {
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, colorFormat, rw, rh, 1, 1);
         layerView = device.createTextureView(layer);
         layerDepth = device.createTexture("VFrameGen " + name + " depth with translucent blocks",
-                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, depthFormat, rw, rh, 1, 1);
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, depthFormat, rw, rh, 1, 1);
         layerDepthView = device.createTextureView(layerDepth);
     }
 
