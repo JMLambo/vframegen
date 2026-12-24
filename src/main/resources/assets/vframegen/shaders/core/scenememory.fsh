@@ -22,7 +22,7 @@ layout(std140) uniform SceneMemory {
     mat4 CurInvRot;       // this frame's NDC -> direction
     mat4 PrevRot;         // direction -> previous clip space
     vec4 Params;          // x: reversed Z, y: depth range zero-to-one, zw: size in pixels
-    vec4 Params2;         // x: Prev holds something, y: Terrain is valid
+    vec4 Params2;         // x: Prev holds something, y: Terrain is valid, zw: the pack's darkening (moveDarkening)
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -71,6 +71,20 @@ vec3 sharpPrev(vec2 uv, vec2 size) {
     return clamp(sum / total, lo, hi);
 }
 
+// A shader pack's darkening towards the screen edges (measured: EdgeDarkening) stays where it is on the screen
+// when a pixel moves: taken off for where it was read, put back for where it is shown.
+vec3 moveDarkening(vec3 c, vec2 from, vec2 to) {
+    if (Params2.z <= 0.0 || from == to) return c;
+    vec2 a = from - 0.5, b = to - 0.5;
+    float qa = min(Params2.z * dot(a, a), 0.95), qb = min(Params2.z * dot(b, b), 0.95);
+    if (Params2.w < 0.5) return c * ((1.0 - qb) / (1.0 - qa));
+    // It darkens by 1 - q * (1 - x), x: the brightness before it (EdgeDarkening.undarkened).
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    if (l <= 1.0e-5 || l >= 1.0) return c;
+    float x = qa < 1.0e-4 ? l : (qa - 1.0 + sqrt((1.0 - qa) * (1.0 - qa) + 4.0 * qa * l)) / (2.0 * qa);
+    return c * ((1.0 - qb * (1.0 - x)) / (1.0 - qa * (1.0 - x)));
+}
+
 vec4 remembered(vec2 uvDst) {
     vec2 ndc = uvDst * 2.0 - 1.0;
     vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0);
@@ -113,7 +127,7 @@ vec4 remembered(vec2 uvDst) {
             uv += uvDst - landed;
         }
     }
-    if (best.a >= 0.0) best.rgb = sharpPrev(bestUv, Params.zw);
+    if (best.a >= 0.0) best.rgb = moveDarkening(sharpPrev(bestUv, Params.zw), bestUv, uvDst);
     return best;
 }
 
