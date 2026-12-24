@@ -9,7 +9,7 @@
 // With a shader pack (OwnExtra.y > 0) also:
 // b: within the pack's reach of the held item. Blur and chromatic aberration smear the item's colour that
 //    far into the world next to it, so a pixel there must not be moved elsewhere in a generated frame.
-// a: the held item itself, grown by 1 px: what a generated frame keeps still (b keeps the rest clean, so
+// a: the held item itself: what a generated frame keeps still (b keeps the rest clean, so
 //    it need not freeze the 3 px of g). Without a shader pack, a = g.
 
 uniform sampler2D Depth;
@@ -107,15 +107,9 @@ void main() {
     float tight = locked;
     if (OwnExtra.y > 0.0) {
         reach = locked > 0.5 || itemWithin(uv, OwnExtra.y) ? 1.0 : 0.0;
-        // Pixels locked only as the item's surroundings (not the item within 1 px) are left to b.
-        if (Flags.w <= 0.5 && locked > 0.5) {
-            tight = 0.0;
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    if (nearAt(uv + vec2(x, y) * Params2.zw)) tight = 1.0;
-                }
-            }
-        }
+        // Only the item's own pixels stay still: a pixel beside it, copied unmoved, shows that frame's
+        // background there, a dark or light outline around the item when the scenery changes.
+        if (Flags.w <= 0.5 && locked > 0.5) tight = nearAt(uv) ? 1.0 : 0.0;
     }
     fragColor = vec4(hand, locked, reach, tight);
 }
