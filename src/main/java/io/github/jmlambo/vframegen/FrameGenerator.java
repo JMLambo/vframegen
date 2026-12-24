@@ -76,6 +76,11 @@ public final class FrameGenerator {
      * stayed unwarped and jumped between real frames.
      */
     private static final float LOCKED_DISTANCE = 0.2f;
+    /**
+     * How far a shader pack smears the held item's colour into the world around it (depth of field with
+     * chromatic aberration: about 15 px at 1080p in Complementary), as a share of the screen height.
+     */
+    private static final float PACK_REACH = 0.015f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
     private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 2 * 16;
 
@@ -2535,7 +2540,7 @@ public final class FrameGenerator {
                     .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
                     .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
                     .putVec4(c.ownTag[0], c.ownTag[1], c.ownTag[2], c.ownTag[3])
-                    .putVec4(c.ownShrink, 0f, 0f, 0f)
+                    .putVec4(c.ownShrink, shaderPack && nearLock ? Math.max(4f, height * PACK_REACH) : 0f, 0f, 0f)
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }

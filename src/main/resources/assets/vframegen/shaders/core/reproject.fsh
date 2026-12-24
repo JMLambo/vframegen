@@ -130,6 +130,7 @@ struct Warp {
     bool entity;   // the match is on a moving entity
     bool part;     // ...and on one of its model parts: moved with that part, in the pose of this frame
     bool flowed;   // optical flow moved the match (motion depth could not see)
+    bool tainted;  // read from next to the held item, moved: a shader pack's blur of the item came along
 };
 
 bool isSky(float d) {
@@ -303,6 +304,12 @@ vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, mat4 invViewProj, 
 // Held item, from the mask built once per real frame (lockmask.fsh).
 bool nearLocked(sampler2D mask, vec2 uv, vec4 flags) {
     return flags.y > 0.5 && texture(mask, uv).g > 0.5;
+}
+
+// Whether reading uv for output pixel uvDst would carry a shader pack's smear of the held item (mask b)
+// somewhere else. Unmoved, it shows as in the real frame.
+bool taintedAt(sampler2D mask, vec2 uv, vec2 uvDst, vec4 flags) {
+    return flags.y > 0.5 && texture(mask, uv).b > 0.5 && length((uv - uvDst) / Params2.zw) > 1.5;
 }
 
 bool offscreen(vec2 uv) {
@@ -724,6 +731,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.entity = false;
     w.part = false;
     w.flowed = false;
+    w.tainted = false;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
     vec2 guiUv;
@@ -745,8 +753,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     }
 #endif
     // Held item: it moves with the camera, so it is not reprojected.
-    vec2 m = texture(mask, uvDst).rg;
-    if ((flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.g > 0.5)) {
+    vec4 m = texture(mask, uvDst);
+    if ((flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.a > 0.5)) {
         w.color = worldPx;
 #ifndef LOWRES
         // The lyrics are drawn over the held item as well.
@@ -873,6 +881,17 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // copy of the item.
         if (nearLocked(mask, uv, flags)) uv = uvDst;
     }
+#ifndef INTERPOLATE
+    // No second frame to take a clean read from: carry on past the item's reach along the same motion.
+    // (Not for pixels within reach themselves: there the smear belongs.)
+    if (taintedAt(mask, uv, uvDst, flags) && texture(mask, uvDst).b <= 0.5) {
+        vec2 stepUv = normalize((uv - uvDst) / Params2.zw) * 4.0 * Params2.zw;
+        vec2 to = uv;
+        for (int i = 0; i < 12 && texture(mask, to).b > 0.5; i++) to = clamp(to + stepUv, vec2(0.0), vec2(1.0));
+        if (texture(mask, to).b <= 0.5) uv = to;
+    }
+#endif
+    w.tainted = taintedAt(mask, uv, uvDst, flags);
     if (contested) {
         // At a depth edge, bilinear filtering would blend foreground into background.
         vec2 size = 1.0 / Params2.zw;
@@ -935,8 +954,8 @@ bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, ve
     vec3 diff = abs(guiPx - texture(world, guiUv).rgb);
     if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
 #endif
-    vec2 m = texture(mask, uvDst).rg;
-    return (flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.g > 0.5);
+    vec4 m = texture(mask, uvDst);
+    return (flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.a > 0.5);
 }
 
 Warp warpA(vec2 uvDst) {
@@ -1000,7 +1019,7 @@ void main() {
             color = p.still;
             reason = R_ROTATION;
         }
-    } else if (p.hit) {
+    } else if (p.hit && !p.tainted) {
         // Choosing per pixel between A and B made edges a patchwork of both frames, which with a
         // shader pack's TAA (soft, jittered edges that differ frame to frame) showed as every block
         // edge shimmering. So the other frame only fills what the main one could not see (uncovered
@@ -1014,8 +1033,10 @@ void main() {
             // limbs are in another pose there, and filling from it showed both sets of legs. A mob that
             // moves part by part is in the output's pose from either frame, so this brings back what the
             // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.)
-            color = o.color;
-            reason = o.reason;
+            // (A main frame with only a smeared read keeps it unless the other has a clean one.)
+            bool keep = p.hit && o.tainted;
+            color = keep ? p.color : o.color;
+            reason = keep ? p.reason : o.reason;
         } else {
             // Neither: fill from the main frame. Next to the held item (the search stepped past
             // it) the unwarped world is steadier than the fill.
