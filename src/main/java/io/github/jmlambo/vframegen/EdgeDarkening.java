@@ -93,9 +93,8 @@ final class EdgeDarkening {
      * camera to a's clip space.
      */
     static void sample(CommandEncoder encoder, FrameSlot a, FrameSlot b, Matrix4f bToA, boolean reversedZ, boolean zeroToOne) {
-        long now = System.nanoTime();
-        if (failed || inFlight > 0 || now - lastNs < EVERY_NS || !turned(a, b)) return;
-        lastNs = now;
+        if (!due(a, b)) return;
+        lastNs = System.nanoTime();
         GpuBuffer buffer = null;
         try {
             var device = RenderSystem.getDevice();
@@ -159,6 +158,11 @@ final class EdgeDarkening {
             buffer.close();
             inFlight--;
         }
+    }
+
+    /** Whether sample would measure these two now. */
+    static boolean due(FrameSlot a, FrameSlot b) {
+        return !failed && inFlight == 0 && System.nanoTime() - lastNs >= EVERY_NS && turned(a, b);
     }
 
     /** Less than this and the comparison is all noise; far more and little of the picture is in both. */

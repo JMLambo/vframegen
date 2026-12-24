@@ -6,6 +6,7 @@
 - **No more "wall" at the side of the screen when you turn**: turning quickly could show a straight vertical line near the left or right edge, further in the faster you turned. The extra frames now fade smoothly across that spot.
 - **No more ghost of your held item with shaders**: next to that line you could see a faint copy of the item's outline. VFrameGen now remembers what was behind your hand a moment ago and shows that instead. If you turn very fast towards something you haven't seen yet, it still has to guess, so that small spot can look a bit soft.
 - **Darker screen corners stay where they belong**: many shader packs make the sides of the picture a little darker. On extra frames that dark area moved along with the view, which could leave a faint jagged outline of your held item in the sky. The extra frames now keep it in place. VFrameGen works out how strong it is while you look around, so right after joining a world it can take a few turns.
+- **Low latency mode looks cleaner with shaders too**: turning could leave stripes at the side of the screen and a jagged copy of whatever was next to your held item. Those spots are now filled with what was there a moment ago, or with a soft guess if you haven't seen it yet.
 - **Mobs at the edge of the screen**: a mob right at the side of the screen could turn into stripes while you turned. The extra frames now show the mob instead.
 
 ## 1.0.0-beta.16

@@ -1082,6 +1082,17 @@ public final class FrameGenerator {
                 .build());
     }
 
+    /** Low latency: how much the pack darkens the screen edges, from two real frames in a row (renderPass has only one). */
+    private void measureDarkening(FrameSlot a, FrameSlot b) {
+        if (a == null || b == null || a == b || !a.usable() || !b.usable() || a.level != b.level || !Compat.shaderPackActive()
+                || VFrameGen.config().depthMode == FrameGenConfig.DepthMode.ROTATION_ONLY || !EdgeDarkening.due(a, b)) return;
+        GpuDevice device = RenderSystem.getDevice();
+        CommandEncoder encoder = device.createCommandEncoder();
+        EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), ndcDepthAt(a.proj, 1.0f) > ndcDepthAt(a.proj, 100.0f),
+                device.getDeviceInfo().isZZeroToOne());
+        encoder.submit();
+    }
+
     private GpuTextureView beforeBlit0(Minecraft mc, GpuTextureView vanillaView) {
         present = Present.VANILLA;
         try {
@@ -1092,6 +1103,7 @@ public final class FrameGenerator {
                 return vanillaView;
             }
             if (!interpolated()) {
+                measureDarkening(shown, finished);
                 shown = finished;
                 held = null;
                 endCapture(null);
@@ -1580,13 +1592,9 @@ public final class FrameGenerator {
         leftTex = null;
     }
 
-    /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass). Between two real frames in two draws. */
+    /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass), in two draws. */
     private void searchPasses(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b,
                               GpuSampler linear, GpuSampler nearest) {
-        if (b == null) {
-            reprojectPass(encoder, target, variant, 0, a, b, linear, nearest);
-            return;
-        }
         int w = target.getWidth(0), h = target.getHeight(0);
         if (leftTex == null || leftTex.getWidth(0) != w || leftTex.getHeight(0) != h) {
             closeLeft();
@@ -1609,8 +1617,8 @@ public final class FrameGenerator {
             // the game's own OpenGL renderer has).
             boolean flowTex = b != null && variant != 2 && flow != null;
             boolean mapLayers = mapLayersFit(variant, a, b, flowTex);
-            boolean memory = b != null && step != 1 && memoryReady && memoryFits(variant, flowTex, mapLayers);
-            boolean smooth = b != null && variant != 2;
+            boolean memory = step != 1 && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
+            boolean smooth = variant != 2;
             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory), pass.activeSubpass()));
             if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
             bindSource(pass, "A", a, linear, nearest);
@@ -1649,9 +1657,10 @@ public final class FrameGenerator {
     private GpuBuffer memoryUbo;
 
     /** The memory is one more texture: only where the draw has a slot left (OpenGL promises 16). */
-    private static boolean memoryFits(int variant, boolean flowTex, boolean mapLayers) {
+    private static boolean memoryFits(boolean twoSources, int variant, boolean flowTex, boolean mapLayers) {
         if (variant == 2) return false; // the full-resolution pass only puts the GUI and the item back
-        int slots = TextureSlots.GENERATED_FRAME + (flowTex ? 2 : 0) + (mapLayers ? 2 : 0) + 1;
+        int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + (flowTex ? 2 : 0)
+                + (mapLayers ? twoSources ? 2 : 1 : 0) + 1;
         int count = TextureSlots.count();
         return count == Integer.MAX_VALUE || slots <= Math.min(count, 16);
     }
@@ -1865,7 +1874,7 @@ public final class FrameGenerator {
             // Not kept up where the pass that searches has no texture slot left to read it.
             int searchPass = lowRes ? 1 : 0;
             if (b != null && shaderPack && useDepth) EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), reversedZ, zeroToOne);
-            memoryReady = b != null && memoryFits(searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
+            memoryReady = memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
                     && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL, darkening, darkeningKind);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
