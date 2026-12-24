@@ -6,6 +6,11 @@
 // r: held item from vanilla's separate hand depth buffer.
 // g: held item by near depth, grown by 3 px (TAA blends the item's colour into its surroundings);
 //    also the player's own body (First-person Model), which moves with the camera like the item.
+// With a shader pack (OwnExtra.y > 0) also:
+// b: within the pack's reach of the held item. Blur and chromatic aberration smear the item's colour that
+//    far into the world next to it, so a pixel there must not be moved elsewhere in a generated frame.
+// a: the held item itself, grown by 1 px: what a generated frame keeps still (b keeps the rest clean, so
+//    it need not freeze the 3 px of g). Without a shader pack, a = g.
 
 uniform sampler2D Depth;
 uniform sampler2D HandDepth;
@@ -19,7 +24,7 @@ layout(std140) uniform MaskParams {
     vec4 OwnLo;   // own body box min (w: depth range zero-to-one)
     vec4 OwnHi;   // max (w: water surface height around the body)
     vec4 OwnTag;  // third person: screen rectangle of the name tag (xMin, yMin, xMax, yMax), empty if zw <= xy
-    vec4 OwnExtra; // x: how far bodyBehind shrinks the box on each side (x, z)
+    vec4 OwnExtra; // x: how far bodyBehind shrinks the box on each side (x, z), y: shader pack reach (pixels, 0: off)
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -48,6 +53,17 @@ bool bodyBehind(vec3 pos) {
     vec3 a = (OwnLo.xyz + shrink) / dir, b = (OwnHi.xyz - shrink) / dir;
     vec3 near = min(a, b), far = max(a, b);
     return max(max(near.x, near.y), max(near.z, 1.0)) <= min(min(far.x, far.y), far.z);
+}
+
+// Whether the held item is within r pixels: 16 directions out at r, 8 at half of it. The item is much
+// larger than the gaps between the samples.
+bool itemWithin(vec2 uv, float r) {
+    for (int i = 0; i < 24; i++) {
+        float angle = float(i < 16 ? i : (i - 16) * 2) * 0.39269908;
+        float d = i < 16 ? r : r * 0.5;
+        if (nearAt(uv + vec2(cos(angle), sin(angle)) * d * Params2.zw)) return true;
+    }
+    return false;
 }
 
 // The player's own body: drawn after the terrain (depth changed since), inside its box. From the
@@ -87,5 +103,19 @@ void main() {
     // The name tag is also drawn see-through, with no depth: pin its rectangle as it is.
     if (Flags.w > 0.5 && OwnTag.z > OwnTag.x && OwnTag.w > OwnTag.y
             && uv.x >= OwnTag.x && uv.x <= OwnTag.z && uv.y >= OwnTag.y && uv.y <= OwnTag.w) locked = 1.0;
-    fragColor = vec4(hand, locked, 0.0, 1.0);
+    float reach = 0.0;
+    float tight = locked;
+    if (OwnExtra.y > 0.0) {
+        reach = locked > 0.5 || itemWithin(uv, OwnExtra.y) ? 1.0 : 0.0;
+        // Pixels locked only as the item's surroundings (not the item within 1 px) are left to b.
+        if (Flags.w <= 0.5 && locked > 0.5) {
+            tight = 0.0;
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    if (nearAt(uv + vec2(x, y) * Params2.zw)) tight = 1.0;
+                }
+            }
+        }
+    }
+    fragColor = vec4(hand, locked, reach, tight);
 }

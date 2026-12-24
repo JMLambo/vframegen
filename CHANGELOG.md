@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cleaner edges around your hands with shaders**: with a shader pack that blurs or splits colors (depth of field with chromatic aberration, for example), the extra frames could leave ragged outlines and bits of color peeling off your hand or the item you hold while you turn. They now stay much closer to the real frames. Your shader settings are left as they are.
+
 ## 1.0.0-beta.16
 
 This update is mostly about speed. If you use frame generation on OpenGL (the default on Minecraft 26.3), or with a shader pack, you should get a lot more frames per second than in beta.15.
