@@ -1085,6 +1085,8 @@ public final class FrameGenerator {
     /** Low latency: how much the pack darkens the screen edges, from two real frames in a row (renderPass has only one). */
     private void measureDarkening(FrameSlot a, FrameSlot b) {
         if (a == null || b == null || a == b || !a.usable() || !b.usable() || a.level != b.level || !Compat.shaderPackActive()
+                // Not across a teleport or from inside a block (interpolated mode skips those as well).
+                || a.viewBlocked || b.viewBlocked || a.pos.distance(b.pos) > VFrameGen.config().maxCameraJumpBlocks
                 || VFrameGen.config().depthMode == FrameGenConfig.DepthMode.ROTATION_ONLY || !EdgeDarkening.due(a, b)) return;
         GpuDevice device = RenderSystem.getDevice();
         CommandEncoder encoder = device.createCommandEncoder();
