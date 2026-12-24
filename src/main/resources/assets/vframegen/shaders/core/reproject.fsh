@@ -976,14 +976,20 @@ Warp warpB(vec2 uvDst) {
 }
 
 #ifdef SMOOTHEDGES
+vec2 turnedTo(vec2 uvDst, bool useB) {
+    vec3 s = useB ? projectDirection(uvDst, BViewProjRot) : projectDirection(uvDst, AViewProjRot);
+    return s.z < 0.5 ? uvDst : s.xy;
+}
+
 // How much of the other frame to show here (0 to 1), next to where this one runs out of picture. While the
 // camera turns, a real frame moved to the in-between camera ends before the side of the screen. Changing to
 // the other frame at once showed that end as a straight line, a wall as far in as the turn was fast: the
 // two differ there (a shader pack's own darkening and colour fringes at the screen edges). So the change is spread over a
 // band as wide as half the distance moved. Nothing moved: no band, and no second search.
-float edgeBand(vec2 uv, vec2 uvDst) {
+// turned: where the camera's turn alone puts this pixel in the frame. A mob's own walking is no reason to fade.
+float edgeBand(vec2 uv, vec2 uvDst, vec2 turned) {
     vec2 size = 1.0 / Params2.zw;
-    vec2 moved = (uv - uvDst) * size;
+    vec2 moved = (turned - uvDst) * size;
     // Only towards the side the picture is read nearer to: that is where it ends.
     vec2 left = vec2(moved.x > 0.0 ? 1.0 - uv.x : uv.x, moved.y > 0.0 ? 1.0 - uv.y : uv.y) * size;
     vec2 band = min(abs(moved) * 0.5, vec2(0.06 * size.y));
@@ -992,6 +998,21 @@ float edgeBand(vec2 uv, vec2 uvDst) {
     if (band.y > 1.0) e.y = 1.0 - smoothstep(0.0, band.y, left.y);
     return max(e.x, e.y);
 }
+
+#ifdef MEMORY
+// Filtered, but not across the border of what is remembered (a = -1 there): the nearest texel alone. A
+// filtered a >= 0 can still have a black, empty texel mixed in, so each of the four is looked at.
+vec4 memoryTexel(vec2 uv, vec2 size) {
+    ivec2 last = ivec2(size) - 1;
+    ivec2 at = ivec2(floor(uv * size - 0.5));
+    for (int k = 0; k < 4; k++) {
+        if (texelFetch(Memory, clamp(at + ivec2(k & 1, k >> 1), ivec2(0), last), 0).a < 0.0) {
+            return texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), last), 0);
+        }
+    }
+    return textureLod(Memory, uv, 0.0);
+}
+#endif
 
 // The remembered world at this output pixel. False: nothing remembered there.
 bool memoryAt(vec2 uvDst, out vec3 color) {
@@ -1004,9 +1025,7 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
         vec2 uv = chain == 0 ? sky.xy : uvDst;
         for (int i = 0; i < 5; i++) {
             if (offscreen(uv)) break;
-            vec4 m = textureLod(Memory, uv, 0.0);
-            // (Filtered across the border of what is remembered, a = -1: the nearest texel alone.)
-            if (m.a < 0.0) m = texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), ivec2(size) - 1), 0);
+            vec4 m = memoryTexel(uv, size);
             if (m.a < 0.0) break;
             vec2 landed;
             if (m.a <= 1.0e-7) {
@@ -1121,9 +1140,9 @@ void main() {
             reason = R_MEMORY;
         } else
 #endif
-        if (!pFixed && !p.hit) {
+        if (!pFixed && (!p.hit || p.tainted)) {
             // Where the other frame's hand was, and this one's warp found nothing (it lands on
-            // its own hand edge): the world there barely moves in a fraction of a frame, so show
+            // its own hand edge) or only what a shader pack smeared around its own hand: the world there barely moves in a fraction of a frame, so show
             // it unwarped instead of a fill that streaks.
             color = p.still;
             reason = R_ROTATION;
@@ -1137,7 +1156,7 @@ void main() {
         color = p.color;
         reason = pClean && p.flowed ? R_FLOW : p.reason;
 #ifdef SMOOTHEDGES
-        float e = pClean ? edgeBand(p.uv, uvDst) : 1.0;
+        float e = pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : 1.0;
         if (e > 0.0) {
 #else
         if (!pClean) {

@@ -29,10 +29,16 @@ layout(location = 0) in vec2 texCoord;
 layout(location = 0) out vec4 fragColor;
 
 vec4 prevAt(vec2 uv) {
-    // Filtered, but never across the border of what is remembered (a = -1 there).
-    vec4 c = textureLod(Prev, uv, 0.0);
-    if (c.a >= 0.0) return c;
-    return texelFetch(Prev, clamp(ivec2(uv * Params.zw), ivec2(0), ivec2(Params.zw) - 1), 0);
+    // Filtered, but never across the border of what is remembered (a = -1 there): a filtered a >= 0 can still
+    // have a black, empty texel mixed in, so each of the four is looked at.
+    ivec2 last = ivec2(Params.zw) - 1;
+    ivec2 at = ivec2(floor(uv * Params.zw - 0.5));
+    for (int k = 0; k < 4; k++) {
+        if (texelFetch(Prev, clamp(at + ivec2(k & 1, k >> 1), ivec2(0), last), 0).a < 0.0) {
+            return texelFetch(Prev, clamp(ivec2(uv * Params.zw), ivec2(0), last), 0);
+        }
+    }
+    return textureLod(Prev, uv, 0.0);
 }
 
 vec4 remembered(vec2 uvDst) {
