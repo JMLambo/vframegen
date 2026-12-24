@@ -21,9 +21,12 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import io.github.jmlambo.vframegen.mixin.GameRendererAccessor;
 import io.github.jmlambo.vframegen.mixin.MinecraftAccessor;
 import io.github.jmlambo.vframegen.api.VFrameGenOverlays;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.state.GameRenderState;
@@ -40,6 +43,7 @@ import org.lwjgl.system.MemoryStack;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.HashMap;
 import java.util.Locale;
@@ -76,6 +80,11 @@ public final class FrameGenerator {
      * stayed unwarped and jumped between real frames.
      */
     private static final float LOCKED_DISTANCE = 0.2f;
+    /**
+     * How far a shader pack smears the held item's colour into the world around it (depth of field with
+     * chromatic aberration: about 15 px at 1080p in Complementary), as a share of the screen height.
+     */
+    private static final float PACK_REACH = 0.015f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
     private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 2 * 16;
 
@@ -384,6 +393,7 @@ public final class FrameGenerator {
         held = null;
         building = null;
         genPlanned = false;
+        memoryValid = false;
         // The auto cap's samples carry over between seconds; not across a pause or settings change.
         fitCount = missCount = roomySeconds = badSeconds = 0;
         stepCheckSeconds = capHoldSeconds = 0;
@@ -1072,6 +1082,19 @@ public final class FrameGenerator {
                 .build());
     }
 
+    /** Low latency: how much the pack darkens the screen edges, from two real frames in a row (renderPass has only one). */
+    private void measureDarkening(FrameSlot a, FrameSlot b) {
+        if (a == null || b == null || a == b || !a.usable() || !b.usable() || a.level != b.level || !Compat.shaderPackActive()
+                // Not across a teleport or from inside a block (interpolated mode skips those as well).
+                || a.viewBlocked || b.viewBlocked || a.pos.distance(b.pos) > VFrameGen.config().maxCameraJumpBlocks
+                || VFrameGen.config().depthMode == FrameGenConfig.DepthMode.ROTATION_ONLY || !EdgeDarkening.due(a, b)) return;
+        GpuDevice device = RenderSystem.getDevice();
+        CommandEncoder encoder = device.createCommandEncoder();
+        EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), ndcDepthAt(a.proj, 1.0f) > ndcDepthAt(a.proj, 100.0f),
+                device.getDeviceInfo().isZZeroToOne());
+        encoder.submit();
+    }
+
     private GpuTextureView beforeBlit0(Minecraft mc, GpuTextureView vanillaView) {
         present = Present.VANILLA;
         try {
@@ -1082,6 +1105,7 @@ public final class FrameGenerator {
                 return vanillaView;
             }
             if (!interpolated()) {
+                measureDarkening(shown, finished);
                 shown = finished;
                 held = null;
                 endCapture(null);
@@ -1559,16 +1583,46 @@ public final class FrameGenerator {
         }
     }
 
-    /** One reprojection draw into target. variant: 0 full resolution, 1 at the render scale (LOWRES), 2 the full-resolution GUI pass on top of its upscale (COMPOSITE). */
-    private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b,
+    // Which pixels the first of an interpolated frame's two draws left for the second (reproject.fsh, FIRST).
+    private GpuTexture leftTex;
+    private GpuTextureView leftView;
+
+    private void closeLeft() {
+        if (leftView != null) leftView.close();
+        if (leftTex != null) leftTex.close();
+        leftView = null;
+        leftTex = null;
+    }
+
+    /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass), in two draws. */
+    private void searchPasses(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b,
+                              GpuSampler linear, GpuSampler nearest) {
+        int w = target.getWidth(0), h = target.getHeight(0);
+        if (leftTex == null || leftTex.getWidth(0) != w || leftTex.getHeight(0) != h) {
+            closeLeft();
+            GpuDevice device = RenderSystem.getDevice();
+            leftTex = device.createTexture("VFrameGen pixels left", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, w, h, 1, 1);
+            leftView = device.createTextureView(leftTex);
+        }
+        reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
+        reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
+    }
+
+    /** One reprojection draw into target. step: 0 every pixel in one draw, 1 and 2 the first and second of two. variant: 0 full resolution, 1 at the render scale (LOWRES), 2 the full-resolution GUI pass on top of its upscale (COMPOSITE). */
+    private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, int step, FrameSlot a, FrameSlot b,
                                GpuSampler linear, GpuSampler nearest) {
-        try (RenderPass pass = encoder.createRenderPass(() -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen", target, Optional.empty())) {
+        java.util.function.Supplier<String> name = () -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen";
+        try (RenderPass pass = step == 0 ? encoder.createRenderPass(name, target, Optional.empty())
+                : encoder.createRenderPass(name, target, Optional.empty(), leftView, OptionalDouble.empty())) {
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
             // the game's own OpenGL renderer has).
             boolean flowTex = b != null && variant != 2 && flow != null;
             boolean mapLayers = mapLayersFit(variant, a, b, flowTex);
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, flowTex, mapLayers)));
+            boolean memory = step != 1 && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
+            boolean smooth = variant != 2;
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory)));
+            if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
             bindSource(pass, "A", a, linear, nearest);
             if (mapLayers) {
                 pass.setUniform("PicA", a.mapLayerView, nearest);
@@ -1586,6 +1640,129 @@ public final class FrameGenerator {
             for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
             pass.draw(3, 1, 0, 0);
         }
+    }
+
+    // The world behind the held item, remembered from earlier real frames (scenememory.fsh), in the camera of
+    // the real frame it was last brought up to. Two textures: one is read while the other is drawn.
+    private static final int MEMORY_UBO_SIZE = 4 * 64 + 2 * 16;
+    private final GpuTexture[] memoryTex = new GpuTexture[2];
+    private final GpuTextureView[] memoryView = new GpuTextureView[2];
+    private int memoryAt;
+    private boolean memoryValid, memoryReady, memoryFailed;
+    private long memoryNs, memoryDrawnNs;
+    /** With the camera still, the memory is redrawn this often (the world can change). */
+    private static final long MEMORY_REFRESH_NS = 200_000_000L;
+    private java.lang.ref.WeakReference<ClientLevel> memoryLevel = new java.lang.ref.WeakReference<>(null);
+    private final Vector3d memoryPos = new Vector3d();
+    private final Matrix4f memoryViewProjRot = new Matrix4f();
+    private RenderPipeline memoryPipeline;
+    private GpuBuffer memoryUbo;
+
+    /** The memory is one more texture: only where the draw has a slot left (OpenGL promises 16). */
+    private static boolean memoryFits(boolean twoSources, int variant, boolean flowTex, boolean mapLayers) {
+        if (variant == 2) return false; // the full-resolution pass only puts the GUI and the item back
+        int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + (flowTex ? 2 : 0)
+                + (mapLayers ? twoSources ? 2 : 1 : 0) + 1;
+        int count = TextureSlots.count();
+        return count == Integer.MAX_VALUE || slots <= Math.min(count, 16);
+    }
+
+    /**
+     * Brings the memory up to real frame a, once per real frame. Only where the held item is part of the
+     * picture (a shader pack): without one the world behind it is known (FrameSlot.noHand). False: none to use.
+     */
+    private boolean updateMemory(CommandEncoder encoder, FrameSlot a, boolean fromNoHand, float darkening, float darkeningKind) {
+        boolean wanted = !memoryFailed && !(a.hasHand && !Compat.shaderPackActive()) && (a.firstPerson || ownBodyLock(a));
+        if (!wanted) {
+            memoryValid = false;
+            return false;
+        }
+        if (memoryValid && memoryNs == a.extractNs) return true;
+        try {
+            GpuDevice device = RenderSystem.getDevice();
+            if (memoryTex[0] == null || memoryTex[0].getWidth(0) != renderWidth || memoryTex[0].getHeight(0) != renderHeight) {
+                closeMemory();
+                for (int k = 0; k < 2; k++) {
+                    memoryTex[k] = device.createTexture("VFrameGen remembered scenery", GpuTexture.USAGE_RENDER_ATTACHMENT
+                            | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT, renderWidth, renderHeight, 1, 1);
+                    memoryView[k] = device.createTextureView(memoryTex[k]);
+                }
+            }
+            if (memoryUbo == null) {
+                memoryUbo = device.createBuffer(() -> "VFrameGen remembered scenery uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, MEMORY_UBO_SIZE);
+            }
+            if (memoryPipeline == null) {
+                BindGroupLayout.Builder layout = BindGroupLayout.builder();
+                for (String tex : new String[]{"World", "Depth", "Mask", "Terrain", "Prev"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+                memoryPipeline = RenderPipeline.builder()
+                        .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/scenememory"))
+                        .withVertexShader("core/screenquad")
+                        .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/scenememory"))
+                        .withBindGroupLayout(layout.withUniform("SceneMemory", UniformType.UNIFORM_BUFFER).build())
+                        .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL))
+                        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                        .build();
+            }
+            // After a teleport, a pause or another world, what it holds is somewhere else.
+            FrameGenConfig cfg = VFrameGen.config();
+            boolean keep = memoryValid && memoryLevel.get() == a.level && a.extractNs > memoryNs
+                    && a.extractNs - memoryNs < 1_000_000_000L && a.pos.distance(memoryPos) <= cfg.maxCameraJumpBlocks;
+            Matrix4f viewProjRot = new Matrix4f(a.proj).mul(a.viewRot);
+            // The camera stood still: what it holds is still right, and drawing it again would cost for nothing.
+            if (keep && a.extractNs - memoryDrawnNs < MEMORY_REFRESH_NS && a.pos.distanceSquared(memoryPos) < 1.0e-10
+                    && viewProjRot.equals(memoryViewProjRot, 1.0e-6f)) {
+                memoryNs = a.extractNs;
+                return true;
+            }
+            boolean reversedZ = ndcDepthAt(a.proj, 1.0f) > ndcDepthAt(a.proj, 100.0f);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                encoder.writeToBuffer(memoryUbo.slice(), Std140Builder.onStack(stack, MEMORY_UBO_SIZE)
+                        .putMat4f(new Matrix4f(memoryViewProjRot).invert())
+                        .putMat4f(new Matrix4f(viewProjRot).translate((float) (memoryPos.x - a.pos.x),
+                                (float) (memoryPos.y - a.pos.y), (float) (memoryPos.z - a.pos.z)))
+                        .putMat4f(new Matrix4f(viewProjRot).invert())
+                        .putMat4f(memoryViewProjRot)
+                        .putVec4(reversedZ ? 1f : 0f, device.getDeviceInfo().isZZeroToOne() ? 1f : 0f, renderWidth, renderHeight)
+                        .putVec4(keep ? 1f : 0f, a.hasTerrainDepth ? 1f : 0f, darkening, darkeningKind)
+                        .get());
+            }
+            GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
+            GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            int to = 1 - memoryAt;
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen remembered scenery", memoryView[to], Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(memoryPipeline));
+                pass.setUniform("World", fromNoHand ? a.noHandView : a.worldView, linear);
+                pass.setUniform("Depth", a.depthView, nearest);
+                pass.setUniform("Mask", a.maskView, nearest);
+                pass.setUniform("Terrain", a.terrainDepthView, nearest);
+                pass.setUniform("Prev", memoryView[memoryAt], linear);
+                pass.setUniform("SceneMemory", memoryUbo);
+                pass.draw(3, 1, 0, 0);
+            }
+            memoryAt = to;
+            memoryNs = a.extractNs;
+            memoryDrawnNs = a.extractNs;
+            memoryLevel = new java.lang.ref.WeakReference<>(a.level);
+            memoryPos.set(a.pos);
+            memoryViewProjRot.set(viewProjRot);
+            memoryValid = true;
+            return true;
+        } catch (RuntimeException e) {
+            memoryFailed = true;
+            memoryValid = false;
+            VFrameGen.LOGGER.warn("Remembered scenery failed; it stays off", e);
+            return false;
+        }
+    }
+
+    private void closeMemory() {
+        for (int k = 0; k < 2; k++) {
+            if (memoryView[k] != null) memoryView[k].close();
+            if (memoryTex[k] != null) memoryTex[k].close();
+            memoryView[k] = null;
+            memoryTex[k] = null;
+        }
+        memoryValid = false;
     }
 
     // Generated frames at the render scale: the search (most of their GPU time) runs on the render
@@ -1668,6 +1845,8 @@ public final class FrameGenerator {
         genPos.set(dstPos);
         boolean lowRes = generateAtRenderScale(b != null);
 
+        GpuQueryPool timer = startGpuTimer(device, encoder);
+
         try (MemoryStack stack = MemoryStack.stackPush()) {
             Std140Builder ub = Std140Builder.onStack(stack, UBO_SIZE).putMat4f(dstInvViewProjRot);
             putSource(ub, a, dstViewProjRot, dstPos);
@@ -1677,7 +1856,10 @@ public final class FrameGenerator {
             putFlags(ub, a, shaderPack, useDepth, zeroToOne);
             putFlags(ub, bb, shaderPack, useDepth, zeroToOne);
             // y: "Follow mobs turning" (entityRotation) also keeps mobs in one piece (reproject.fsh, flowResidual).
-            ub.putVec4(t, cfg.entityRotation ? 1f : 0f, 0f, 0f);
+            // zw: the pack's darkening towards the screen edges, which must not move with the pixels.
+            if (!shaderPack) EdgeDarkening.reset();
+            float darkening = shaderPack ? EdgeDarkening.strength() : 0f, darkeningKind = EdgeDarkening.byBrightness();
+            ub.putVec4(t, cfg.entityRotation ? 1f : 0f, darkening, darkeningKind);
             // Moving entities: only between two real frames (interpolated), where both positions are known.
             int countA = b != null ? putEntities(null, a, b, t, dstViewProjRot, dstPos) : 0;
             int countB = b != null ? putEntities(null, b, a, 1f - t, dstViewProjRot, dstPos) : 0;
@@ -1691,6 +1873,11 @@ public final class FrameGenerator {
             putEntities(ub, b != null ? b : a, b != null ? a : null, 1f - t, dstViewProjRot, dstPos);
             partsOut = null;
             flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
+            // Not kept up where the pass that searches has no texture slot left to read it.
+            int searchPass = lowRes ? 1 : 0;
+            if (b != null && shaderPack && useDepth) EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), reversedZ, zeroToOne);
+            memoryReady = memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
+                    && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL, darkening, darkeningKind);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
             float fw = flow != null ? flow.pixelsPerUnit / flow.width : 0f, fh = flow != null ? flow.pixelsPerUnit / flow.height : 0f;
@@ -1719,19 +1906,18 @@ public final class FrameGenerator {
 
         GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-        GpuQueryPool timer = startGpuTimer(device, encoder);
         if (lowRes) {
             ensureLowRes(device);
-            reprojectPass(encoder, lowView, 1, a, b, linear, nearest);
+            searchPasses(encoder, lowView, 1, a, b, linear, nearest);
             // Anti-aliased before the upscale (on the render scale's pixels, half the cost or less):
             // the real frames get it after theirs, but without it the generated frames' edges came out
             // jagged next to the real frames' smooth ones, and distant detail flickered.
             AntiAliasing.applyGenerated(lowTex, lowView);
             RenderScale.upscaleGenerated(encoder, lowView, renderWidth, renderHeight, upTmpView, upView,
                     width, height, colorFormat, generatedEdgeAdaptive());
-            reprojectPass(encoder, outView, 2, a, b, linear, nearest);
+            reprojectPass(encoder, outView, 2, 0, a, b, linear, nearest);
         } else {
-            reprojectPass(encoder, outView, 0, a, b, linear, nearest);
+            searchPasses(encoder, outView, 0, a, b, linear, nearest);
         }
         if (timer != null) encoder.writeTimestamp(timer, 1);
         return encoder;
@@ -2527,6 +2713,9 @@ public final class FrameGenerator {
         boolean nearLock = !handBuffer && c.firstPerson;
         boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
         CommandEncoder encoder = device.createCommandEncoder();
+        float reach = shaderPack && nearLock ? Math.max(4f, height * PACK_REACH) : 0f;
+        int tile = Math.max(MASK_TILE, 2 * (int) Math.ceil(reach));
+        boolean tiles = nearLock || ownBodyLock(c);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer data = Std140Builder.onStack(stack, MASK_UBO_SIZE)
                     .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(c.proj, LOCKED_DISTANCE, zeroToOne), ownBodyLock(c) ? 1f : 0f)
@@ -2535,29 +2724,60 @@ public final class FrameGenerator {
                     .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
                     .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
                     .putVec4(c.ownTag[0], c.ownTag[1], c.ownTag[2], c.ownTag[3])
-                    .putVec4(c.ownShrink, 0f, 0f, 0f)
+                    .putVec4(c.ownShrink, reach, tiles ? tile : 0f, 0f)
                     .get();
             encoder.writeToBuffer(maskUbo.slice(), data);
         }
         if (maskPipeline == null) {
-            maskPipeline = RenderPipeline.builder()
-                    .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/lockmask"))
-                    .withVertexShader("core/screenquad")
-                    .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/lockmask"))
-                    .withBindGroupLayout(BindGroupLayout.builder()
-                            .withUniform("Depth", UniformType.COMBINED_IMAGE_SAMPLER)
-                            .withUniform("HandDepth", UniformType.COMBINED_IMAGE_SAMPLER)
-                            .withUniform("Terrain", UniformType.COMBINED_IMAGE_SAMPLER)
-                            .withUniform("FullDepth", UniformType.COMBINED_IMAGE_SAMPLER)
-                            .withUniform("MaskParams", UniformType.UNIFORM_BUFFER)
-                            .build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
-                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-                    .build();
+            maskPipeline = maskPipeline(false);
+            maskTilePipeline = maskPipeline(true);
+        }
+        int tilesX = Math.ceilDiv(width, tile), tilesY = Math.ceilDiv(height, tile);
+        if (maskTiles == null || maskTiles.getWidth(0) != tilesX || maskTiles.getHeight(0) != tilesY) {
+            closeMaskTiles();
+            maskTiles = device.createTexture("VFrameGen hand tiles", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
+                    GpuFormat.RGBA8_UNORM, tilesX, tilesY, 1, 1);
+            maskTilesView = device.createTextureView(maskTiles);
         }
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-        try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen hand mask", c.maskView, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(maskPipeline));
+        if (tiles) maskPass(encoder, c, true, nearest);
+        maskPass(encoder, c, false, nearest);
+    }
+
+    /** Side of a tile of the hand mask, in pixels: at least this, and twice the shader pack's reach. */
+    private static final int MASK_TILE = 32;
+    private RenderPipeline maskTilePipeline;
+    private GpuTexture maskTiles;
+    private GpuTextureView maskTilesView;
+
+    private void closeMaskTiles() {
+        if (maskTilesView != null) maskTilesView.close();
+        if (maskTiles != null) maskTiles.close();
+        maskTilesView = null;
+        maskTiles = null;
+    }
+
+    private static RenderPipeline maskPipeline(boolean tiles) {
+        BindGroupLayout.Builder layout = BindGroupLayout.builder();
+        for (String tex : new String[]{"Depth", "HandDepth", "Terrain", "FullDepth"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+        if (!tiles) layout.withUniform("Tiles", UniformType.COMBINED_IMAGE_SAMPLER);
+        RenderPipeline.Builder builder = RenderPipeline.builder()
+                .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, tiles ? "pipeline/lockmask_tiles" : "pipeline/lockmask"))
+                .withVertexShader("core/screenquad")
+                .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/lockmask"))
+                .withBindGroupLayout(layout.withUniform("MaskParams", UniformType.UNIFORM_BUFFER).build())
+                .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
+                .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+        if (tiles) builder.withShaderDefine("TILES");
+        return builder.build();
+    }
+
+    /** tiles: where the held item or the own body is near at all, first, in maskTiles; then the mask itself. */
+    private void maskPass(CommandEncoder encoder, FrameSlot c, boolean tiles, GpuSampler nearest) {
+        GpuTextureView to = tiles ? maskTilesView : c.maskView;
+        try (RenderPass pass = encoder.createRenderPass(() -> tiles ? "VFrameGen hand tiles" : "VFrameGen hand mask", to, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(tiles ? maskTilePipeline : maskPipeline));
+            if (!tiles) pass.setUniform("Tiles", maskTilesView, nearest);
             pass.setUniform("Depth", c.depthView, nearest);
             pass.setUniform("HandDepth", c.handDepthView, nearest);
             pass.setUniform("Terrain", c.terrainDepthView, nearest);
@@ -2753,10 +2973,10 @@ public final class FrameGenerator {
     private static OpticalFlow.Pair flowFor(FrameSlot a, FrameSlot b) {
         return useShaderFlow() ? ShaderFlow.forPair(a.noHand, b.noHand) : OpticalFlow.forPair(a.noHand, b.noHand);
     }
-    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, boolean flowTex, boolean mapLayer) {
+    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory) {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -2773,6 +2993,7 @@ public final class FrameGenerator {
                 layout.withUniform("PicA", UniformType.COMBINED_IMAGE_SAMPLER);
                 if (interpolate) layout.withUniform("PicB", UniformType.COMBINED_IMAGE_SAMPLER);
             }
+            if (memory) layout.withUniform("Memory", UniformType.COMBINED_IMAGE_SAMPLER);
             layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER);
             for (String u : PARTS_UNIFORMS) layout.withUniform(u, UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
@@ -2786,6 +3007,11 @@ public final class FrameGenerator {
             if (autoHud) builder.withShaderDefine("AUTOHUD");
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
             if (mapLayer) builder.withShaderDefine("MAPLAYER");
+            if (smooth) builder.withShaderDefine("SMOOTHEDGES");
+            if (memory) builder.withShaderDefine("MEMORY");
+            if (step == 1) builder.withShaderDefine("FIRST");
+            // The triangle is drawn at the near end (0): in front of the marked pixels (1), not of the others (0).
+            if (step != 0) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
             // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
