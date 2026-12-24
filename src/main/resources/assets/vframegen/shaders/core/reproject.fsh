@@ -131,6 +131,7 @@ struct Warp {
     int reason;
     bool hit;      // a real match for this pixel (not a fill, not off screen)
     vec3 still;    // this source's world at the output pixel, not warped
+    float smear;   // tainted: how much that shows (0 to 1), from how far it moved
     float rest;    // how much of still to show instead (0 to 1): next to the held item, hardly moved
     bool entity;   // the match is on a moving entity
     bool part;     // ...and on one of its model parts: moved with that part, in the pose of this frame
@@ -747,6 +748,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
     w.rest = 0.0;
+    w.smear = 0.0;
     bool lyric = false;
     vec2 lyricFrom = uvDst;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
@@ -903,12 +905,21 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     }
 #endif
     w.tainted = taintedAt(mask, uv, uvDst, flags);
-    if (besideHand || w.tainted) {
+    float movedPx = length((uvSrc - uvDst) / Params2.zw);
+    bool rim = nearLocked(mask, uvDst, flags); // the 3 px around the item (the item itself returned above)
+    if (rim || besideHand) {
         // Clean scenery there is right while the world moves past the item. With the camera (almost) still it
         // is not: real frames show the item's soft edge, so the rim around the item flickered between the two.
-        // So the frame's own pixels stay, and give way over the first few pixels of motion.
-        w.rest = 1.0 - smoothstep(1.0, 6.0, length((uvSrc - uvDst) / Params2.zw));
+        // So the frame's own pixels stay, and give way as the motion grows. The rim is so thin that its
+        // soft edge matters more than its scenery being a few pixels off.
+        w.rest = 1.0 - (rim ? smoothstep(3.0, 16.0, movedPx) : smoothstep(1.0, 6.0, movedPx));
         if (w.rest > 0.0) w.still = sceneColor(world, noHand, mask, uvDst, flags);
+    }
+    if (w.tainted) {
+        // A smear a few pixels off is not seen, but other scenery in its place (softer, without the smear)
+        // is: in slow turns the area around the item flickered. So it only gives way as it moves farther.
+        w.smear = smoothstep(4.0, 14.0, movedPx);
+        if (w.smear <= 0.0) w.tainted = false;
     }
     if (contested) {
         // At a depth edge, bilinear filtering would blend foreground into background.
@@ -1026,6 +1037,36 @@ vec4 memoryTexel(vec2 uv, vec2 size) {
     }
     return textureLod(Memory, uv, 0.0);
 }
+
+// The remembered colour between its pixels, as sharp as it was (Catmull-Rom, kept within the four nearest). The
+// memory is moved again with every real frame, and a plain filtered read each time blurred it more and more:
+// next to the held item, generated frames were soft where real ones are sharp, a flicker in slow turns.
+vec3 sharpMemory(vec2 uv, vec2 size) {
+    vec2 pos = uv * size - 0.5;
+    ivec2 at = ivec2(floor(pos)), last = ivec2(size) - 1;
+    vec2 f = pos - vec2(at);
+    vec4 wx = vec4(f.x * (-0.5 + f.x * (1.0 - 0.5 * f.x)), 1.0 + f.x * f.x * (-2.5 + 1.5 * f.x),
+                   f.x * (0.5 + f.x * (2.0 - 1.5 * f.x)), f.x * f.x * (-0.5 + 0.5 * f.x));
+    vec4 wy = vec4(f.y * (-0.5 + f.y * (1.0 - 0.5 * f.y)), 1.0 + f.y * f.y * (-2.5 + 1.5 * f.y),
+                   f.y * (0.5 + f.y * (2.0 - 1.5 * f.y)), f.y * f.y * (-0.5 + 0.5 * f.y));
+    vec3 sum = vec3(0.0), lo = vec3(1.0e9), hi = vec3(-1.0e9);
+    float total = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            vec4 c = texelFetch(Memory, clamp(at + ivec2(x - 1, y - 1), ivec2(0), last), 0);
+            if (c.a < 0.0) continue; // nothing remembered there
+            float w = wx[x] * wy[y];
+            sum += c.rgb * w;
+            total += w;
+            if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
+                lo = min(lo, c.rgb);
+                hi = max(hi, c.rgb);
+            }
+        }
+    }
+    if (total < 0.5 || hi.x < lo.x) return texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), last), 0).rgb;
+    return clamp(sum / total, lo, hi);
+}
 #endif
 
 // The remembered world at this output pixel. False: nothing remembered there.
@@ -1035,6 +1076,7 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
     vec2 size = vec2(textureSize(Memory, 0));
     vec3 sky = projectDirection(uvDst, AViewProjRot);
     float best = -1.0;
+    vec2 bestUv = uvDst;
     for (int chain = sky.z < 0.5 ? 1 : 0; chain < 2; chain++) {
         vec2 uv = chain == 0 ? sky.xy : uvDst;
         for (int i = 0; i < 5; i++) {
@@ -1056,12 +1098,13 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
             float err = length((landed - uvDst) * size);
             if (err < 1.0 && m.a > best) {
                 best = m.a;
-                color = m.rgb;
+                bestUv = uv;
             }
             if (err < 0.05) break;
             uv += uvDst - landed;
         }
     }
+    if (best >= 0.0) color = sharpMemory(bestUv, size);
     return best >= 0.0;
 #else
     return false;
@@ -1223,7 +1266,10 @@ void main() {
             }
         }
     }
-    if (!pFixed) color = mix(color, p.still, p.rest);
+    if (!pFixed) {
+        if (p.hit && p.tainted) color = mix(p.color, color, p.smear);
+        color = mix(color, p.still, p.rest);
+    }
 #endif
 
     if (Params.w > 0.5) {

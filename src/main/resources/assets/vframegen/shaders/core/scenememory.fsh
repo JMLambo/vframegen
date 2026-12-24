@@ -41,6 +41,36 @@ vec4 prevAt(vec2 uv) {
     return textureLod(Prev, uv, 0.0);
 }
 
+// The remembered colour between its pixels, as sharp as it was (Catmull-Rom, kept within the four nearest). The
+// memory is moved again with every real frame, and a plain filtered read each time blurred it more and more:
+// next to the held item, generated frames were soft where real ones are sharp, a flicker in slow turns.
+vec3 sharpPrev(vec2 uv, vec2 size) {
+    vec2 pos = uv * size - 0.5;
+    ivec2 at = ivec2(floor(pos)), last = ivec2(size) - 1;
+    vec2 f = pos - vec2(at);
+    vec4 wx = vec4(f.x * (-0.5 + f.x * (1.0 - 0.5 * f.x)), 1.0 + f.x * f.x * (-2.5 + 1.5 * f.x),
+                   f.x * (0.5 + f.x * (2.0 - 1.5 * f.x)), f.x * f.x * (-0.5 + 0.5 * f.x));
+    vec4 wy = vec4(f.y * (-0.5 + f.y * (1.0 - 0.5 * f.y)), 1.0 + f.y * f.y * (-2.5 + 1.5 * f.y),
+                   f.y * (0.5 + f.y * (2.0 - 1.5 * f.y)), f.y * f.y * (-0.5 + 0.5 * f.y));
+    vec3 sum = vec3(0.0), lo = vec3(1.0e9), hi = vec3(-1.0e9);
+    float total = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            vec4 c = texelFetch(Prev, clamp(at + ivec2(x - 1, y - 1), ivec2(0), last), 0);
+            if (c.a < 0.0) continue; // nothing remembered there
+            float w = wx[x] * wy[y];
+            sum += c.rgb * w;
+            total += w;
+            if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
+                lo = min(lo, c.rgb);
+                hi = max(hi, c.rgb);
+            }
+        }
+    }
+    if (total < 0.5 || hi.x < lo.x) return texelFetch(Prev, clamp(ivec2(uv * size), ivec2(0), last), 0).rgb;
+    return clamp(sum / total, lo, hi);
+}
+
 vec4 remembered(vec2 uvDst) {
     vec2 ndc = uvDst * 2.0 - 1.0;
     vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0);
@@ -51,6 +81,7 @@ vec4 remembered(vec2 uvDst) {
     bool behind = s.w <= 1.0e-6;
     vec2 skyUv = behind ? uvDst : (s.xy / s.w) * 0.5 + 0.5;
     vec4 best = vec4(0.0, 0.0, 0.0, -1.0);
+    vec2 bestUv = uvDst;
     for (int chain = behind ? 1 : 0; chain < 2; chain++) {
         vec2 uv = chain == 0 ? skyUv : uvDst;
         for (int i = 0; i < 5; i++) {
@@ -74,11 +105,15 @@ vec4 remembered(vec2 uvDst) {
                 m.a = max(Params.x > 0.5 ? z : 1.0 - z, 0.0);
             }
             float err = length((landed - uvDst) * Params.zw);
-            if (err < 1.0 && m.a > best.a) best = m;
+            if (err < 1.0 && m.a > best.a) {
+                best = m;
+                bestUv = uv;
+            }
             if (err < 0.05) break;
             uv += uvDst - landed;
         }
     }
+    if (best.a >= 0.0) best.rgb = sharpPrev(bestUv, Params.zw);
     return best;
 }
 
