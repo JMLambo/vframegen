@@ -378,6 +378,11 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     // low-resolution image is jittered.)
     if (Out.y > 0.5) return catmullRom(noHand, uv);
 #endif
+#ifdef LAYERS
+    // The world behind translucent blocks, already without the held item (splitlayers.fsh). The blocks are
+    // laid over it afterwards (LAYER).
+    return texture(noHand, uv).rgb;
+#endif
     bool behindHand = false;
     if (flags.x > 0.5) {
         // Within a pixel of the hand too (the whole 3x3 around uv): a filtered World read there
@@ -765,7 +770,11 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec3 finalPx;
     guiPixel(uvDst, fromB, finalTex, guiUv, finalPx);
     vec3 worldPx = texture(world, uvDst).rgb;
+#ifdef LAYERS
+    w.still = texture(noHand, uvDst).rgb;
+#else
     w.still = worldPx;
+#endif
     w.rest = 0.0;
     w.smear = 0.0;
     bool lyric = false;
@@ -1157,11 +1166,17 @@ bool clean(bool fromB, vec2 uv) {
 // The world at a clean spot, plainly filtered: it is only averaged.
 vec3 plainWorld(bool fromB, vec2 uv) {
 #ifndef INTERPOLATE
+#ifdef LAYERS
+    return textureLod(NoHandA, uv, 0.0).rgb;
+#endif
 #ifdef LOWRES
     if (Out.y > 0.5) return textureLod(NoHandA, uv, 0.0).rgb;
 #endif
     return textureLod(WorldA, uv, 0.0).rgb;
 #else
+#ifdef LAYERS
+    return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
+#endif
 #ifdef LOWRES
     if (Out.y > 0.5) return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
 #endif
@@ -1240,6 +1255,97 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
 #endif
 #endif
 
+#ifdef LAYER
+// The translucent blocks of a real frame (splitlayers.fsh), bound in place of the world without the held item, and
+// the depth with them in it, in place of the opaque world's. Drawn over the finished generated frame.
+//
+// Which spot of the source's layer is at output pixel uvDst: the search of warp(), by the surfaces' own depth.
+// found: false where the source does not have the spot (hidden behind something nearer, or off its screen).
+vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot,
+             bool useDepth, bool fromB, out bool found) {
+    ivec2 size = textureSize(layer, 0);
+    vec2 screen = Out.x / Params2.zw;
+    vec3 sky = projectDirection(uvDst, viewProjRot);
+    bool skyBehind = sky.z < 0.5;
+    found = false;
+    vec2 hit = uvDst, miss = skyBehind ? uvDst : sky.xy;
+    float hitNear = -2.0, lowNear = 2.0, missNear = 2.0;
+    if (!useDepth) {
+        found = !skyBehind;
+        hit = sky.xy;
+    }
+    for (int chain = skyBehind ? 1 : 0; chain < 2 && useDepth; chain++) {
+        vec2 uv = chain == 0 ? sky.xy : uvDst;
+        for (int i = 0; i < 6; i++) {
+            vec2 uvc = clamp(uv, 0.0, 1.0);
+            float d = texture(depthTex, uvc).r;
+            bool far = isSky(d);
+            if (far && skyBehind) break;
+            vec2 landed;
+            if (far) landed = uvDst + (uvc - sky.xy);
+            else {
+                vec4 p = invViewProj * vec4(uvc * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+                if (abs(p.w) < 1.0e-12) break;
+                vec3 pos = p.xyz / p.w;
+                // A mob in front of the blocks hides them where it is in the output. (The blocks themselves are in
+                // no mob, only sometimes in the padded box around one.)
+                bool block = texelFetch(layer, clamp(ivec2(uvc * vec2(size)), ivec2(0), size - 1), 0).a > 0.0;
+                if (!block && drawnByEntity(uvc, d, fromB)) pos += entityMotion(pos, fromB, 1.0);
+                vec4 clip = dstViewProj * vec4(pos, 1.0);
+                if (clip.w <= 1.0e-6) break;
+                landed = (clip.xy / clip.w) * 0.5 + 0.5;
+            }
+            float err = length((landed - uvDst) * screen);
+            float near = far ? -1.0 : nearness(d);
+            if (err < 1.0) {
+                lowNear = min(lowNear, near);
+                if (near > hitNear) {
+                    hitNear = near;
+                    hit = uvc;
+                    found = true;
+                }
+            } else if (near < missNear) {
+                missNear = near;
+                miss = uvc;
+            }
+            if (far || err < 0.05) break;
+            uv += uvDst - landed;
+        }
+    }
+    vec2 at = found ? hit : miss;
+    if (offscreen(at)) found = false;
+    at = clamp(at, 0.0, 1.0);
+    // At an edge between depths, not a mix of the two (see warp()).
+    if (!found || hitNear - lowNear > 1.0e-4) return texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
+    return textureLod(layer, at, 0.0);
+}
+
+vec4 layerFrom(bool fromB, vec2 uvDst, out bool found) {
+#ifdef INTERPOLATE
+    if (fromB) return layerAt(uvDst, NoHandB, DepthB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags.w > 0.5, true, found);
+#endif
+    return layerAt(uvDst, NoHandA, DepthA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags.w > 0.5, false, found);
+}
+
+void main() {
+    fragColor = vec4(0.0);
+    bool found;
+#ifdef INTERPOLATE
+    // The same frame decides as for the world behind: the one nearer in time, the other only for what it lacks.
+    bool useB = Mix.x >= 0.5;
+    if (useB ? fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+    vec4 c = layerFrom(useB, texCoord, found);
+    if (!found) {
+        vec4 other = layerFrom(!useB, texCoord, found);
+        if (found) c = other;
+    }
+#else
+    if (fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+    vec4 c = layerFrom(false, texCoord, found);
+#endif
+    fragColor = c;
+}
+#else
 void main() {
     vec2 uvDst = texCoord;
 #ifdef FIRST
@@ -1457,3 +1563,4 @@ void main() {
     }
     fragColor = vec4(color, 1.0);
 }
+#endif

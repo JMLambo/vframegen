@@ -19,13 +19,12 @@ final class FrameSlot {
     /** Depth right before the held item, with everything drawn (own-body test). Null without First-person Model. */
     GpuTextureView fullDepthView;
     boolean hasFullDepth;
-    /**
-     * The layers of translucent blocks (ice, stained glass, water...): the depth with their surfaces in it, the depth and the
-     * colour from before they were drawn. Made when first needed (ensureLayers); layerSources says this frame has them.
-     */
-    GpuTexture surfaceDepth, opaqueDepth, opaqueColor;
-    GpuTextureView surfaceDepthView, opaqueDepthView, opaqueColorView;
-    boolean layerSources;
+    /** Translucent blocks alone (splitlayers.fsh), and the depth with them in it. Made on first use (ensureLayer). */
+    GpuTexture layer, layerDepth;
+    GpuTextureView layerView, layerDepthView;
+    /** layer holds this frame's translucent blocks, and noHand the world behind them. */
+    boolean layered;
+    private GpuFormat colorFormat;
     /** fixedMask was drawn for this frame (it is skipped when no effect reads it). */
     boolean fixedMaskValid;
     /** terrainDepth holds this frame's depth from before entities were drawn. */
@@ -108,8 +107,6 @@ final class FrameSlot {
     private int rw, rh;
     private GpuFormat depthFormat;
     private boolean fullDepthFailed;
-    private boolean layersFailed;
-    private GpuFormat colorFormat;
 
     /** The depth taken just before the held item, for the own-body lock; made when first needed. False if it cannot be. */
     boolean ensureFullDepth() {
@@ -131,38 +128,26 @@ final class FrameSlot {
         }
     }
 
-    /** The textures the layer depth is made from (see FrameGenerator.layerDepth), made on first use. False if they cannot be. */
-    boolean ensureLayers() {
-        if (surfaceDepth != null) return true;
-        if (layersFailed || depthFormat == null || colorFormat == null) return false;
+    /** The textures for translucent blocks. Throws when they cannot be made. */
+    void ensureLayer() {
+        if (layerDepthView != null) return;
         GpuDevice device = RenderSystem.getDevice();
-        try {
-            int sampled = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC;
-            surfaceDepth = device.createTexture("VFrameGen " + name + " depth with translucents", sampled, depthFormat, rw, rh, 1, 1);
-            surfaceDepthView = device.createTextureView(surfaceDepth);
-            opaqueDepth = device.createTexture("VFrameGen " + name + " depth before translucents", sampled, depthFormat, rw, rh, 1, 1);
-            opaqueDepthView = device.createTextureView(opaqueDepth);
-            opaqueColor = device.createTexture("VFrameGen " + name + " world before translucents", sampled, colorFormat, rw, rh, 1, 1);
-            opaqueColorView = device.createTextureView(opaqueColor);
-            return true;
-        } catch (RuntimeException e) {
-            closeLayers();
-            layersFailed = true;
-            VFrameGen.LOGGER.warn("Could not allocate the textures for translucent blocks; they are moved by the depth behind them", e);
-            return false;
-        }
+        layer = device.createTexture("VFrameGen " + name + " translucent blocks",
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, colorFormat, rw, rh, 1, 1);
+        layerView = device.createTextureView(layer);
+        layerDepth = device.createTexture("VFrameGen " + name + " depth with translucent blocks",
+                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, depthFormat, rw, rh, 1, 1);
+        layerDepthView = device.createTextureView(layerDepth);
     }
 
-    private void closeLayers() {
-        layerSources = false;
-        for (GpuTextureView v : new GpuTextureView[]{surfaceDepthView, opaqueDepthView, opaqueColorView}) {
-            if (v != null) v.close();
-        }
-        for (GpuTexture t : new GpuTexture[]{surfaceDepth, opaqueDepth, opaqueColor}) {
-            if (t != null) t.close();
-        }
-        surfaceDepthView = opaqueDepthView = opaqueColorView = null;
-        surfaceDepth = opaqueDepth = opaqueColor = null;
+    void closeLayer() {
+        layered = false;
+        if (layerView != null) layerView.close();
+        if (layer != null) layer.close();
+        if (layerDepthView != null) layerDepthView.close();
+        if (layerDepth != null) layerDepth.close();
+        layerView = layerDepthView = null;
+        layer = layerDepth = null;
     }
 
     /** The minimap layer texture, made (or remade) at w x h. False if it cannot be. */
@@ -214,8 +199,7 @@ final class FrameSlot {
         this.rh = rh;
         this.depthFormat = depthFormat;
         fullDepthFailed = false;
-        layersFailed = false;
-        this.colorFormat = color;
+        colorFormat = color;
         mask = device.createTexture("VFrameGen " + name + " hand mask",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);
@@ -234,7 +218,7 @@ final class FrameSlot {
 
     void release() {
         closeMapLayer();
-        closeLayers();
+        closeLayer();
         for (GpuTextureView v : new GpuTextureView[]{worldView, noHandView, finalView, depthView, handDepthView, maskView, terrainDepthView, fixedMaskView, fullDepthView}) {
             if (v != null) v.close();
         }
