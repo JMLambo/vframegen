@@ -1626,7 +1626,7 @@ public final class FrameGenerator {
      * Brings the memory up to real frame a, once per real frame. Only where the held item is part of the
      * picture (a shader pack): without one the world behind it is known (FrameSlot.noHand). False: none to use.
      */
-    private boolean updateMemory(CommandEncoder encoder, FrameSlot a, boolean fromNoHand) {
+    private boolean updateMemory(CommandEncoder encoder, FrameSlot a, boolean fromNoHand, float darkening, float darkeningKind) {
         boolean wanted = !memoryFailed && !(a.hasHand && !Compat.shaderPackActive()) && (a.firstPerson || ownBodyLock(a));
         if (!wanted) {
             memoryValid = false;
@@ -1678,7 +1678,7 @@ public final class FrameGenerator {
                         .putMat4f(new Matrix4f(viewProjRot).invert())
                         .putMat4f(memoryViewProjRot)
                         .putVec4(reversedZ ? 1f : 0f, device.getDeviceInfo().isZZeroToOne() ? 1f : 0f, renderWidth, renderHeight)
-                        .putVec4(keep ? 1f : 0f, a.hasTerrainDepth ? 1f : 0f, 0f, 0f)
+                        .putVec4(keep ? 1f : 0f, a.hasTerrainDepth ? 1f : 0f, darkening, darkeningKind)
                         .get());
             }
             GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
@@ -1811,7 +1811,10 @@ public final class FrameGenerator {
             putFlags(ub, a, shaderPack, useDepth, zeroToOne);
             putFlags(ub, bb, shaderPack, useDepth, zeroToOne);
             // y: "Follow mobs turning" (entityRotation) also keeps mobs in one piece (reproject.fsh, flowResidual).
-            ub.putVec4(t, cfg.entityRotation ? 1f : 0f, 0f, 0f);
+            // zw: the pack's darkening towards the screen edges, which must not move with the pixels.
+            if (!shaderPack) EdgeDarkening.reset();
+            float darkening = shaderPack ? EdgeDarkening.strength() : 0f, darkeningKind = EdgeDarkening.byBrightness();
+            ub.putVec4(t, cfg.entityRotation ? 1f : 0f, darkening, darkeningKind);
             // Moving entities: only between two real frames (interpolated), where both positions are known.
             int countA = b != null ? putEntities(null, a, b, t, dstViewProjRot, dstPos) : 0;
             int countB = b != null ? putEntities(null, b, a, 1f - t, dstViewProjRot, dstPos) : 0;
@@ -1827,8 +1830,9 @@ public final class FrameGenerator {
             flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
             // Not kept up where the pass that searches has no texture slot left to read it.
             int searchPass = lowRes ? 1 : 0;
+            if (b != null && shaderPack && useDepth) EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), reversedZ, zeroToOne);
             memoryReady = b != null && memoryFits(searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
-                    && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL);
+                    && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL, darkening, darkeningKind);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
             float fw = flow != null ? flow.pixelsPerUnit / flow.width : 0f, fh = flow != null ? flow.pixelsPerUnit / flow.height : 0f;

@@ -53,7 +53,8 @@ layout(std140) uniform FrameGen {
     vec4 Params2;  // x: reversed Z, y: depth range zero-to-one, z: 1/width, w: 1/height
     vec4 AFlags;   // x: hand buffer valid, y: near-depth hand lock, z: its depth threshold, w: use depth
     vec4 BFlags;
-    vec4 Mix;      // x: position between A (0) and B (1), y: mobs move with their body only (setting entityRotation)
+    vec4 Mix;      // x: position between A (0) and B (1), y: mobs move with their body only (setting entityRotation),
+                   // z: a shader pack's darkening towards the screen edges (0: none), w: 1: dark places more
     vec4 EntCount; // x: entities in A, y: in B, z/w: TerrainA/B valid
     // Per source, 32 x (box min (w: screen motion x), box max (w: y), motion to the output frame (w:
     // body turn, radians), screen rectangle in the output, position it turns about), relative to its camera.
@@ -317,6 +318,20 @@ bool nearLocked(sampler2D mask, vec2 uv, vec4 flags) {
 // somewhere else. Unmoved, it shows as in the real frame.
 bool taintedAt(sampler2D mask, vec2 uv, vec2 uvDst, vec4 flags) {
     return flags.y > 0.5 && texture(mask, uv).b > 0.5 && length((uv - uvDst) / Params2.zw) > 1.5;
+}
+
+// A shader pack's darkening towards the screen edges (measured: EdgeDarkening) stays where it is on the screen
+// when a pixel moves: taken off for where it was read, put back for where it is shown.
+vec3 moveDarkening(vec3 c, vec2 from, vec2 to) {
+    if (Mix.z <= 0.0 || from == to) return c;
+    vec2 a = from - 0.5, b = to - 0.5;
+    float qa = min(Mix.z * dot(a, a), 0.95), qb = min(Mix.z * dot(b, b), 0.95);
+    if (Mix.w < 0.5) return c * ((1.0 - qb) / (1.0 - qa));
+    // It darkens by 1 - q * (1 - x), x: the brightness before it (EdgeDarkening.undarkened).
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    if (l <= 1.0e-5 || l >= 1.0) return c;
+    float x = qa < 1.0e-4 ? l : (qa - 1.0 + sqrt((1.0 - qa) * (1.0 - qa) + 4.0 * qa * l)) / (2.0 * qa);
+    return c * ((1.0 - qb * (1.0 - x)) / (1.0 - qa * (1.0 - x)));
 }
 
 bool offscreen(vec2 uv) {
@@ -940,6 +955,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                   + sceneColor(world, noHand, mask, uv - vec2(0.0, px.y), flags);
         c = colourClamp(c + (c - blur * 0.25) * Params.z);
     }
+    c = moveDarkening(c, uv, uvDst);
 #ifndef INTERPOLATE
     c = mix(c, w.still, w.rest); // (between two real frames: main(), after the other one is looked at)
 #endif
@@ -1109,7 +1125,7 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
             uv += uvDst - landed;
         }
     }
-    if (best >= 0.0) color = sharpMemory(bestUv, size);
+    if (best >= 0.0) color = moveDarkening(sharpMemory(bestUv, size), bestUv, uvDst);
     return best >= 0.0;
 #else
     return false;
@@ -1126,7 +1142,7 @@ bool clean(sampler2D mask, vec2 uv, vec4 flags) {
 // nearest most. From a little past the item's edge, as deep as the spot is behind it but never far: scenery from
 // farther away showed as patches (snow in a gap with water all around). uv: the hidden spot. False: no clean
 // scenery near, or the item does not hide it (a spot behind a block's edge: the usual fill is better).
-bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags, out vec3 color) {
+bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags, vec2 uvDst, out vec3 color) {
     color = vec3(0.0);
     if (offscreen(uv) || clean(mask, uv, flags)) return false;
     float total = 0.0;
@@ -1149,7 +1165,7 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
             vec2 from = uv + dir * (d + min(d, 0.015));
             if (offscreen(from) || !clean(mask, from, flags)) from = uv + dir * d;
             float weight = 1.0 / (d * d);
-            color += sceneColor(world, noHand, mask, from, flags) * weight;
+            color += moveDarkening(sceneColor(world, noHand, mask, from, flags), from, uvDst) * weight;
             total += weight;
             break;
         }
@@ -1262,8 +1278,8 @@ void main() {
                     bool fromMain = oe > 0.0 || offscreen(o.uv);
                     bool fromB = useB == fromMain;
                     vec2 at = fromMain ? p.uv : o.uv;
-                    have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, made)
-                                 : besideItem(WorldA, NoHandA, MaskA, at, AFlags, made);
+                    have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, uvDst, made)
+                                 : besideItem(WorldA, NoHandA, MaskA, at, AFlags, uvDst, made);
                     madeReason = R_FILL;
                 }
                 if (oe > 0.0) {
