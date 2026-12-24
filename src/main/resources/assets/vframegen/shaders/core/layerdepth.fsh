@@ -20,7 +20,7 @@ uniform sampler2D ColorAfter;
 
 layout(location = 0) in vec2 texCoord;
 
-const int R = 2; // window: 5 x 5
+const int R = 3; // window: 7 x 7
 
 // Brighter is nearer or not: with reversed Z the nearer depth is the larger.
 bool nearer(float a, float b) {
@@ -65,8 +65,9 @@ void main() {
     // After = c * Before + constant, the best c in 0..1 (a tint dims what is behind it, never inverts it).
     float c = vb > 1.0e-6 ? clamp(cab / vb, 0.0, 1.0) : 0.0;
     float residual = max(va - 2.0 * c * cab + c * c * vb, 0.0);
-    // The surface has detail of its own when what is left is a visible part of the detail there is.
-    bool detail = va > 4.0e-4; // about 2 % in compressed brightness
-    bool own = residual > 0.5 * va;
-    if (detail && own) gl_FragDepth = surface;
+    // The background's detail is what is seen only where there is detail and it is (mostly) the background's. Flat
+    // spots (a pane's middle, water over smooth ground) go with the surface: it is the same plane all around, so
+    // the depth stays even, where choosing by the little detail there made it flicker from pixel to pixel.
+    bool background = va > 1.5e-4 && residual < 0.4 * va;
+    if (!background) gl_FragDepth = surface;
 }
