@@ -131,6 +131,7 @@ struct Warp {
     int reason;
     bool hit;      // a real match for this pixel (not a fill, not off screen)
     vec3 still;    // this source's world at the output pixel, not warped
+    float rest;    // how much of still to show instead (0 to 1): next to the held item, hardly moved
     bool entity;   // the match is on a moving entity
     bool part;     // ...and on one of its model parts: moved with that part, in the pose of this frame
     bool flowed;   // optical flow moved the match (motion depth could not see)
@@ -745,6 +746,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     guiPixel(uvDst, fromB, finalTex, guiUv, finalPx);
     vec3 worldPx = texture(world, uvDst).rgb;
     w.still = worldPx;
+    w.rest = 0.0;
     bool lyric = false;
     vec2 lyricFrom = uvDst;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
@@ -875,7 +877,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 
     w.uv = uvSrc;
     vec2 uv = clamp(uvSrc, vec2(0.0), vec2(1.0));
-    if (nearLocked(mask, uv, flags)) {
+    bool besideHand = nearLocked(mask, uv, flags);
+    if (besideHand) {
         // That would copy the held item into the world next to it. The world behind it is not in
         // this source, so carry on past the item along the same motion.
         w.reason = R_PAST_HAND;
@@ -896,9 +899,17 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         vec2 to = uv;
         for (int i = 0; i < 12 && texture(mask, to).b > 0.5; i++) to = clamp(to + stepUv, vec2(0.0), vec2(1.0));
         if (texture(mask, to).b <= 0.5) uv = to;
+        besideHand = true;
     }
 #endif
     w.tainted = taintedAt(mask, uv, uvDst, flags);
+    if (besideHand || w.tainted) {
+        // Clean scenery there is right while the world moves past the item. With the camera (almost) still it
+        // is not: real frames show the item's soft edge, so the rim around the item flickered between the two.
+        // So the frame's own pixels stay, and give way over the first few pixels of motion.
+        w.rest = 1.0 - smoothstep(1.0, 6.0, length((uvSrc - uvDst) / Params2.zw));
+        if (w.rest > 0.0) w.still = sceneColor(world, noHand, mask, uvDst, flags);
+    }
     if (contested) {
         // At a depth edge, bilinear filtering would blend foreground into background.
         vec2 size = 1.0 / Params2.zw;
@@ -913,6 +924,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                   + sceneColor(world, noHand, mask, uv - vec2(0.0, px.y), flags);
         c = colourClamp(c + (c - blur * 0.25) * Params.z);
     }
+#ifndef INTERPOLATE
+    c = mix(c, w.still, w.rest); // (between two real frames: main(), after the other one is looked at)
+#endif
 #ifndef LOWRES
     if (lyric) {
         c = overLyric(c, lyricFrom, finalTex, world);
@@ -1135,15 +1149,15 @@ void main() {
         reason = p.reason;
 #ifdef SMOOTHEDGES
         vec3 seen;
-        if (!pFixed && (!p.hit || p.tainted) && memoryAt(uvDst, seen)) {
+        if (!pFixed && (!p.hit || p.tainted) && p.rest < 1.0 && memoryAt(uvDst, seen)) {
             color = seen;
             reason = R_MEMORY;
         } else
 #endif
         if (!pFixed && (!p.hit || p.tainted)) {
             // Where the other frame's hand was, and this one's warp found nothing (it lands on
-            // its own hand edge) or only what a shader pack smeared around its own hand: the world there barely moves in a fraction of a frame, so show
-            // it unwarped instead of a fill that streaks.
+            // its own hand edge) or only what a shader pack smeared around its own hand: the world there
+            // barely moves in a fraction of a frame, so show it unwarped instead of a fill that streaks.
             color = p.still;
             reason = R_ROTATION;
         }
@@ -1156,10 +1170,10 @@ void main() {
         color = p.color;
         reason = pClean && p.flowed ? R_FLOW : p.reason;
 #ifdef SMOOTHEDGES
-        float e = pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : 1.0;
+        float e = pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
         if (e > 0.0) {
 #else
-        if (!pClean) {
+        if (!pClean && p.rest < 1.0) {
 #endif
             // (One place for the other frame's search: each one more in the code slowed every pixel.)
             Warp o = useB ? warpA(uvDst) : warpB(uvDst);
@@ -1209,6 +1223,7 @@ void main() {
             }
         }
     }
+    if (!pFixed) color = mix(color, p.still, p.rest);
 #endif
 
     if (Params.w > 0.5) {
