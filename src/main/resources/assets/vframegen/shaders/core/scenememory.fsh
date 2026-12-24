@@ -127,4 +127,6 @@ void main() {
     } else {
         fragColor = Params2.x > 0.5 ? remembered(uv) : vec4(0.0, 0.0, 0.0, -1.0);
     }
+    // A broken colour (some packs write them to float images) would spread from frame to frame in here.
+    if (any(isnan(fragColor)) || any(isinf(fragColor))) fragColor = vec4(0.0, 0.0, 0.0, -1.0);
 }

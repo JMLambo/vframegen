@@ -879,6 +879,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 
     w.uv = uvSrc;
     vec2 uv = clamp(uvSrc, vec2(0.0), vec2(1.0));
+    bool matched = w.hit;
     bool besideHand = nearLocked(mask, uv, flags);
     if (besideHand) {
         // That would copy the held item into the world next to it. The world behind it is not in
@@ -905,7 +906,11 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     }
 #endif
     w.tainted = taintedAt(mask, uv, uvDst, flags);
-    float movedPx = length((uvSrc - uvDst) / Params2.zw);
+    // In pixels of a 1080p picture, so that a turn looks the same at any resolution. Without a match uvSrc is only
+    // the best guess, often this very pixel: there at least as far as the camera's turn moves it.
+    vec2 moved = (uvSrc - uvDst) / Params2.zw;
+    vec2 turned = matched || skyBehind ? vec2(0.0) : (skyUv - uvDst) / Params2.zw;
+    float movedPx = max(length(moved), length(turned)) * 1080.0 * Params2.w;
     bool rim = nearLocked(mask, uvDst, flags); // the 3 px around the item (the item itself returned above)
     if (rim || besideHand) {
         // Clean scenery there is right while the world moves past the item. With the camera (almost) still it
@@ -1119,10 +1124,11 @@ bool clean(sampler2D mask, vec2 uv, vec4 flags) {
 
 // Hidden behind the held item in this source and never seen: made up from the scenery on both sides of the
 // item, mirrored at its edges (so it joins on without a line and keeps its texture) and mixed by how near
-// each side is. uv: the hidden spot. False: no clean scenery near.
+// each side is. uv: the hidden spot. False: no clean scenery near, or the item does not hide it (a spot behind a
+// block's edge: the usual fill is better).
 bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags, out vec3 color) {
     color = vec3(0.0);
-    if (offscreen(uv)) return false;
+    if (offscreen(uv) || clean(mask, uv, flags)) return false;
     float stepX = 0.008 * Params2.z / Params2.w; // about 0.8% of the height, whatever the window's shape
     float total = 0.0;
     for (int side = -1; side <= 1; side += 2) {
