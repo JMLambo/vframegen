@@ -1801,7 +1801,6 @@ public final class FrameGenerator {
         boolean lowRes = generateAtRenderScale(b != null);
 
         GpuQueryPool timer = startGpuTimer(device, encoder);
-        memoryReady = b != null && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             Std140Builder ub = Std140Builder.onStack(stack, UBO_SIZE).putMat4f(dstInvViewProjRot);
@@ -1826,6 +1825,10 @@ public final class FrameGenerator {
             putEntities(ub, b != null ? b : a, b != null ? a : null, 1f - t, dstViewProjRot, dstPos);
             partsOut = null;
             flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
+            // Not kept up where the pass that searches has no texture slot left to read it.
+            int searchPass = lowRes ? 1 : 0;
+            memoryReady = b != null && memoryFits(searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
+                    && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
             float fw = flow != null ? flow.pixelsPerUnit / flow.width : 0f, fh = flow != null ? flow.pixelsPerUnit / flow.height : 0f;
