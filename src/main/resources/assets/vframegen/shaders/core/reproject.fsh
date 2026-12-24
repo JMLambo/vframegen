@@ -35,14 +35,14 @@ uniform sampler2D TerrainB;
 uniform sampler2D FlowA;
 uniform sampler2D FlowB;
 #endif
-// Between two real frames the picture is drawn twice. FIRST: from the frame nearer in time alone, at every pixel.
+// The picture is drawn twice. FIRST: from the frame nearer in time (or the only one) alone, at every pixel.
 // The few that need more (the other frame, the memory, a guess) it leaves out, and marks in the depth buffer.
 // Then all of this, but the depth test lets only the marked pixels through. In one draw every pixel paid for code
 // that one in twenty runs.
+#endif
 #ifdef MEMORY
 // The world behind the held item, remembered from earlier real frames, in A's camera (scenememory.fsh).
 uniform sampler2D Memory;
-#endif
 #endif
 
 layout(std140) uniform FrameGen {
@@ -913,7 +913,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // copy of the item.
         if (nearLocked(mask, uv, flags)) uv = uvDst;
     }
-#ifndef INTERPOLATE
+#if !defined(INTERPOLATE) && !defined(SMOOTHEDGES)
     // No second frame to take a clean read from: carry on past the item's reach along the same motion.
     // (Not for pixels within reach themselves: there the smear belongs.)
     if (taintedAt(mask, uv, uvDst, flags) && texture(mask, uvDst).b <= 0.5) {
@@ -960,8 +960,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         c = colourClamp(c + (c - blur * 0.25) * Params.z);
     }
     c = moveDarkening(c, uv, uvDst);
-#ifndef INTERPOLATE
-    c = mix(c, w.still, w.rest); // (between two real frames: main(), after the other one is looked at)
+#if !defined(INTERPOLATE) && !defined(SMOOTHEDGES)
+    c = mix(c, w.still, w.rest); // (otherwise main(), after the repairs)
 #endif
 #ifndef LOWRES
     if (lyric) {
@@ -1024,10 +1024,15 @@ Warp warpA(vec2 uvDst) {
 Warp warpB(vec2 uvDst) {
     return warp(uvDst, WorldB, DepthB, MaskB, NoHandB, FinalB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true);
 }
+#endif
 
 #ifdef SMOOTHEDGES
 vec2 turnedTo(vec2 uvDst, bool useB) {
+#ifdef INTERPOLATE
     vec3 s = useB ? projectDirection(uvDst, BViewProjRot) : projectDirection(uvDst, AViewProjRot);
+#else
+    vec3 s = projectDirection(uvDst, AViewProjRot);
+#endif
     return s.z < 0.5 ? uvDst : s.xy;
 }
 
@@ -1139,17 +1144,29 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
 // Whether real frame A or B, read here, is the world and nothing of the held item. (These take which frame instead
 // of its textures, so that their code is in the shader once: every copy slowed all pixels, used or not.)
 bool clean(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
     vec4 m = fromB ? textureLod(MaskB, uv, 0.0) : textureLod(MaskA, uv, 0.0);
     vec2 on = fromB ? BFlags.xy : AFlags.xy;
+#else
+    vec4 m = textureLod(MaskA, uv, 0.0);
+    vec2 on = AFlags.xy;
+#endif
     return !(on.x > 0.5 && m.r > 0.5) && !(on.y > 0.5 && max(m.g, m.b) > 0.5);
 }
 
 // The world at a clean spot, plainly filtered: it is only averaged.
 vec3 plainWorld(bool fromB, vec2 uv) {
+#ifndef INTERPOLATE
+#ifdef LOWRES
+    if (Out.y > 0.5) return textureLod(NoHandA, uv, 0.0).rgb;
+#endif
+    return textureLod(WorldA, uv, 0.0).rgb;
+#else
 #ifdef LOWRES
     if (Out.y > 0.5) return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
 #endif
     return fromB ? textureLod(WorldB, uv, 0.0).rgb : textureLod(WorldA, uv, 0.0).rgb;
+#endif
 }
 
 // Hidden behind the held item in this source and never seen: made up from the scenery around the item, the
@@ -1193,6 +1210,33 @@ bool besideItem(bool fromB, vec2 uv, vec2 uvDst, out vec3 color) {
     color /= total;
     return true;
 }
+
+#ifndef INTERPOLATE
+// Past the side of the only real frame: its border, softer the farther out. The last pixels alone, stretched,
+// were hard stripes. uv: the spot, outside the picture. False: nothing but the held item at the border there.
+bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
+    color = vec3(0.0);
+    vec2 border = clamp(uv, vec2(0.0), vec2(1.0));
+    vec2 aspect = vec2(Params2.w / Params2.z, 1.0); // uv to screen heights
+    vec2 beyond = (uv - border) * aspect;
+    float far = length(beyond);
+    if (far < 1.0e-6) return false;
+    vec2 inward = -beyond / far, along = vec2(-inward.y, inward.x);
+    float wide = min(far, 0.12), total = 0.0;
+    for (int i = 0; i < 4; i++) {
+        for (int j = -4; j <= 4; j++) {
+            float s = (float(j) + float(i) * 0.25 - 0.375) * 0.25; // staggered: in line, they showed as stripes
+            vec2 from = border + (inward * (0.003 + wide * (float(i) + 0.5) * 0.2) + along * wide * s * 0.7) / aspect;
+            if (offscreen(from) || !clean(false, from)) continue;
+            float weight = (1.15 - abs(s)) * (1.0 - float(i) * 0.1);
+            color += moveDarkening(plainWorld(false, from), from, uvDst) * weight;
+            total += weight;
+        }
+    }
+    if (total <= 0.0) return false;
+    color /= total;
+    return true;
+}
 #endif
 #endif
 
@@ -1226,6 +1270,29 @@ void main() {
     Warp a = warp(uvDst, WorldA, DepthA, MaskA, NoHandA, FinalA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false);
     vec3 color = a.color;
     int reason = a.reason;
+#ifdef SMOOTHEDGES
+    // Low latency: there is no other real frame to fill from, only the memory, or a guess.
+    if (!isFixed(reason)) {
+        if (!a.hit || a.tainted) {
+#ifdef FIRST
+            gl_FragDepth = 1.0;
+            fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+#else
+            vec3 made;
+            vec2 at = turnedTo(uvDst, false);
+            bool have = memoryAt(uvDst, made);
+            if (have) reason = R_MEMORY;
+            else {
+                have = offscreen(at) ? pastBorder(at, uvDst, made) : besideItem(false, at, uvDst, made);
+                if (!have) have = besideItem(false, a.uv, uvDst, made);
+            }
+            if (have) color = a.hit ? mix(a.color, made, a.smear) : made;
+#endif
+        }
+        color = mix(color, a.still, a.rest);
+    }
+#endif
 #else
     vec3 color;
     int reason;
