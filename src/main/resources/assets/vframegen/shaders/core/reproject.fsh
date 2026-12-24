@@ -1014,8 +1014,8 @@ vec2 turnedTo(vec2 uvDst, bool useB) {
 // How much of the other frame to show here (0 to 1), next to where this one runs out of picture. While the
 // camera turns, a real frame moved to the in-between camera ends before the side of the screen. Changing to
 // the other frame at once showed that end as a straight line, a wall as far in as the turn was fast: the
-// two differ there (a shader pack's own darkening and colour fringes at the screen edges). So the change is spread over a
-// band as wide as half the distance moved. Nothing moved: no band, and no second search.
+// two differ there (a shader pack's own darkening and colour fringes at the screen edges). So the change is
+// spread over a band as wide as half the distance moved. Nothing moved: no band, and no second search.
 // turned: where the camera's turn alone puts this pixel in the frame. A mob's own walking is no reason to fade.
 float edgeBand(vec2 uv, vec2 uvDst, vec2 turned) {
     vec2 size = 1.0 / Params2.zw;
@@ -1122,26 +1122,35 @@ bool clean(sampler2D mask, vec2 uv, vec4 flags) {
     return !(flags.x > 0.5 && m.r > 0.5) && !(flags.y > 0.5 && max(m.g, m.b) > 0.5);
 }
 
-// Hidden behind the held item in this source and never seen: made up from the scenery on both sides of the
-// item, mirrored at its edges (so it joins on without a line and keeps its texture) and mixed by how near
-// each side is. uv: the hidden spot. False: no clean scenery near, or the item does not hide it (a spot behind a
-// block's edge: the usual fill is better).
+// Hidden behind the held item in this source and never seen: made up from the scenery around the item, the
+// nearest most. From a little past the item's edge, as deep as the spot is behind it but never far: scenery from
+// farther away showed as patches (snow in a gap with water all around). uv: the hidden spot. False: no clean
+// scenery near, or the item does not hide it (a spot behind a block's edge: the usual fill is better).
 bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags, out vec3 color) {
     color = vec3(0.0);
     if (offscreen(uv) || clean(mask, uv, flags)) return false;
-    float stepX = 0.008 * Params2.z / Params2.w; // about 0.8% of the height, whatever the window's shape
     float total = 0.0;
-    for (int side = -1; side <= 1; side += 2) {
-        for (int i = 1; i <= 48; i++) {
-            float x = uv.x + float(side * i) * stepX;
-            if (x < 0.0 || x > 1.0) break;
-            if (!clean(mask, vec2(x, uv.y), flags)) continue;
-            // As far past the item's edge as the spot is behind it; the edge itself if that is no scenery.
-            vec2 from = vec2(uv.x + 2.0 * float(side * i) * stepX, uv.y);
-            if (offscreen(from) || !clean(mask, from, flags)) from.x = x;
-            float k = 1.0 / float(i);
-            color += sceneColor(world, noHand, mask, from, flags) * k;
-            total += k;
+    for (int k = 0; k < 8; k++) {
+        float angle = float(k) * 0.78539816;
+        vec2 dir = vec2(cos(angle) * Params2.z / Params2.w, sin(angle)); // one screen height long
+        float hidden = 0.0, d = 0.004;
+        for (int i = 0; i < 20; i++) {
+            if (offscreen(uv + dir * d)) break;
+            if (!clean(mask, uv + dir * d, flags)) {
+                hidden = d;
+                d *= 1.25;
+                continue;
+            }
+            // Where the item's edge is, closer than the steps: they would show as bands.
+            for (int j = 0; j < 4; j++) {
+                float mid = (hidden + d) * 0.5;
+                if (clean(mask, uv + dir * mid, flags)) d = mid; else hidden = mid;
+            }
+            vec2 from = uv + dir * (d + min(d, 0.015));
+            if (offscreen(from) || !clean(mask, from, flags)) from = uv + dir * d;
+            float weight = 1.0 / (d * d);
+            color += sceneColor(world, noHand, mask, from, flags) * weight;
+            total += weight;
             break;
         }
     }
@@ -1240,16 +1249,27 @@ void main() {
             vec3 made = o.color;
             int madeReason = o.reason;
             bool have = oOk && !o.tainted;
-            if (!have && !(o.hit && !o.tainted) && !(pClean && p.entity)) {
-                have = memoryAt(uvDst, made);
+            // The other frame's picture ends as well, and past that neither has the spot: the same fade there.
+            float oe = have && !pClean && !o.entity ? edgeBand(o.uv, uvDst, o.uv) : 0.0;
+            if (oe > 0.0 || (!have && !(o.hit && !o.tainted) && !(pClean && p.entity))) {
+                // (The memory is in A's camera and ends where A does: at A's own edge it is only A again,
+                // and fading to that left the line where it was.)
+                bool atEdgeOfA = pClean ? !useB : oe > 0.0 && useB;
+                have = !atEdgeOfA && memoryAt(uvDst, made);
                 madeReason = R_MEMORY;
                 if (!have && (pClean || !p.hit)) {
                     // The source that has the spot on its screen, behind the item.
-                    bool fromB = useB == offscreen(o.uv);
-                    vec2 at = offscreen(o.uv) ? p.uv : o.uv;
+                    bool fromMain = oe > 0.0 || offscreen(o.uv);
+                    bool fromB = useB == fromMain;
+                    vec2 at = fromMain ? p.uv : o.uv;
                     have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, made)
                                  : besideItem(WorldA, NoHandA, MaskA, at, AFlags, made);
                     madeReason = R_FILL;
+                }
+                if (oe > 0.0) {
+                    made = have ? mix(o.color, made, oe) : o.color;
+                    madeReason = o.reason;
+                    have = true;
                 }
             }
             if (have) {
