@@ -1,0 +1,89 @@
+#version 330
+#extension GL_ARB_separate_shader_objects : require
+
+// VFrameGen: what the world looked like behind the held item, remembered from earlier real frames.
+//
+// With a shader pack the held item is part of the picture, so a real frame has nothing for the scenery
+// behind it. That scenery was usually beside the item a frame or two earlier. This pass runs once per real
+// frame: where the frame shows the world, that; behind the item (and what the pack smears around it) and
+// behind mobs, the memory so far, moved to this frame's camera by its own depth.
+//
+// rgb: the world. a: its depth as a nearness (0: sky, bigger: nearer), -1: nothing remembered.
+
+uniform sampler2D World;
+uniform sampler2D Depth;
+uniform sampler2D Mask;    // lockmask.fsh
+uniform sampler2D Terrain; // depth before entities
+uniform sampler2D Prev;    // the memory so far, in the previous frame's camera
+
+layout(std140) uniform SceneMemory {
+    mat4 PrevInvViewProj; // previous NDC -> position relative to the previous camera
+    mat4 PrevToCur;       // position relative to the previous camera -> this frame's clip space
+    mat4 CurInvRot;       // this frame's NDC -> direction
+    mat4 PrevRot;         // direction -> previous clip space
+    vec4 Params;          // x: reversed Z, y: depth range zero-to-one, zw: size in pixels
+    vec4 Params2;         // x: Prev holds something, y: Terrain is valid
+};
+
+layout(location = 0) in vec2 texCoord;
+layout(location = 0) out vec4 fragColor;
+
+vec4 prevAt(vec2 uv) {
+    // Filtered, but never across the border of what is remembered (a = -1 there).
+    vec4 c = textureLod(Prev, uv, 0.0);
+    if (c.a >= 0.0) return c;
+    return texelFetch(Prev, clamp(ivec2(uv * Params.zw), ivec2(0), ivec2(Params.zw) - 1), 0);
+}
+
+vec4 remembered(vec2 uvDst) {
+    vec2 ndc = uvDst * 2.0 - 1.0;
+    vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0);
+    vec4 b = CurInvRot * vec4(ndc, 0.5, 1.0);
+    vec3 dir = b.xyz / b.w - a.xyz / a.w;
+    if (Params.x < 0.5) dir = -dir;
+    vec4 s = PrevRot * vec4(dir, 0.0);
+    bool behind = s.w <= 1.0e-6;
+    vec2 skyUv = behind ? uvDst : (s.xy / s.w) * 0.5 + 0.5;
+    vec4 best = vec4(0.0, 0.0, 0.0, -1.0);
+    for (int chain = behind ? 1 : 0; chain < 2; chain++) {
+        vec2 uv = chain == 0 ? skyUv : uvDst;
+        for (int i = 0; i < 5; i++) {
+            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+            vec4 m = prevAt(uv);
+            if (m.a < 0.0) break;
+            vec2 landed;
+            if (m.a <= 1.0e-7) {
+                if (behind) break;
+                landed = uvDst + (uv - skyUv);
+            } else {
+                float d = Params.x > 0.5 ? m.a : 1.0 - m.a;
+                vec4 p = PrevInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+                if (abs(p.w) < 1.0e-12) break;
+                vec4 clip = PrevToCur * vec4(p.xyz / p.w, 1.0);
+                if (clip.w <= 1.0e-6) break;
+                landed = (clip.xy / clip.w) * 0.5 + 0.5;
+                // Its depth as this camera sees it.
+                float z = clip.z / clip.w;
+                if (Params.y < 0.5) z = z * 0.5 + 0.5;
+                m.a = max(Params.x > 0.5 ? z : 1.0 - z, 0.0);
+            }
+            float err = length((landed - uvDst) * Params.zw);
+            if (err < 1.0 && m.a > best.a) best = m;
+            if (err < 0.05) break;
+            uv += uvDst - landed;
+        }
+    }
+    return best;
+}
+
+void main() {
+    vec2 uv = texCoord;
+    vec4 m = textureLod(Mask, uv, 0.0);
+    float d = textureLod(Depth, uv, 0.0).r;
+    bool entity = Params2.y > 0.5 && abs(textureLod(Terrain, uv, 0.0).r - d) > 1.0e-7;
+    if (!entity && max(max(m.r, m.g), max(m.b, m.a)) <= 0.5) {
+        fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
+    } else {
+        fragColor = Params2.x > 0.5 ? remembered(uv) : vec4(0.0, 0.0, 0.0, -1.0);
+    }
+}

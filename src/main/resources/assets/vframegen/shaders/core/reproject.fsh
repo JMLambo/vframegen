@@ -35,6 +35,10 @@ uniform sampler2D TerrainB;
 uniform sampler2D FlowA;
 uniform sampler2D FlowB;
 #endif
+#ifdef MEMORY
+// The world behind the held item, remembered from earlier real frames, in A's camera (scenememory.fsh).
+uniform sampler2D Memory;
+#endif
 #endif
 
 layout(std140) uniform FrameGen {
@@ -119,7 +123,7 @@ layout(location = 0) out vec4 fragColor;
 
 const int R_GUI = 1, R_HAND = 2, R_LOCKED = 3, R_HIT = 4, R_FILL = 5, R_PAST_HAND = 6, R_ROTATION = 7, R_OFFSCREEN = 8;
 
-const int R_FLOW = 9;
+const int R_FLOW = 9, R_MEMORY = 10;
 
 struct Warp {
     vec3 color;
@@ -130,6 +134,7 @@ struct Warp {
     bool entity;   // the match is on a moving entity
     bool part;     // ...and on one of its model parts: moved with that part, in the pose of this frame
     bool flowed;   // optical flow moved the match (motion depth could not see)
+    vec2 uv;       // where in the source it was found, before stepping past the held item (may be off screen)
     bool tainted;  // read from next to the held item, moved: a shader pack's blur of the item came along
 };
 
@@ -732,6 +737,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.part = false;
     w.flowed = false;
     w.tainted = false;
+    w.uv = uvDst;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
     vec2 guiUv;
@@ -867,6 +873,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         w.reason = R_OFFSCREEN;
     }
 
+    w.uv = uvSrc;
     vec2 uv = clamp(uvSrc, vec2(0.0), vec2(1.0));
     if (nearLocked(mask, uv, flags)) {
         // That would copy the held item into the world next to it. The world behind it is not in
@@ -929,6 +936,7 @@ vec3 debugColor(vec3 color, int reason) {
               : reason == R_PAST_HAND ? vec3(1.0, 0.6, 0.0)  // orange: stepped past the hand
               : reason == R_ROTATION ? vec3(0.0, 0.8, 0.8)   // cyan: rotation only
               : reason == R_OFFSCREEN ? vec3(1.0, 1.0, 0.0)  // yellow: off screen in source
+              : reason == R_MEMORY ? vec3(0.5, 0.3, 1.0)     // violet: remembered from an earlier real frame
               : reason == R_FLOW ? vec3(1.0, 1.0, 1.0)       // white: moved by optical flow
               : vec3(0.5);                                   // grey: depth match
     float lum = dot(color, vec3(0.299, 0.587, 0.114));
@@ -966,6 +974,100 @@ Warp warpA(vec2 uvDst) {
 Warp warpB(vec2 uvDst) {
     return warp(uvDst, WorldB, DepthB, MaskB, NoHandB, FinalB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true);
 }
+
+#ifdef SMOOTHEDGES
+// How much of the other frame to show here (0 to 1), next to where this one runs out of picture. While the
+// camera turns, a real frame moved to the in-between camera ends before the side of the screen. Changing to
+// the other frame at once showed that end as a straight line, a wall as far in as the turn was fast: the
+// two differ there (a shader pack's own darkening and colour fringes at the screen edges). So the change is spread over a
+// band as wide as half the distance moved. Nothing moved: no band, and no second search.
+float edgeBand(vec2 uv, vec2 uvDst) {
+    vec2 size = 1.0 / Params2.zw;
+    vec2 moved = (uv - uvDst) * size;
+    // Only towards the side the picture is read nearer to: that is where it ends.
+    vec2 left = vec2(moved.x > 0.0 ? 1.0 - uv.x : uv.x, moved.y > 0.0 ? 1.0 - uv.y : uv.y) * size;
+    vec2 band = min(abs(moved) * 0.5, vec2(0.06 * size.y));
+    vec2 e = vec2(0.0);
+    if (band.x > 1.0) e.x = 1.0 - smoothstep(0.0, band.x, left.x);
+    if (band.y > 1.0) e.y = 1.0 - smoothstep(0.0, band.y, left.y);
+    return max(e.x, e.y);
+}
+
+// The remembered world at this output pixel. False: nothing remembered there.
+bool memoryAt(vec2 uvDst, out vec3 color) {
+    color = vec3(0.0);
+#ifdef MEMORY
+    vec2 size = vec2(textureSize(Memory, 0));
+    vec3 sky = projectDirection(uvDst, AViewProjRot);
+    float best = -1.0;
+    for (int chain = sky.z < 0.5 ? 1 : 0; chain < 2; chain++) {
+        vec2 uv = chain == 0 ? sky.xy : uvDst;
+        for (int i = 0; i < 5; i++) {
+            if (offscreen(uv)) break;
+            vec4 m = textureLod(Memory, uv, 0.0);
+            // (Filtered across the border of what is remembered, a = -1: the nearest texel alone.)
+            if (m.a < 0.0) m = texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), ivec2(size) - 1), 0);
+            if (m.a < 0.0) break;
+            vec2 landed;
+            if (m.a <= 1.0e-7) {
+                if (sky.z < 0.5) break;
+                landed = uvDst + (uv - sky.xy);
+            } else {
+                float d = Params2.x > 0.5 ? m.a : 1.0 - m.a;
+                vec4 p = AInvViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+                if (abs(p.w) < 1.0e-12) break;
+                vec4 clip = ADstViewProj * vec4(p.xyz / p.w, 1.0);
+                if (clip.w <= 1.0e-6) break;
+                landed = (clip.xy / clip.w) * 0.5 + 0.5;
+            }
+            float err = length((landed - uvDst) * size);
+            if (err < 1.0 && m.a > best) {
+                best = m.a;
+                color = m.rgb;
+            }
+            if (err < 0.05) break;
+            uv += uvDst - landed;
+        }
+    }
+    return best >= 0.0;
+#else
+    return false;
+#endif
+}
+
+// Whether a source read here is the world and nothing of the held item.
+bool clean(sampler2D mask, vec2 uv, vec4 flags) {
+    vec4 m = texture(mask, uv);
+    return !(flags.x > 0.5 && m.r > 0.5) && !(flags.y > 0.5 && max(m.g, m.b) > 0.5);
+}
+
+// Hidden behind the held item in this source and never seen: made up from the scenery on both sides of the
+// item, mirrored at its edges (so it joins on without a line and keeps its texture) and mixed by how near
+// each side is. uv: the hidden spot. False: no clean scenery near.
+bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags, out vec3 color) {
+    color = vec3(0.0);
+    if (offscreen(uv)) return false;
+    float stepX = 0.008 * Params2.z / Params2.w; // about 0.8% of the height, whatever the window's shape
+    float total = 0.0;
+    for (int side = -1; side <= 1; side += 2) {
+        for (int i = 1; i <= 48; i++) {
+            float x = uv.x + float(side * i) * stepX;
+            if (x < 0.0 || x > 1.0) break;
+            if (!clean(mask, vec2(x, uv.y), flags)) continue;
+            // As far past the item's edge as the spot is behind it; the edge itself if that is no scenery.
+            vec2 from = vec2(uv.x + 2.0 * float(side * i) * stepX, uv.y);
+            if (offscreen(from) || !clean(mask, from, flags)) from.x = x;
+            float k = 1.0 / float(i);
+            color += sceneColor(world, noHand, mask, from, flags) * k;
+            total += k;
+            break;
+        }
+    }
+    if (total <= 0.0) return false;
+    color /= total;
+    return true;
+}
+#endif
 #endif
 
 void main() {
@@ -1012,6 +1114,13 @@ void main() {
         // (its hand, its GUI, or its world there). Mixing would show both hand positions at once.
         color = p.color;
         reason = p.reason;
+#ifdef SMOOTHEDGES
+        vec3 seen;
+        if (!pFixed && (!p.hit || p.tainted) && memoryAt(uvDst, seen)) {
+            color = seen;
+            reason = R_MEMORY;
+        } else
+#endif
         if (!pFixed && !p.hit) {
             // Where the other frame's hand was, and this one's warp found nothing (it lands on
             // its own hand edge): the world there barely moves in a fraction of a frame, so show
@@ -1019,29 +1128,66 @@ void main() {
             color = p.still;
             reason = R_ROTATION;
         }
-    } else if (p.hit && !p.tainted) {
+    } else {
         // Choosing per pixel between A and B made edges a patchwork of both frames, which with a
         // shader pack's TAA (soft, jittered edges that differ frame to frame) showed as every block
         // edge shimmering. So the other frame only fills what the main one could not see (uncovered
         // behind a moving edge, or off its screen).
+        bool pClean = p.hit && !p.tainted;
         color = p.color;
-        reason = p.flowed ? R_FLOW : p.reason;
-    } else {
-        Warp o = useB ? warpA(uvDst) : warpB(uvDst);
-        if (o.hit && (!o.entity || o.part)) {
-            // (Not a moving entity from the other frame, unless it is moved part by part: otherwise its
+        reason = pClean && p.flowed ? R_FLOW : p.reason;
+#ifdef SMOOTHEDGES
+        float e = pClean ? edgeBand(p.uv, uvDst) : 1.0;
+        if (e > 0.0) {
+#else
+        if (!pClean) {
+#endif
+            // (One place for the other frame's search: each one more in the code slowed every pixel.)
+            Warp o = useB ? warpA(uvDst) : warpB(uvDst);
+            // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
             // limbs are in another pose there, and filling from it showed both sets of legs. A mob that
             // moves part by part is in the output's pose from either frame, so this brings back what the
-            // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.)
-            // (A main frame with only a smeared read keeps it unless the other has a clean one.)
-            bool keep = p.hit && o.tainted;
-            color = keep ? p.color : o.color;
-            reason = keep ? p.reason : o.reason;
-        } else {
-            // Neither: fill from the main frame. Next to the held item (the search stepped past
-            // it) the unwarped world is steadier than the fill.
-            color = p.reason == R_PAST_HAND ? p.still : p.color;
-            reason = p.reason;
+            // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.
+            bool oOk = o.hit && (!o.entity || o.part);
+#ifdef SMOOTHEDGES
+            // Where the main frame's picture ends there is no mob of its own to double, and leaving the other's
+            // out stretched the last pixels into stripes: a limb a fraction of a step off is right by comparison.
+            if (o.hit && (pClean || offscreen(p.uv))) oOk = true;
+            // Better than a smeared or made-up spot: the scenery remembered there, or made up from both sides
+            // of the item. (The memory has no mobs: do not fade one out into it.)
+            vec3 made = o.color;
+            int madeReason = o.reason;
+            bool have = oOk && !o.tainted;
+            if (!have && !(o.hit && !o.tainted) && !(pClean && p.entity)) {
+                have = memoryAt(uvDst, made);
+                madeReason = R_MEMORY;
+                if (!have && (pClean || !p.hit)) {
+                    // The source that has the spot on its screen, behind the item.
+                    bool fromB = useB == offscreen(o.uv);
+                    vec2 at = offscreen(o.uv) ? p.uv : o.uv;
+                    have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, made)
+                                 : besideItem(WorldA, NoHandA, MaskA, at, AFlags, made);
+                    madeReason = R_FILL;
+                }
+            }
+            if (have) {
+                color = mix(p.color, made, e);
+                if (!pClean) reason = madeReason;
+            } else if (pClean) {
+                // Nothing to blend with: the main frame as it is.
+            } else
+#endif
+            if (oOk) {
+                // (A main frame with only a smeared read keeps it unless the other has a clean one.)
+                bool keep = p.hit && o.tainted;
+                color = keep ? p.color : o.color;
+                reason = keep ? p.reason : o.reason;
+            } else {
+                // Neither: fill from the main frame. Next to the held item (the search stepped past
+                // it) the unwarped world is steadier than the fill.
+                color = p.reason == R_PAST_HAND ? p.still : p.color;
+                reason = p.reason;
+            }
         }
     }
 #endif
