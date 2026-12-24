@@ -1651,7 +1651,7 @@ public final class FrameGenerator {
                 for (String tex : new String[]{"World", "Depth", "Mask", "Terrain", "Prev"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
                 memoryPipeline = RenderPipeline.builder()
                         .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/scenememory"))
-                        .withVertexShader("core/screentriangle")
+                        .withVertexShader("core/screenquad")
                         .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/scenememory"))
                         .withBindGroupLayout(layout.withUniform("SceneMemory", UniformType.UNIFORM_BUFFER).build())
                         .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL))
