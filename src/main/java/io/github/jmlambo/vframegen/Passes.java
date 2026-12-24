@@ -17,11 +17,18 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class Passes {
     private static final Map<GpuFormat, RenderPassLayout> COLOR = new ConcurrentHashMap<>();
 
+    private static final Map<GpuFormat, RenderPassLayout> COLOR_DEPTH = new ConcurrentHashMap<>();
+
     private Passes() {
     }
 
     public static RenderPassLayout color(GpuTextureView target) {
         return color(target.texture().getFormat());
+    }
+
+    /** A color attachment of the target's format and a D32_FLOAT depth attachment. */
+    public static RenderPassLayout colorDepth(GpuFormat format) {
+        return COLOR_DEPTH.computeIfAbsent(format, f -> RenderPassLayout.simple("VFrameGen depth " + f.name(), f, 1, GpuFormat.D32_FLOAT));
     }
 
     public static RenderPassLayout color(GpuFormat format) {

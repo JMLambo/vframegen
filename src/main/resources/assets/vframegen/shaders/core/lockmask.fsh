@@ -6,11 +6,19 @@
 // r: held item from vanilla's separate hand depth buffer.
 // g: held item by near depth, grown by 3 px (TAA blends the item's colour into its surroundings);
 //    also the player's own body (First-person Model), which moves with the camera like the item.
+// With a shader pack (OwnExtra.y > 0) also:
+// b: within the pack's reach of the held item. Blur and chromatic aberration smear the item's colour that
+//    far into the world next to it, so a pixel there must not be moved elsewhere in a generated frame.
+// a: the held item itself: what a generated frame keeps still (b keeps the rest clean, so
+//    it need not freeze the 3 px of g). Without a shader pack, a = g.
 
 uniform sampler2D Depth;
 uniform sampler2D HandDepth;
 uniform sampler2D Terrain;    // depth before entities were drawn
 uniform sampler2D FullDepth;  // depth of the whole world, right before the held item
+#ifndef TILES
+uniform sampler2D Tiles; // where the held item or the own body is near at all (this shader with TILES, run first)
+#endif
 
 layout(std140) uniform MaskParams {
     vec4 Flags;   // x: hand buffer valid, y: near-depth lock, z: its depth threshold, w: own-body lock
@@ -19,7 +27,8 @@ layout(std140) uniform MaskParams {
     vec4 OwnLo;   // own body box min (w: depth range zero-to-one)
     vec4 OwnHi;   // max (w: water surface height around the body)
     vec4 OwnTag;  // third person: screen rectangle of the name tag (xMin, yMin, xMax, yMax), empty if zw <= xy
-    vec4 OwnExtra; // x: how far bodyBehind shrinks the box on each side (x, z)
+    vec4 OwnExtra; // x: how far bodyBehind shrinks the box on each side (x, z), y: shader pack reach (pixels, 0: off),
+                   // z: size of a tile (pixels, 0: no tiles)
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -29,15 +38,15 @@ bool isSky(float d) {
     return Params2.x > 0.5 ? d <= 1.0e-7 : d >= 1.0 - 1.0e-7;
 }
 
-bool nearAt(vec2 uv) {
+bool nearDepth(float d) {
     // Aetherium keeps the world's depth under the held item and squeezes the item's own into
     // 0.4375..0.5625, where the world only gets within about 10 cm of the camera.
-    if (Params2.y > 0.5) {
-        float h = texture(HandDepth, uv).r;
-        return h > 0.4374 && h < 0.5626;
-    }
-    float d = texture(Depth, uv).r;
+    if (Params2.y > 0.5) return d > 0.4374 && d < 0.5626;
     return Params2.x > 0.5 ? d > Flags.z : d < Flags.z;
+}
+
+bool nearAt(vec2 uv) {
+    return nearDepth(Params2.y > 0.5 ? texture(HandDepth, uv).r : texture(Depth, uv).r);
 }
 
 // Whether the view ray, carried on past pos, meets the body itself (a narrower box than OwnLo/Hi,
@@ -48,6 +57,17 @@ bool bodyBehind(vec3 pos) {
     vec3 a = (OwnLo.xyz + shrink) / dir, b = (OwnHi.xyz - shrink) / dir;
     vec3 near = min(a, b), far = max(a, b);
     return max(max(near.x, near.y), max(near.z, 1.0)) <= min(min(far.x, far.y), far.z);
+}
+
+// Whether the held item is within r pixels: 16 directions out at r, 8 at half of it. The item is much
+// larger than the gaps between the samples.
+bool itemWithin(vec2 uv, float r) {
+    for (int i = 0; i < 24; i++) {
+        float angle = float(i < 16 ? i : (i - 16) * 2) * 0.39269908;
+        float d = i < 16 ? r : r * 0.5;
+        if (nearAt(uv + vec2(cos(angle), sin(angle)) * d * Params2.zw)) return true;
+    }
+    return false;
 }
 
 // The player's own body: drawn after the terrain (depth changed since), inside its box. From the
@@ -66,18 +86,70 @@ bool ownAt(vec2 uv) {
     return all(greaterThanEqual(pos, OwnLo.xyz)) && all(lessThanEqual(pos, OwnHi.xyz));
 }
 
+#ifdef TILES
+// Whether ownAt could be true anywhere in this texel (never false where it is: a little room for where in it).
+bool maybeOwn(ivec2 at, vec2 size) {
+    float d = texelFetch(FullDepth, at, 0).r;
+    if (isSky(d) || abs(texelFetch(Terrain, at, 0).r - d) <= 1.0e-7) return false;
+    vec4 p = InvViewProj * vec4((vec2(at) + 0.5) / size * 2.0 - 1.0, OwnLo.w > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (abs(p.w) < 1.0e-12) return false;
+    vec3 pos = p.xyz / p.w;
+    if (abs(pos.y - OwnHi.w) < 0.3) return true;
+    return all(greaterThanEqual(pos, OwnLo.xyz - 0.25)) && all(lessThanEqual(pos, OwnHi.xyz + 0.25));
+}
+
+// One pixel per tile of the screen, whether any of these is in it or within reach of it: r: the held item, g: the
+// player's own body. The mask's own searches (up to 100 reads a pixel) are only needed there, a small part of
+// the screen.
+void main() {
+    vec2 tile = floor(gl_FragCoord.xy) * OwnExtra.z;
+    float around = max(OwnExtra.y, 3.0) + 1.0;
+    ivec2 size = Params2.y > 0.5 ? textureSize(HandDepth, 0) : textureSize(Depth, 0);
+    vec2 lo = clamp((tile - around) * Params2.zw, 0.0, 1.0), hi = clamp((tile + OwnExtra.z + around) * Params2.zw, 0.0, 1.0);
+    bool item = false, own = false;
+    if (Flags.y > 0.5) {
+        ivec2 from = ivec2(floor(lo * vec2(size))), to = min(ivec2(floor(hi * vec2(size))), size - 1);
+        for (int y = from.y; y <= to.y && !item; y++) {
+            for (int x = from.x; x <= to.x; x++) {
+                if (nearDepth(Params2.y > 0.5 ? texelFetch(HandDepth, ivec2(x, y), 0).r : texelFetch(Depth, ivec2(x, y), 0).r)) {
+                    item = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (Flags.w > 0.5) {
+        size = textureSize(FullDepth, 0);
+        own = size != textureSize(Terrain, 0);
+        lo = clamp((tile - 4.0) * Params2.zw, 0.0, 1.0);
+        hi = clamp((tile + OwnExtra.z + 4.0) * Params2.zw, 0.0, 1.0);
+        ivec2 from = ivec2(floor(lo * vec2(size))), to = min(ivec2(floor(hi * vec2(size))), size - 1);
+        for (int y = from.y; y <= to.y && !own; y++) {
+            for (int x = from.x; x <= to.x; x++) {
+                if (maybeOwn(ivec2(x, y), vec2(size))) {
+                    own = true;
+                    break;
+                }
+            }
+        }
+    }
+    fragColor = vec4(item ? 1.0 : 0.0, own ? 1.0 : 0.0, 0.0, 1.0);
+}
+#else
 void main() {
     vec2 uv = texCoord;
+    vec4 near = OwnExtra.z > 0.0 ? texelFetch(Tiles, ivec2(gl_FragCoord.xy / OwnExtra.z), 0) : vec4(1.0);
+    bool itemNear = Flags.y > 0.5 && near.r > 0.5, ownNear = Flags.w > 0.5 && near.g > 0.5;
     float hand = 0.0;
     if (Flags.x > 0.5 && !isSky(texture(HandDepth, uv).r)) hand = 1.0;
     float locked = 0.0;
-    if (Flags.y > 0.5 || Flags.w > 0.5) {
+    if (itemNear || ownNear) {
         // Every texel within 3 px (a disc), so a thin item edge leaves no gaps.
         for (int y = -3; y <= 3 && locked < 0.5; y++) {
             for (int x = -3; x <= 3; x++) {
                 if (x * x + y * y > 10) continue;
                 vec2 at = uv + vec2(x, y) * Params2.zw;
-                if ((Flags.y > 0.5 && nearAt(at)) || (Flags.w > 0.5 && ownAt(at))) {
+                if ((itemNear && nearAt(at)) || (ownNear && ownAt(at))) {
                     locked = 1.0;
                     break;
                 }
@@ -87,5 +159,14 @@ void main() {
     // The name tag is also drawn see-through, with no depth: pin its rectangle as it is.
     if (Flags.w > 0.5 && OwnTag.z > OwnTag.x && OwnTag.w > OwnTag.y
             && uv.x >= OwnTag.x && uv.x <= OwnTag.z && uv.y >= OwnTag.y && uv.y <= OwnTag.w) locked = 1.0;
-    fragColor = vec4(hand, locked, 0.0, 1.0);
+    float reach = 0.0;
+    float tight = locked;
+    if (OwnExtra.y > 0.0) {
+        reach = locked > 0.5 || (itemNear && itemWithin(uv, OwnExtra.y)) ? 1.0 : 0.0;
+        // Only the item's own pixels stay still: a pixel beside it, copied unmoved, shows that frame's
+        // background there, a dark or light outline around the item when the scenery changes.
+        if (Flags.w <= 0.5 && locked > 0.5) tight = nearAt(uv) ? 1.0 : 0.0;
+    }
+    fragColor = vec4(hand, locked, reach, tight);
 }
+#endif
