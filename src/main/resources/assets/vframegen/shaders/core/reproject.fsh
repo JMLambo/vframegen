@@ -1146,8 +1146,8 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     color = vec3(0.0);
     if (offscreen(uv) || clean(mask, uv, flags)) return false;
     float total = 0.0;
-    for (int k = 0; k < 8; k++) {
-        float angle = float(k) * 0.78539816;
+    for (int k = 0; k < 12; k++) {
+        float angle = float(k) * 0.52359878;
         vec2 dir = vec2(cos(angle) * Params2.z / Params2.w, sin(angle)); // one screen height long
         float hidden = 0.0, d = 0.004;
         for (int i = 0; i < 20; i++) {
@@ -1162,11 +1162,16 @@ bool besideItem(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
                 float mid = (hidden + d) * 0.5;
                 if (clean(mask, uv + dir * mid, flags)) d = mid; else hidden = mid;
             }
-            vec2 from = uv + dir * (d + min(d, 0.015));
-            if (offscreen(from) || !clean(mask, from, flags)) from = uv + dir * d;
+            // Spread out more the farther away: one spot each drew streaks across the gap.
+            vec2 side = vec2(-sin(angle) * Params2.z / Params2.w, cos(angle)) * d * 0.35;
             float weight = 1.0 / (d * d);
-            color += moveDarkening(sceneColor(world, noHand, mask, from, flags), from, uvDst) * weight;
-            total += weight;
+            for (int j = 0; j < 4; j++) {
+                float s = float(j) * 0.6666667 - 1.0;
+                vec2 from = uv + dir * (d + min(d, 0.015) * (1.0 + 1.5 * abs(s))) + side * s;
+                if (offscreen(from) || !clean(mask, from, flags)) continue;
+                color += moveDarkening(sceneColor(world, noHand, mask, from, flags), from, uvDst) * weight;
+                total += weight;
+            }
             break;
         }
     }
@@ -1207,6 +1212,13 @@ void main() {
 #else
     vec3 color;
     int reason;
+#ifdef SMOOTHEDGES
+    // A spot only the held item's far side has (besideItem): made up at the end, in one place, over under.
+    bool makeUp = false, look = false;
+    vec3 under = vec3(0.0);
+    float over = 1.0;
+    int madeUp = R_FILL;
+#endif
     // One frame builds the picture: the one nearer in time (B from halfway on). The other is only
     // searched where it is needed (its search costs as much as the main one's, and most pixels never
     // use it): a fill where the main frame found nothing.
@@ -1234,6 +1246,11 @@ void main() {
             // barely moves in a fraction of a frame, so show it unwarped instead of a fill that streaks.
             color = p.still;
             reason = R_ROTATION;
+#ifdef SMOOTHEDGES
+            // (Unmoved, it was a strip of other scenery along the item once the camera turned faster.)
+            makeUp = look = p.rest < 1.0;
+            under = color;
+#endif
         }
     } else {
         // Choosing per pixel between A and B made edges a patchwork of both frames, which with a
@@ -1273,15 +1290,8 @@ void main() {
                 bool atEdgeOfA = pClean ? !useB : oe > 0.0 && useB;
                 have = !atEdgeOfA && memoryAt(uvDst, made);
                 madeReason = R_MEMORY;
-                if (!have && (pClean || !p.hit)) {
-                    // The source that has the spot on its screen, behind the item.
-                    bool fromMain = oe > 0.0 || offscreen(o.uv);
-                    bool fromB = useB == fromMain;
-                    vec2 at = fromMain ? p.uv : o.uv;
-                    have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, uvDst, made)
-                                 : besideItem(WorldA, NoHandA, MaskA, at, AFlags, uvDst, made);
-                    madeReason = R_FILL;
-                }
+                makeUp = !have && (pClean || !p.hit);
+                over = oe > 0.0 ? oe : e;
                 if (oe > 0.0) {
                     made = have ? mix(o.color, made, oe) : o.color;
                     madeReason = o.reason;
@@ -1306,8 +1316,41 @@ void main() {
                 color = p.reason == R_PAST_HAND ? p.still : p.color;
                 reason = p.reason;
             }
+#ifdef SMOOTHEDGES
+            under = color;
+            if (pClean || oe > 0.0) madeUp = reason;
+#endif
         }
     }
+#ifdef SMOOTHEDGES
+    if (makeUp) {
+        // Where the camera's turn puts the spot, in the source that has it behind the item (the search of a hidden
+        // spot ends somewhere beside it); after a step to the side, where that search ended.
+        vec3 made;
+        bool have = false;
+        if (look) {
+            // Between where the item is in the two frames the other one was not looked at yet, and it often has
+            // the spot in plain sight, where the turn puts it.
+            vec2 at = turnedTo(uvDst, !useB);
+            have = !offscreen(at) && (useB ? clean(MaskA, at, AFlags) : clean(MaskB, at, BFlags));
+            if (have) {
+                made = moveDarkening(useB ? sceneColor(WorldA, NoHandA, MaskA, at, AFlags)
+                                          : sceneColor(WorldB, NoHandB, MaskB, at, BFlags), at, uvDst);
+                madeUp = R_ROTATION;
+            }
+        }
+        for (int k = 0; k < 3 && !have; k++) {
+            bool fromB = k == 1 ? !useB : useB;
+            vec2 at = k == 2 ? p.uv : turnedTo(uvDst, fromB);
+            have = fromB ? besideItem(WorldB, NoHandB, MaskB, at, BFlags, uvDst, made)
+                         : besideItem(WorldA, NoHandA, MaskA, at, AFlags, uvDst, made);
+        }
+        if (have) {
+            color = mix(under, made, over);
+            reason = madeUp;
+        }
+    }
+#endif
     if (!pFixed) {
         if (p.hit && p.tainted) color = mix(p.color, color, p.smear);
         color = mix(color, p.still, p.rest);
