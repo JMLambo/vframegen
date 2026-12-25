@@ -1402,7 +1402,8 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
 // Once for every two real frames: marks the pixels of a source that are on a part of a mob, for mobAt. That goes through
 // all the mobs and their parts, and the other passes ask it many times a pixel. The box of a part where it was in the
 // source (mobparts.vsh); drawn into a copy of the mask, where r is the held item (0 or 1). Blended: 0 becomes 0.2, 1
-// becomes 0.8, and what is 1 in g and b 0.6, still above the 0.5 they are compared with. The depth lets it happen once.
+// becomes 0.8, and what is 1 in g and b 0.6, still above the 0.5 they are compared with. Boxes overlap: the depth lets it
+// happen once.
 void main() {
     bool fromB = boxPart >= 256;
     int pk = boxPart & 255;
@@ -1421,6 +1422,7 @@ void main() {
         if (!onPart) discard;
     }
     fragColor = vec4(0.2, 0.0, 0.0, 0.4);
+    gl_FragDepth = 0.5; // exactly the same for every box: marked twice, it would not be recognized
 }
 #elif defined(MOB)
 // A mob's part, drawn anew: its box where the part is in the output (mobparts.vsh). The view ray through the box, taken
