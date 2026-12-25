@@ -13,19 +13,30 @@ import org.joml.Matrix4f;
  * Render thread only.
  */
 public final class EntityParts {
-    /** Parts kept per frame (all entities together). */
-    public static final int MAX = 1024;
+    /** Parts kept per frame (all entities together). Which of them are near is only known once all are drawn. */
+    public static final int MAX = 8192;
+    /** Entities with parts kept per frame. */
+    private static final int MAX_OWNERS = 2048;
 
-    /** The entity whose model is being drawn now: its drawn position, or NaN when none. */
-    private static double ownerX = Double.NaN, ownerY, ownerZ;
+    /** Whether generated frames use them: asked once a frame. */
+    private static boolean recording;
+    /** The entity whose model is being drawn now (-1: none), and where it is drawn. */
+    private static int owner = -1;
+    private static int owners;
+    private static final double[] ownerPos = new double[MAX_OWNERS * 3];
+    /** Per entity: its first and last part (-1: none yet), and whether some did not fit. */
+    private static final int[] first = new int[MAX_OWNERS], tail = new int[MAX_OWNERS];
+    private static final boolean[] cut = new boolean[MAX_OWNERS];
+    /** Entities by position: 0 or an entity counted from 1 (a taken slot: the next one). */
+    private static final int[] table = new int[MAX_OWNERS * 2];
 
-    static int count;
-    /** The part the last cube went to (-1: none yet). */
+    private static int count;
+    /** The part the last cube went to (-1: none yet for this entity). */
     private static int last = -1;
+    /** Per part: the next one of the same entity (-1: none). */
+    private static final int[] next = new int[MAX];
     /** Per part: which one it is, the same in every frame (its first cube). */
     static final int[] key = new int[MAX];
-    /** Per part: the drawn position of the entity it belongs to. */
-    static final double[] ownerPos = new double[MAX * 3];
     /** Per part: pose (column-major 4x4), and its cubes' box in model space (min xyz, max xyz). */
     static final float[] pose = new float[MAX * 16];
     static final float[] box = new float[MAX * 6];
@@ -37,17 +48,44 @@ public final class EntityParts {
     public static void begin(Object state) {
         // (Shader packs draw every mob a second time, for its shadow, from the sun: that is not where it is on screen, and
         // mobs out of view are drawn there as well.)
-        if (state instanceof EntityRenderState es && !Compat.irisShadowPass()) {
-            ownerX = es.x;
-            ownerY = es.y;
-            ownerZ = es.z;
+        if (recording && state instanceof EntityRenderState es && !Compat.irisShadowPass()) {
+            // (Its armour and other layers come as models of their own, often much later.)
+            if (owner < 0 || !at(owner, es.x, es.y, es.z)) {
+                owner = find(es.x, es.y, es.z);
+                last = -1;
+            }
         } else {
-            ownerX = Double.NaN;
+            end();
         }
     }
 
     public static void end() {
-        ownerX = Double.NaN;
+        owner = -1;
+        last = -1;
+    }
+
+    private static boolean at(int o, double x, double y, double z) {
+        return ownerPos[o * 3] == x && ownerPos[o * 3 + 1] == y && ownerPos[o * 3 + 2] == z;
+    }
+
+    /** The entity drawn at this position, a new one if there was none yet. -1: no room. */
+    private static int find(double x, double y, double z) {
+        long h = (Double.doubleToLongBits(x) * 31 + Double.doubleToLongBits(y)) * 31 + Double.doubleToLongBits(z);
+        h *= 0x9E3779B97F4A7C15L;
+        int slot = (int) (h >>> 32) & (table.length - 1);
+        while (table[slot] != 0) {
+            if (at(table[slot] - 1, x, y, z)) return table[slot] - 1;
+            slot = (slot + 1) & (table.length - 1);
+        }
+        if (owners >= MAX_OWNERS) return -1;
+        int o = owners++;
+        table[slot] = o + 1;
+        ownerPos[o * 3] = x;
+        ownerPos[o * 3 + 1] = y;
+        ownerPos[o * 3 + 2] = z;
+        first[o] = tail[o] = -1;
+        cut[o] = false;
+        return o;
     }
 
     /**
@@ -57,13 +95,12 @@ public final class EntityParts {
      * coloured layer over the mob) is the same part.
      */
     public static void cube(Object drawn, Matrix4f m, float[] b) {
-        if (!(b[0] <= b[3])) return; // no sides at all
-        if (Double.isNaN(ownerX) || !VFrameGen.config().entityRotation) return;
+        if (owner < 0 || !(b[0] <= b[3])) return; // (no sides at all)
         int id = System.identityHashCode(drawn);
         int i = last;
-        if (i < 0 || !sameOwner(i) || !samePose(m, i)) {
-            i = count - 1;
-            while (i >= 0 && !(key[i] == id && sameOwner(i) && samePose(m, i))) i--;
+        if (i < 0 || !samePose(m, i)) {
+            i = first[owner];
+            while (i >= 0 && !(key[i] == id && samePose(m, i))) i = next[i];
         }
         if (i >= 0) {
             last = i;
@@ -75,23 +112,36 @@ public final class EntityParts {
             box[i * 6 + 5] = Math.max(box[i * 6 + 5], b[5] / 16f);
             return;
         }
-        if (count >= MAX) return;
+        if (count >= MAX) {
+            cut[owner] = true;
+            return;
+        }
         last = i = count++;
+        if (tail[owner] < 0) first[owner] = i;
+        else next[tail[owner]] = i;
+        tail[owner] = i;
+        next[i] = -1;
         key[i] = id;
-        ownerPos[i * 3] = ownerX;
-        ownerPos[i * 3 + 1] = ownerY;
-        ownerPos[i * 3 + 2] = ownerZ;
         m.get(pose, i * 16);
-        box[i * 6] = b[0] / 16f;
-        box[i * 6 + 1] = b[1] / 16f;
-        box[i * 6 + 2] = b[2] / 16f;
-        box[i * 6 + 3] = b[3] / 16f;
-        box[i * 6 + 4] = b[4] / 16f;
-        box[i * 6 + 5] = b[5] / 16f;
+        for (int k = 0; k < 6; k++) box[i * 6 + k] = b[k] / 16f;
     }
 
-    private static boolean sameOwner(int i) {
-        return ownerPos[i * 3] == ownerX && ownerPos[i * 3 + 1] == ownerY && ownerPos[i * 3 + 2] == ownerZ;
+    /**
+     * The parts of the entity drawn at this position, in the order they were drawn, into out. Returns how many: 0 when
+     * there are none, or not all of them were kept or fit (it then moves as a whole).
+     */
+    static int of(double x, double y, double z, int[] out) {
+        int n = 0;
+        for (int o = 0; o < owners; o++) {
+            if (Math.abs(ownerPos[o * 3] - x) > 1.0e-3 || Math.abs(ownerPos[o * 3 + 1] - y) > 1.0e-3
+                    || Math.abs(ownerPos[o * 3 + 2] - z) > 1.0e-3) continue;
+            if (cut[o]) return 0;
+            for (int i = first[o]; i >= 0; i = next[i]) {
+                if (n >= out.length) return 0;
+                out[n++] = i;
+            }
+        }
+        return n;
     }
 
     private static boolean samePose(Matrix4f m, int i) {
@@ -104,7 +154,11 @@ public final class EntityParts {
 
     /** A new frame starts: what an uncaptured frame drew is dropped. */
     public static void reset() {
+        if (owners > 0) java.util.Arrays.fill(table, 0);
         count = 0;
-        last = -1;
+        owners = 0;
+        end();
+        FrameGenConfig cfg = VFrameGen.config();
+        recording = cfg.enabled && cfg.entityRotation && cfg.mode == FrameGenConfig.Mode.INTERPOLATED;
     }
 }

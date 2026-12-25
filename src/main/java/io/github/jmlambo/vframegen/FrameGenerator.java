@@ -1657,8 +1657,8 @@ public final class FrameGenerator {
             for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
             if (mob) {
                 // The boxes of the parts in a, then those in b (mobparts.vsh).
-                pass.draw(36 * mobPartsA, 1, 0, 0);
-                pass.draw(36 * mobPartsB, 1, 36 * FrameSlot.MAX_PARTS, 0);
+                if (mobPartsA > 0) pass.draw(36 * mobPartsA, 1, 0, 0);
+                if (mobPartsB > 0) pass.draw(36 * mobPartsB, 1, 36 * FrameSlot.MAX_PARTS, 0);
             } else {
                 pass.draw(3, 1, 0, 0);
             }
@@ -1897,7 +1897,8 @@ public final class FrameGenerator {
             partsUsed = 0;
             putEntities(ub, b != null ? b : a, b != null ? a : null, 1f - t, dstViewProjRot, dstPos);
             mobPartsB = partsUsed;
-            mobsDrawn = MOBS && mobPartsA > 0 && mobPartsB > 0 && useDepth && a.hasTerrainDepth && b.hasTerrainDepth;
+            // (Either will do: a lone mob that was off the screen in one of the two is only in the other.)
+            mobsDrawn = MOBS && mobPartsA + mobPartsB > 0 && useDepth && a.hasTerrainDepth && b.hasTerrainDepth;
             partsOut = null;
             flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
             // Not kept up where the pass that searches has no texture slot left to read it.
@@ -2237,13 +2238,10 @@ public final class FrameGenerator {
             c.partCount[i] = 0;
             double x = c.entityPos[i * 3], y = c.entityPos[i * 3 + 1], z = c.entityPos[i * 3 + 2];
             int start = used;
-            for (int k = 0; k < EntityParts.count; k++) {
-                if (Math.abs(EntityParts.ownerPos[k * 3] - x) > 1.0e-3 || Math.abs(EntityParts.ownerPos[k * 3 + 1] - y) > 1.0e-3
-                        || Math.abs(EntityParts.ownerPos[k * 3 + 2] - z) > 1.0e-3) continue;
-                if (used >= FrameSlot.MAX_PARTS) { // not all of it fits: the entity moves as a whole
-                    used = start;
-                    break;
-                }
+            int n = EntityParts.of(x, y, z, partsOf);
+            if (used + n > FrameSlot.MAX_PARTS) n = 0; // not all of it fits: the entity moves as a whole
+            for (int m = 0; m < n; m++) {
+                int k = partsOf[m];
                 System.arraycopy(EntityParts.pose, k * 16, c.partPose, used * 16, 16);
                 System.arraycopy(EntityParts.box, k * 6, c.partBox, used * 6, 6);
                 c.partKey[used] = EntityParts.key[k];
@@ -2278,6 +2276,8 @@ public final class FrameGenerator {
     private final int[] partSlotA = new int[FrameSlot.MAX_PARTS];
     /** Per part of the entity putParts is at: the same part in the other real frame (-1: not drawn there). */
     private final int[] partMatch = new int[FrameSlot.MAX_PARTS];
+    /** The parts of the entity takeParts is at (one less than fits: putEntities writes first * 256 + count). */
+    private final int[] partsOf = new int[Math.min(255, FrameSlot.MAX_PARTS)];
     private int partsUsed;
     private final float[] partsA = new float[FrameSlot.MAX_PARTS * 32], partsB = new float[FrameSlot.MAX_PARTS * 32];
     private final Matrix4f pSrc = new Matrix4f(), pOther = new Matrix4f(), pInv = new Matrix4f(), pRel = new Matrix4f(), pOut = new Matrix4f();
