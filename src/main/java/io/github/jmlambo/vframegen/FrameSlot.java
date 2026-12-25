@@ -68,6 +68,8 @@ final class FrameSlot {
     final int[] partCount = new int[MAX_ENTITIES];
     final float[] partPose = new float[MAX_PARTS * 16];
     final float[] partBox = new float[MAX_PARTS * 6];
+    /** Per entity with parts: the box around them all, relative to this frame's camera. */
+    final float[] partBounds = new float[MAX_ENTITIES * 6];
     /**
      * First person with the own body drawn (First-person Model): ownBox is a box around it,
      * relative to the camera. Its pixels are kept still like the held item's.

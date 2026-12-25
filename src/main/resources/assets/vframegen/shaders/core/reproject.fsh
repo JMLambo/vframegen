@@ -183,47 +183,46 @@ bool onPart = false;
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     onPart = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
+    int body = -1, best = -1;
+    float bestDepth = 1.0;
+    vec4 p1 = vec4(p, 1.0);
     for (int i = 0; i < n; i++) {
         if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line: GUI, see lyricAt
         vec3 lo = fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz;
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
-        if (all(greaterThanEqual(p, lo)) && all(lessThanEqual(p, hi))) {
-            vec4 m = fromB ? EntB[i * 5 + 2] : EntA[i * 5 + 2];
-            vec4 pv = fromB ? EntB[i * 5 + 4] : EntA[i * 5 + 4];
-            vec3 pivot = pv.xyz;
-            // The model part this point is on (a leg, the head...): it moves with that part, which swings
-            // about its own joint. Where padded parts overlap (a leg at the hip), the one the point is
-            // deepest in. Not on any part (between them, or a model drawn some other way): the whole
-            // body's motion below.
-            if (pv.w > 0.5) {
-                int first = int(pv.w) / 256, count = int(pv.w) - first * 256;
-                vec4 p1 = vec4(p, 1.0);
-                int best = -1;
-                float bestDepth = 1.0;
-                for (int pk = first; pk < first + count; pk++) {
-                    vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
-                    float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
-                    if (depth <= bestDepth) {
-                        best = pk;
-                        bestDepth = depth;
-                    }
-                }
-                if (best >= 0) {
-                    vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
-                    onPart = true;
-                    // k scales the step linearly here (only the flow check uses k != 1).
-                    return (moved - p) * k;
-                }
+        if (any(lessThan(p, lo)) || any(greaterThan(p, hi))) continue;
+        if (body < 0) body = i;
+        // The model part this point is on (a leg, the head...): it moves with that part, which swings
+        // about its own joint. Where padded parts overlap (a leg at the hip, two mobs side by side), the one the
+        // point is deepest in. Not on any part (between them, or a model drawn some other way): the whole
+        // body's motion below.
+        float pw = fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w;
+        if (pw < 0.5) continue;
+        int first = int(pw) / 256, count = int(pw) - first * 256;
+        for (int pk = first; pk < first + count; pk++) {
+            vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
+            float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
+            if (depth <= bestDepth) {
+                best = pk;
+                bestDepth = depth;
             }
-            vec2 r = p.xz - pivot.xz;
-            // k scales the step (1: to the output frame; 1 / frac: the whole step to the other
-            // frame), the angle as well as the translation (a turn is not linear in its angle).
-            float c = cos(m.w * k), s = sin(m.w * k);
-            vec2 turned = vec2(r.x * c - r.y * s, r.x * s + r.y * c);
-            return m.xyz * k + vec3(turned.x - r.x, 0.0, turned.y - r.y);
         }
     }
-    return vec3(0.0);
+    if (best >= 0) {
+        vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
+        onPart = true;
+        // k scales the step linearly here (only the flow check uses k != 1).
+        return (moved - p) * k;
+    }
+    if (body < 0) return vec3(0.0);
+    vec4 m = fromB ? EntB[body * 5 + 2] : EntA[body * 5 + 2];
+    vec3 pivot = fromB ? EntB[body * 5 + 4].xyz : EntA[body * 5 + 4].xyz;
+    vec2 r = p.xz - pivot.xz;
+    // k scales the step (1: to the output frame; 1 / frac: the whole step to the other
+    // frame), the angle as well as the translation (a turn is not linear in its angle).
+    float c = cos(m.w * k), s = sin(m.w * k);
+    vec2 turned = vec2(r.x * c - r.y * s, r.x * s + r.y * c);
+    return m.xyz * k + vec3(turned.x - r.x, 0.0, turned.y - r.y);
 }
 
 // Whether an entity drew this source pixel: the depth there changed when entities were drawn
@@ -853,10 +852,15 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // (both other searches start on the background it left).
         vec2 seeds[8];
         int seedCount = 0;
+        bool nearMob = false; // where a mob is in the output, or was in this source
         int ents = int(fromB ? EntCount.y : EntCount.x);
         for (int e = 0; e < ents && seedCount < 8; e++) {
             if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
+#ifdef MOBS
+            vec2 reach = abs(vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w)) * 1.5 + 6.0 * Params2.zw;
+            nearMob = nearMob || (all(greaterThanEqual(uvDst, rect.xy - reach)) && all(lessThanEqual(uvDst, rect.zw + reach)));
+#endif
             if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
             seeds[seedCount++] = uvDst - motion;
@@ -935,16 +939,22 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         w.near = haveHit ? bestHitNear : bestMissNear;
         contested = !haveHit || maxHitNear - minHitNear > 1.0e-4;
 #ifdef MOBS
-        // Next to a mob, a filtered read would bring its edge along: an outline of it on the ground.
-        if (!contested && seedCount > 0) {
-            vec2 px = 0.5 / vec2(textureSize(depthTex, 0));
-            for (int k = 0; k < 4 && !contested; k++) {
+        // Next to a mob, what is behind it has some of the mob's colour (smoothed edges, and a filtered read): an outline
+        // of the mob stayed on the ground where it had been. The other frame is better there, if it has the spot.
+        if (haveHit && nearMob) {
+            vec2 px = 1.5 / vec2(textureSize(depthTex, 0));
+            for (int k = 0; k < 4 && w.hit; k++) {
                 vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -px.x : px.x, k < 2 ? -px.y : px.y), 0.0, 1.0);
-                contested = abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7;
+                if (abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7) w.hit = false;
             }
+            contested = contested || !w.hit;
         }
 #endif
+#ifdef MOBS
+        w.hit = w.hit && haveHit;
+#else
         w.hit = haveHit;
+#endif
         w.reason = haveHit ? R_HIT : R_FILL;
     }
     if ((offscreen(skyUv) && offscreen(uvSrc)) || (skyBehind && w.reason == R_ROTATION)) {
@@ -1359,7 +1369,19 @@ bool hiddenIn(vec3 q, float margin, int pk, sampler2D depthTex, sampler2D mask, 
     float diff;
     vec3 surface;
     if (!behind(q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz, depthTex, invViewProj, viewProj, uv, diff, surface)) return true;
-    return diff > margin || nearLocked(mask, uv, flags);
+    if (diff > margin || nearLocked(mask, uv, flags)) return true;
+    // Right at the edge of what hid it, or of the screen, neither frame was sure, and a thin gap stayed open: hidden there as well.
+    vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+    if (offscreen(uv - px) || offscreen(uv + px)) return true;
+    for (int k = 0; k < 4; k++) {
+        vec2 at = clamp(uv + vec2((k & 1) == 0 ? -px.x : px.x, k < 2 ? -px.y : px.y), 0.0, 1.0);
+        float d = texture(depthTex, at).r;
+        if (isSky(d)) continue;
+        vec4 p = invViewProj * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        vec4 here = viewProj * vec4(q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz, 1.0);
+        if (p.w > 1.0e-9 && here.w - 1.0 / p.w > max(margin, 0.0) + 0.1) return true;
+    }
+    return false;
 }
 
 // The ray through this pixel in the source, the part's motion (a turn and a step) undone: from e along v (1: this point of

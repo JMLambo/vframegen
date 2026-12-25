@@ -2047,6 +2047,17 @@ public final class FrameGenerator {
                     float rot = turn * f, rc = (float) Math.cos(rot), rs = (float) Math.sin(rot);
                     float x0 = ox + bx[i * 6], y0 = oy + bx[i * 6 + 1], z0 = oz + bx[i * 6 + 2];
                     float x1 = ox + bx[i * 6 + 3], y1 = oy + bx[i * 6 + 4], z1 = oz + bx[i * 6 + 5];
+                    // The model can reach past that box (a cow's head and horns did, and stayed behind in part). The larger
+                    // box takes no wall along: only what the mob itself drew moves, where the depth before mobs is known.
+                    if (partsOut != null && src.partCount[i] > 0 && src.hasTerrainDepth) {
+                        float[] pb = src.partBounds;
+                        x0 = Math.min(x0, pb[i * 6]);
+                        y0 = Math.min(y0, pb[i * 6 + 1]);
+                        z0 = Math.min(z0, pb[i * 6 + 2]);
+                        x1 = Math.max(x1, pb[i * 6 + 3]);
+                        y1 = Math.max(y1, pb[i * 6 + 4]);
+                        z1 = Math.max(z1, pb[i * 6 + 5]);
+                    }
                     // Screen motion of the box centre, and the moved box's rectangle in the output.
                     float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, cz = (z0 + z1) * 0.5f;
                     org.joml.Vector4f cs = srcViewProj.transform(entCs.set(cx, cy, cz, 1f));
@@ -2170,7 +2181,7 @@ public final class FrameGenerator {
      * entity's model is drawn at the same position captureEntities took for it (both lerped with the
      * frame's partial tick). Parts of models drawn for anything else (not in the list) are dropped.
      */
-    private static void takeParts(FrameSlot c) {
+    private void takeParts(FrameSlot c) {
         int used = 0;
         for (int i = 0; i < c.entityCount; i++) {
             c.partStart[i] = used;
@@ -2189,12 +2200,30 @@ public final class FrameGenerator {
                 used++;
             }
             c.partCount[i] = used - start;
+            // The box around them all (a little padding), relative to the camera like their poses.
+            float[] pb = c.partBounds;
+            for (int k = 0; k < 6; k++) pb[i * 6 + k] = k < 3 ? Float.MAX_VALUE : -Float.MAX_VALUE;
+            for (int k = start; k < used; k++) {
+                partPose.set(c.partPose, k * 16);
+                for (int v = 0; v < 8; v++) {
+                    partPose.transformPosition(partCorner.set(c.partBox[k * 6 + ((v & 1) == 0 ? 0 : 3)],
+                            c.partBox[k * 6 + ((v & 2) == 0 ? 1 : 4)], c.partBox[k * 6 + ((v & 4) == 0 ? 2 : 5)]));
+                    pb[i * 6] = Math.min(pb[i * 6], partCorner.x - 0.05f);
+                    pb[i * 6 + 1] = Math.min(pb[i * 6 + 1], partCorner.y - 0.05f);
+                    pb[i * 6 + 2] = Math.min(pb[i * 6 + 2], partCorner.z - 0.05f);
+                    pb[i * 6 + 3] = Math.max(pb[i * 6 + 3], partCorner.x + 0.05f);
+                    pb[i * 6 + 4] = Math.max(pb[i * 6 + 4], partCorner.y + 0.05f);
+                    pb[i * 6 + 5] = Math.max(pb[i * 6 + 5], partCorner.z + 0.05f);
+                }
+            }
         }
         EntityParts.reset();
     }
 
     /** Where putEntities writes the parts of the source it is given (8 vec4 per part), and how many it wrote. */
     private float[] partsOut;
+    private final Matrix4f partPose = new Matrix4f();
+    private final org.joml.Vector3f partCorner = new org.joml.Vector3f();
     /** Where the parts of each entity of the first source are in partsA (-1: none), while the second is written. */
     private final int[] partsAt = new int[FrameSlot.MAX_ENTITIES];
     private int partsUsed;
