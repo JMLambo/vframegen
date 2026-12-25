@@ -88,7 +88,8 @@ layout(std140) uniform FrameGen {
 // The parts of the moving entities' models (head, legs, body...), per source, 8 vec4 each: rows 0-2 map a
 // point (relative to the source camera) into the part's box, scaled to -1..1; rows 3-5 move it to where that
 // part is at the output frame; then the moved part's rectangle in the output (uv) and the screen motion of its
-// centre (xy, uv). An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
+// centre (xy, uv), the same part in the other source (z, from 1; 0: none) and whether something without parts, such as
+// a dropped item, is next to its mob (w). Entities without parts come first in the list. An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
 // 128 parts per block (16 KiB, the least a driver must allow for one block), two blocks per source.
 layout(std140) uniform FrameGenPartsA0 {
     vec4 PartA0[1024];
@@ -180,6 +181,25 @@ vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
 // moves with that part instead: the game's own pose of it in both real frames.
 // Set by entityMotion: the last point it moved was on a model part.
 bool onPart = false;
+// Whether a point is on the sides of a part's box as the model has it, without the padding (rows 0 to 2 of the part).
+bool onSide(vec3 p, vec4 b0, vec4 b1, vec4 b2) {
+    const float PAD = 0.02; // FrameGenerator.putParts, blocks
+    vec4 p1 = vec4(p, 1.0);
+    vec3 off = (abs(vec3(dot(b0, p1), dot(b1, p1), dot(b2, p1))) - 1.0) / vec3(length(b0.xyz), length(b1.xyz), length(b2.xyz)) + PAD;
+    return abs(max(max(off.x, off.y), off.z)) < 0.003 + 0.0008 * length(p);
+}
+
+// Whether a point is in the box of something without parts (a dropped item; they come first in the list).
+bool inItemBox(vec3 p, bool fromB) {
+    int n = int(fromB ? EntCount.y : EntCount.x);
+    for (int i = 0; i < n; i++) {
+        if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) return false;
+        if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line
+        if (all(greaterThanEqual(p, fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz)) && all(lessThanEqual(p, fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz))) return true;
+    }
+    return false;
+}
+
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     onPart = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
@@ -211,6 +231,11 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
             }
         }
         if (bestDepth < 0.97) break; // well inside this mob: no need to ask the others
+    }
+    // Something without parts (a dropped item) that touches a leg is within the leg's padded box. What the leg itself drew
+    // is on the leg's own sides, without that padding.
+    if (best >= 0 && whole >= 0) {
+        if (!onSide(p, partRow(fromB, best, 0), partRow(fromB, best, 1), partRow(fromB, best, 2))) best = -1;
     }
     if (best >= 0) {
         vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
@@ -1407,7 +1432,7 @@ bool behind(vec3 q, sampler2D depthTex, mat4 invViewProj, mat4 viewProj, out vec
 
 // How far away what is not a mob is at output pixel uvDst, as far as this source knows (a post the mob walks behind).
 // uv: where to start looking, the place in the source of a still point as far away as the mob.
-float sceneryAt(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
+float sceneryFrom(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
     float nearest = 1.0e6;
     for (int i = 0; i < 3; i++) {
         vec2 uvc = clamp(uv, 0.0, 1.0);
@@ -1425,6 +1450,22 @@ float sceneryAt(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat4 
         if (err < 1.0) nearest = min(nearest, clip.w);
         if (err < 0.5) break;
         uv += uvDst - landed;
+    }
+    return nearest;
+}
+
+// items: something without parts (a dropped item) is next to the mob. A thin one is easily stepped over from there: looked
+// for from its own place as well.
+float sceneryAt(vec2 uvDst, vec2 uv, bool items, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
+    float nearest = sceneryFrom(uvDst, uv, depthTex, invViewProj, dstViewProj, fromB);
+    if (!items) return nearest;
+    int n = int(fromB ? EntCount.y : EntCount.x);
+    for (int i = 0; i < n; i++) {
+        if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) break;
+        vec4 rect = fromB ? EntB[i * 5 + 3] : EntA[i * 5 + 3];
+        if (any(lessThan(uvDst, rect.xy)) || any(greaterThan(uvDst, rect.zw))) continue;
+        vec2 step = fromB ? vec2(EntB[i * 5].w, EntB[i * 5 + 1].w) : vec2(EntA[i * 5].w, EntA[i * 5 + 1].w);
+        nearest = min(nearest, sceneryFrom(uvDst, uvDst - step, depthTex, invViewProj, dstViewProj, fromB));
     }
     return nearest;
 }
@@ -1531,6 +1572,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             steep = true;
         } else steep = false;
         if (!drawnByEntity(uv, texture(depthTex, uv).r, fromB) || nearLocked(mask, uv, flags)) continue;
+        if (partRow(fromB, pk, 7).w > 0.5 && !onSide(surface, b0, b1, b2) && inItemBox(surface, fromB)) continue; // an item next to it
         found = true;
         t = b;
     }
@@ -1563,7 +1605,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     }
     far = boxFar * t;
     vec4 still = viewProjRot * vec4(mix(eye, boxPoint, t), 1.0);
-    if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.02) return false;
+    if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, partRow(fromB, pk, 7).w > 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.02) return false;
 
     // Filtered only where all of it is this part: at its edge, what is behind it would come along.
     vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
@@ -1612,8 +1654,8 @@ void main() {
     if (twin >= 0) {
         // What is in front of it, the main frame may know better: this one had the mob there.
         vec4 still = (useB ? BViewProjRot : AViewProjRot) * vec4(otherEye + (boxPoint - eye) * (far / clip.w), 1.0);
-        if (still.w > 1.0e-4 && (useB ? sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, DepthB, BInvViewProj, BDstViewProj, true)
-                                      : sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, DepthA, AInvViewProj, ADstViewProj, false)) < far - 0.02) discard;
+        if (still.w > 1.0e-4 && (useB ? sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, partRow(fromB, pk, 7).w > 0.5, DepthB, BInvViewProj, BDstViewProj, true)
+                                      : sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, partRow(fromB, pk, 7).w > 0.5, DepthA, AInvViewProj, ADstViewProj, false)) < far - 0.02) discard;
     }
     // The GUI and the held item stay, from the frame that decides those.
     if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
