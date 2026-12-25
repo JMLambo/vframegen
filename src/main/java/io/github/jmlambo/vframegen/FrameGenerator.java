@@ -1602,6 +1602,8 @@ public final class FrameGenerator {
     private static final int MOB_STEP = 4;
     /** Before that, once for every two real frames: mark the pixels of those mobs in them (markMobs). */
     private static final int MARK_STEP = 5;
+    /** After the world: the mobs' edges, smooth, over what is behind them (MOBEDGE). */
+    private static final int EDGE_STEP = 6;
     /** Off with -Dvframegen.mobs=false, to compare. */
     static boolean MOBS = !"false".equals(System.getProperty("vframegen.mobs"));
     private boolean mobsDrawn;
@@ -1676,6 +1678,7 @@ public final class FrameGenerator {
         if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
+        if (mobsDrawn) reprojectPass(encoder, target, variant, EDGE_STEP, a, b, linear, nearest);
         // Translucent blocks, over the world behind them.
         if (layersOf(a, b) && !debugView) reprojectPass(encoder, target, variant, LAYER_STEP, a, b, linear, nearest);
     }
@@ -1684,9 +1687,9 @@ public final class FrameGenerator {
     private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, int step, FrameSlot a, FrameSlot b,
                                GpuSampler linear, GpuSampler nearest) {
         java.util.function.Supplier<String> name = () -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen";
-        boolean layer = step == LAYER_STEP, mob = step == MOB_STEP;
+        boolean layer = step == LAYER_STEP, edge = step == EDGE_STEP, mob = step == MOB_STEP || edge;
         try (RenderPass pass = step == 0 ? encoder.createRenderPass(name, Passes.color(target), target, Optional.empty())
-                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, layer || mob ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
+                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, layer || (mob && !edge) ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
             if (layer) markLayer(pass, a, b, nearest);
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
@@ -2395,8 +2398,12 @@ public final class FrameGenerator {
                         .rotate(pRot).translate(-pPivot.x, -pPivot.y, -pPivot.z);
             }
             float[] b = src.partBox;
-            float pad = 0.02f; // (more of it, and a leg takes along what touches it)
-            float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad, hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad, hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad;
+            // (More of it, and a leg takes along what touches it. In blocks, whatever size the mob is drawn at, a baby or a
+            // slime: the shader takes it off again to know where the part's own sides are.)
+            float pad = 0.02f;
+            float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad / Math.max(pSrc.getColumn(0, pRow).length(), 1.0e-6f);
+            float hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad / Math.max(pSrc.getColumn(1, pRow).length(), 1.0e-6f);
+            float hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad / Math.max(pSrc.getColumn(2, pRow).length(), 1.0e-6f);
             float mx = (b[ps * 6 + 3] + b[ps * 6]) * 0.5f, my = (b[ps * 6 + 4] + b[ps * 6 + 1]) * 0.5f, mz = (b[ps * 6 + 5] + b[ps * 6 + 2]) * 0.5f;
             pInv.translateLocal(-mx, -my, -mz).scaleLocal(1f / hx, 1f / hy, 1f / hz);
             int slot = first + written++, o = slot * 32;
@@ -3266,7 +3273,7 @@ public final class FrameGenerator {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
         boolean mobs = mobsDrawn && step != LAYER_STEP && variant != 2;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == MARK_STEP ? "_mobmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3290,11 +3297,15 @@ public final class FrameGenerator {
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(step == LAYER_STEP || step == MARK_STEP
+                    .withColorTargetState(step == LAYER_STEP || step == EDGE_STEP
                             ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), ColorTargetState.WRITE_COLOR)
-                            : new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
+                            // (The marks go where the mask has the held item; the rest of it stays.)
+                            : new ColorTargetState(Optional.empty(), step == MARK_STEP ? ColorTargetState.WRITE_RED : ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
-            if (step == MOB_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
+            if (step == MOB_STEP || step == EDGE_STEP) {
+                builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
+                if (step == EDGE_STEP) builder.withShaderDefine("MOBEDGE");
+            }
             else if (step == MARK_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOBMARKS");
             else if (mobs && step != 0) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/worldtriangle"));
             else builder.withVertexShader("core/screentriangle");
