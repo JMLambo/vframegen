@@ -1987,9 +1987,11 @@ public final class FrameGenerator {
             encoder.writeToBuffer(ubo.slice(), data);
             // The parts (only the ones in use carry meaning; the rest are never read).
             for (int k = 0; k < 4; k++) {
+                int inBlock = Math.min((k < 2 ? mobPartsA : mobPartsB) - (k & 1) * PARTS_BLOCK_PARTS, PARTS_BLOCK_PARTS);
+                if (inBlock <= 0) continue;
                 partsData.clear();
-                partsData.asFloatBuffer().put(k < 2 ? partsA : partsB, (k & 1) * PARTS_BLOCK_PARTS * 32, PARTS_BLOCK_PARTS * 32);
-                encoder.writeToBuffer(partsUbo[k].slice(), partsData);
+                partsData.asFloatBuffer().put(k < 2 ? partsA : partsB, (k & 1) * PARTS_BLOCK_PARTS * 32, inBlock * 32);
+                encoder.writeToBuffer(partsUbo[k].slice(0, inBlock * 128L), partsData.limit(inBlock * 128));
             }
         }
 
@@ -2081,9 +2083,13 @@ public final class FrameGenerator {
         }
         if (other != null) {
             // Those without model parts first: the shader has to know of a dropped item before the leg it lies against.
-            for (int at = 0; at < src.entityCount * 2 && n < FrameSlot.MAX_ENTITIES; at++) {
-                int i = at % src.entityCount;
-                if ((src.partCount[i] > 0) != (at >= src.entityCount)) continue;
+            // Then mobs that move, then mobs that stand still, and last the lines of lyrics and waypoint labels (lyricAt
+            // looks at the last one to know whether there are any).
+            boolean restingMobs = VFrameGen.config().entityRotation && src.hasTerrainDepth;
+            for (int at = 0; at < src.entityCount * 4 && n < FrameSlot.MAX_ENTITIES; at++) {
+                int i = at % src.entityCount, round = at / src.entityCount;
+                boolean mob = src.partCount[i] > 0;
+                if (src.entityIds[i] < 0 ? round != 3 : mob ? round != 1 && (round != 2 || !restingMobs) : round != 0) continue;
                 int j = indexOf(other, src.entityIds[i]);
                 if (j < 0) continue;
                 double dx = other.entityPos[j * 3] - src.entityPos[i * 3];
@@ -2105,7 +2111,14 @@ public final class FrameGenerator {
                 boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f && partsStill(src, i, other, j);
                 // (Listed all the same next to a mob, or in front of one: without it, a dropped item in a mob's box moved with
                 // the mob, and the mob was drawn over a thin one.)
-                if ((still && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
+                if ((still && !mob && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
+                if (mob && still != (round == 2)) continue;
+                if (round == 2) {
+                    // Known to stand still: optical flow has nothing to add, and its small errors left holes in the mob.
+                    if (ub != null) putResting(ub, src, i);
+                    n++;
+                    continue;
+                }
                 if (label && (Float.isNaN(src.entityRect[i * 4]) || other.entityCount == 0)) continue; // not drawn: left as it is
                 if (ub != null) {
                     float ox = (float) (src.entityPos[i * 3] - src.pos.x);
@@ -2239,6 +2252,19 @@ public final class FrameGenerator {
             }
         }
         return n;
+    }
+
+    /** A mob that stands still, for putEntities: only its box, with 4 in place of the turn. */
+    private static void putResting(Std140Builder ub, FrameSlot src, int i) {
+        float ox = (float) (src.entityPos[i * 3] - src.pos.x);
+        float oy = (float) (src.entityPos[i * 3 + 1] - src.pos.y);
+        float oz = (float) (src.entityPos[i * 3 + 2] - src.pos.z);
+        float[] box = src.entityBox, parts = src.partBounds;
+        ub.putVec4(Math.min(ox + box[i * 6], parts[i * 6]), Math.min(oy + box[i * 6 + 1], parts[i * 6 + 1]),
+                Math.min(oz + box[i * 6 + 2], parts[i * 6 + 2]), 0f);
+        ub.putVec4(Math.max(ox + box[i * 6 + 3], parts[i * 6 + 3]), Math.max(oy + box[i * 6 + 4], parts[i * 6 + 4]),
+                Math.max(oz + box[i * 6 + 5], parts[i * 6 + 5]), 0f);
+        ub.putVec4(0f, 0f, 0f, 4f).putVec4(2f, 2f, -1f, -1f).putVec4(0f, 0f, 0f, 0f);
     }
 
     /** Whether entity i of src, one without model parts (a dropped item), is at one that has them, or in front of it. */
