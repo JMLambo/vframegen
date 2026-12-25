@@ -2040,7 +2040,8 @@ public final class FrameGenerator {
                         ? (float) Math.toRadians(turnDeg) : 0f;
                 double moved2 = dx * dx + dy * dy + dz * dz;
                 boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f;
-                // (Listed all the same next to a mob: without it, a dropped item in a mob's box moved with the mob.)
+                // (Listed all the same next to a mob, or in front of one: without it, a dropped item in a mob's box moved with
+                // the mob, and the mob was drawn over a thin one.)
                 if ((still && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
                 if (label && (Float.isNaN(src.entityRect[i * 4]) || other.entityCount == 0)) continue; // not drawn: left as it is
                 if (ub != null) {
@@ -2157,7 +2158,7 @@ public final class FrameGenerator {
                         // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole.
                         int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f) : 0;
                         ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : 0f);
-                        // Row 7 w: something without parts is next to it.
+                        // Row 7 w: something without parts is next to it, or in front of it.
                         if (parts > 0 && besideItem(src, i)) {
                             for (int k = 0; k < parts; k++) partsOut[(partsUsed + k) * 32 + 31] = 1f;
                         }
@@ -2185,7 +2186,7 @@ public final class FrameGenerator {
         return n;
     }
 
-    /** Whether entity i of src, one without model parts (a dropped item), is in the box of one that has them. */
+    /** Whether entity i of src, one without model parts (a dropped item), is at one that has them, or in front of it. */
     private static boolean besideMob(FrameSlot src, int i) {
         if (src.partCount[i] > 0 || !src.hasTerrainDepth || !VFrameGen.config().entityRotation) return false;
         for (int k = 0; k < src.entityCount; k++) {
@@ -2194,7 +2195,7 @@ public final class FrameGenerator {
         return false;
     }
 
-    /** Whether something without model parts is in the box of entity k of src, which has them. */
+    /** Whether something without model parts is at entity k of src, which has them, or in front of it. */
     private static boolean besideItem(FrameSlot src, int k) {
         if (!src.hasTerrainDepth) return false;
         for (int i = 0; i < src.entityCount; i++) {
@@ -2203,17 +2204,32 @@ public final class FrameGenerator {
         return false;
     }
 
-    /** Whether the box of entity i meets that of entity k, or that of its model, which can reach past it. */
+    /**
+     * Whether the box of entity i meets that of entity k (or that of its model, which can reach past it), or is in front
+     * of it as the camera sees them. Both as the spheres around the boxes, so rather too often than not.
+     */
     private static boolean touches(FrameSlot src, int i, int k) {
+        double at2 = 0, mob2 = 0, dot = 0, apart2 = 0, atSize2 = 0, mobSize2 = 0;
         for (int axis = 0; axis < 3; axis++) {
-            double at = src.entityPos[i * 3 + axis], mob = src.entityPos[k * 3 + axis];
-            // (The model's box is relative to the camera.)
             double camera = axis == 0 ? src.pos.x : axis == 1 ? src.pos.y : src.pos.z;
-            double lo = Math.min(mob + src.entityBox[k * 6 + axis], camera + src.partBounds[k * 6 + axis]);
-            double hi = Math.max(mob + src.entityBox[k * 6 + 3 + axis], camera + src.partBounds[k * 6 + 3 + axis]);
-            if (at + src.entityBox[i * 6 + axis] > hi || at + src.entityBox[i * 6 + 3 + axis] < lo) return false;
+            // Relative to the camera, as the model's box is.
+            double at = src.entityPos[i * 3 + axis] - camera, mob = src.entityPos[k * 3 + axis] - camera;
+            double lo = Math.min(mob + src.entityBox[k * 6 + axis], src.partBounds[k * 6 + axis]);
+            double hi = Math.max(mob + src.entityBox[k * 6 + 3 + axis], src.partBounds[k * 6 + 3 + axis]);
+            double atLo = at + src.entityBox[i * 6 + axis], atHi = at + src.entityBox[i * 6 + 3 + axis];
+            double a = (atLo + atHi) * 0.5, m = (lo + hi) * 0.5;
+            at2 += a * a;
+            mob2 += m * m;
+            dot += a * m;
+            apart2 += (a - m) * (a - m);
+            atSize2 += (atHi - atLo) * (atHi - atLo) * 0.25;
+            mobSize2 += (hi - lo) * (hi - lo) * 0.25;
         }
-        return true;
+        double at = Math.sqrt(at2), mob = Math.sqrt(mob2), atSize = Math.sqrt(atSize2), mobSize = Math.sqrt(mobSize2);
+        if (apart2 <= (atSize + mobSize) * (atSize + mobSize)) return true;
+        if (at > mob) return false; // behind it
+        if (at <= atSize || mob <= mobSize) return true; // the camera is in one of them
+        return Math.acos(Math.clamp(dot / (at * mob), -1.0, 1.0)) <= Math.asin(atSize / at) + Math.asin(mobSize / mob);
     }
 
     /**
@@ -2576,7 +2592,8 @@ public final class FrameGenerator {
             double[] pads = sidePads(mc, e, world);
             net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(
                     hit.minX - pads[0], hit.minY + 0.02, hit.minZ - pads[1],
-                    hit.maxX + pads[2], hit.maxY + 0.35, hit.maxZ + pads[3]);
+                    // (A dropped item floats up and down over a hitbox half as tall as it is.)
+                    hit.maxX + pads[2], hit.maxY + (e instanceof net.minecraft.world.entity.item.ItemEntity ? 0.6 : 0.35), hit.maxZ + pads[3]);
             int i = c.entityCount++;
             c.entityIds[i] = e.getId();
             c.entityPos[i * 3] = px;

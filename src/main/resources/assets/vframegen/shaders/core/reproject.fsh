@@ -89,7 +89,7 @@ layout(std140) uniform FrameGen {
 // point (relative to the source camera) into the part's box, scaled to -1..1; rows 3-5 move it to where that
 // part is at the output frame; then the moved part's rectangle in the output (uv) and the screen motion of its
 // centre (xy, uv), the same part in the other source (z, from 1; 0: none) and whether something without parts, such as
-// a dropped item, is next to its mob (w). Entities without parts come first in the list. An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
+// a dropped item, is next to its mob or in front of it (w). Entities without parts come first in the list. An entity's parts: its Ent slot 4 w = first * 256 + count (0: none).
 // 128 parts per block (16 KiB, the least a driver must allow for one block), two blocks per source.
 layout(std140) uniform FrameGenPartsA0 {
     vec4 PartA0[1024];
@@ -1454,8 +1454,8 @@ float sceneryFrom(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat
     return nearest;
 }
 
-// items: something without parts (a dropped item) is next to the mob. A thin one is easily stepped over from there: looked
-// for from its own place as well.
+// items: something without parts (a dropped item) is next to the mob or in front of it. A thin one is easily stepped over from
+// there: looked for from its own place as well.
 float sceneryAt(vec2 uvDst, vec2 uv, bool items, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
     float nearest = sceneryFrom(uvDst, uv, depthTex, invViewProj, dstViewProj, fromB);
     if (!items) return nearest;
