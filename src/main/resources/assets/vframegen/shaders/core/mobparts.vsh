@@ -81,8 +81,14 @@ void main() {
     mat3 toBox = transpose(mat3(b0.xyz, b1.xyz, b2.xyz));
     vec4 p = vec4(inverse(toBox) * (corner - vec3(b0.w, b1.w, b2.w)), 1.0);
 #ifdef MOBMARKS
-    gl_Position = (fromB ? BViewProjRot : AViewProjRot) * p;
-    gl_Position.z = 0.5 * gl_Position.w; // (never cut off by the near or far plane; all at one depth, see there)
+    mat4 toSource = fromB ? BViewProjRot : AViewProjRot;
+    // A bit bigger, by about two pixels at that distance: at a lower render scale the depth has bigger pixels than the
+    // mask, and one whose middle is in the box can be drawn beside it. Which ones are in the box is asked there.
+    float px = 4.0 * max(Params2.z, Params2.w) * max((toSource * p).w, 0.0);
+    corner *= 1.0 + px * vec3(length(b0.xyz), length(b1.xyz), length(b2.xyz));
+    p = vec4(inverse(toBox) * (corner - vec3(b0.w, b1.w, b2.w)), 1.0);
+    gl_Position = toSource * p;
+    gl_Position.z = 0.5 * gl_Position.w; // (never cut off by the near or far plane)
     return;
 #endif
     boxPoint = vec3(dot(partRow(fromB, pk, 3), p), dot(partRow(fromB, pk, 4), p), dot(partRow(fromB, pk, 5), p));
