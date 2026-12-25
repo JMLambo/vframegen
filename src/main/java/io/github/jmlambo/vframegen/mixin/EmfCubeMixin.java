@@ -20,6 +20,6 @@ public abstract class EmfCubeMixin {
     @Inject(method = "compile", at = @At("HEAD"), require = 0, remap = false)
     private void vframegen$cube(PoseStack.Pose pose, VertexConsumer buffer, int light, int overlay, int color, CallbackInfo ci) {
         ModelPart.Cube c = (ModelPart.Cube) (Object) this;
-        EntityParts.cube(pose.pose(), c.minX, c.minY, c.minZ, c.maxX, c.maxY, c.maxZ);
+        EntityParts.cube(c, pose.pose(), c.minX, c.minY, c.minZ, c.maxX, c.maxY, c.maxZ);
     }
 }

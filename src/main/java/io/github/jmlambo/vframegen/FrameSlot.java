@@ -68,6 +68,8 @@ final class FrameSlot {
     final int[] partCount = new int[MAX_ENTITIES];
     final float[] partPose = new float[MAX_PARTS * 16];
     final float[] partBox = new float[MAX_PARTS * 6];
+    /** Which part it is, the same in every frame (EntityParts.key). */
+    final int[] partKey = new int[MAX_PARTS];
     /** Per entity with parts: the box around them all, relative to this frame's camera. */
     final float[] partBounds = new float[MAX_ENTITIES * 6];
     /**

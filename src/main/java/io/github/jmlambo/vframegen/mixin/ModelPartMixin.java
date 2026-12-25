@@ -24,6 +24,6 @@ public abstract class ModelPartMixin {
 
     @Inject(method = "compile", at = @At("HEAD"), require = 0)
     private void vframegen$cube(PoseStack.Pose pose, VertexConsumer buffer, int light, int overlay, int color, CallbackInfo ci) {
-        EntityParts.cube(pose.pose(), minX, minY, minZ, maxX, maxY, maxZ);
+        EntityParts.cube(this, pose.pose(), minX, minY, minZ, maxX, maxY, maxZ);
     }
 }

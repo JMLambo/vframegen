@@ -1889,7 +1889,7 @@ public final class FrameGenerator {
             ub.putVec4(countA, countB, a.hasTerrainDepth ? 1f : 0f, (b != null ? b : a).hasTerrainDepth ? 1f : 0f);
             boolean parts = cfg.entityRotation && b != null;
             partsOut = parts ? partsA : null;
-            java.util.Arrays.fill(partsAt, -1);
+            java.util.Arrays.fill(partSlotA, -1);
             partsUsed = 0;
             putEntities(ub, a, b, t, dstViewProjRot, dstPos);
             mobPartsA = partsUsed;
@@ -2162,15 +2162,6 @@ public final class FrameGenerator {
                         if (parts > 0 && besideItem(src, i)) {
                             for (int k = 0; k < parts; k++) partsOut[(partsUsed + k) * 32 + 31] = 1f;
                         }
-                        if (partsOut == partsA) {
-                            partsAt[i] = parts > 0 ? partsUsed : -1;
-                        } else if (parts > 0 && partsAt[j] >= 0) {
-                            // Row 7 z: the same part in the other real frame's list, counted from 1 (0: not there).
-                            for (int k = 0; k < parts; k++) {
-                                partsB[(partsUsed + k) * 32 + 30] = partsAt[j] + k + 1;
-                                partsA[(partsAt[j] + k) * 32 + 30] = partsUsed + k + 1;
-                            }
-                        }
                         partsUsed += parts;
                     }
                 }
@@ -2253,6 +2244,7 @@ public final class FrameGenerator {
                 }
                 System.arraycopy(EntityParts.pose, k * 16, c.partPose, used * 16, 16);
                 System.arraycopy(EntityParts.box, k * 6, c.partBox, used * 6, 6);
+                c.partKey[used] = EntityParts.key[k];
                 used++;
             }
             c.partCount[i] = used - start;
@@ -2280,8 +2272,10 @@ public final class FrameGenerator {
     private float[] partsOut;
     private final Matrix4f partPose = new Matrix4f();
     private final org.joml.Vector3f partCorner = new org.joml.Vector3f();
-    /** Where the parts of each entity of the first source are in partsA (-1: none), while the second is written. */
-    private final int[] partsAt = new int[FrameSlot.MAX_ENTITIES];
+    /** Where each part of the first source is in partsA (-1: not there), while the second is written. */
+    private final int[] partSlotA = new int[FrameSlot.MAX_PARTS];
+    /** Per part of the entity putParts is at: the same part in the other real frame (-1: not drawn there). */
+    private final int[] partMatch = new int[FrameSlot.MAX_PARTS];
     private int partsUsed;
     private final float[] partsA = new float[FrameSlot.MAX_PARTS * 32], partsB = new float[FrameSlot.MAX_PARTS * 32];
     private final Matrix4f pSrc = new Matrix4f(), pOther = new Matrix4f(), pInv = new Matrix4f(), pRel = new Matrix4f(), pOut = new Matrix4f();
@@ -2296,26 +2290,40 @@ public final class FrameGenerator {
      * then the moved part's rectangle on the output screen (uv) and its centre's screen motion, source to
      * output (uv): the warp starts a search there, or a limb that swung away from the body is never found.
      * The motion: the part's pivot moves in a straight line and the part turns about it (slerp), so a leg
-     * swings about its hip instead of sliding. Returns the parts written: 0 when the two frames' models do not match
-     * part for part (then the entity moves as a whole, as before).
+     * swings about its hip instead of sliding. A part only one of the frames has (an eye, hidden while the mob blinks)
+     * moves with the part it is on. Returns the parts written: 0 when the frames have none in common (then the
+     * entity moves as a whole, as before).
      */
     private int putParts(float[] out, int first, FrameSlot src, int i, FrameSlot other, int j, float f) {
         int n = src.partCount[i];
-        if (n == 0 || other.partCount[j] != n || first + n > FrameSlot.MAX_PARTS) return 0;
+        if (n == 0 || first + n > FrameSlot.MAX_PARTS || !matchParts(src, i, other, j)) return 0;
         float cx = (float) (other.pos.x - src.pos.x), cy = (float) (other.pos.y - src.pos.y), cz = (float) (other.pos.z - src.pos.z);
+        int written = 0;
         for (int k = 0; k < n; k++) {
-            int ps = src.partStart[i] + k, po = other.partStart[j] + k;
+            int ps = src.partStart[i] + k, po = partMatch[k];
             pSrc.set(src.partPose, ps * 16);
+            if (!(Math.abs(pSrc.determinant3x3()) >= 1.0e-12f)) continue; // flat: nothing of it was drawn
+            pSrc.invert(pInv);
+            int pm = ps; // the part whose motion it takes
+            if (po < 0) {
+                float[] own = src.partBox;
+                pSrc.transformPosition((own[ps * 6] + own[ps * 6 + 3]) * 0.5f, (own[ps * 6 + 1] + own[ps * 6 + 4]) * 0.5f,
+                        (own[ps * 6 + 2] + own[ps * 6 + 5]) * 0.5f, partCorner);
+                pm = carrier(src, i, partCorner);
+                if (pm < 0) continue;
+                po = partMatch[pm - src.partStart[i]];
+                pSrc.set(src.partPose, pm * 16);
+            }
             // The other frame's pose, moved into src's camera-relative space.
             pOther.set(other.partPose, po * 16);
             pOther.m30(pOther.m30() + cx).m31(pOther.m31() + cy).m32(pOther.m32() + cz);
-            if (Math.abs(pSrc.determinant3x3()) < 1.0e-12f) return 0;
-            pSrc.invert(pInv);
-            // The whole step src -> other, a rigid motion (any mirroring in both poses cancels out).
-            pOther.mul(pInv, pRel);
+            // The whole step src -> other, a rigid motion (any mirroring in both poses cancels out). Without the sizes: a
+            // part that is squashed on the way (an eyelid) does not turn.
+            unscaled(pOther, pRel).mul(unscaled(pSrc, pOut).transpose3x3());
             pRel.getNormalizedRotation(pRot);
             pSrc.getTranslation(pPivot);
-            pRel.transformPosition(pPivot, pMoved);
+            pOther.getTranslation(pMoved);
+            pSrc.set(src.partPose, ps * 16);
             pNone.identity().slerp(pRot, f, pRot);
             // Out = translate(pivot + f * (moved - pivot)) * rotate(rot^f) * translate(-pivot).
             pOut.translation(pPivot.x + f * (pMoved.x - pPivot.x), pPivot.y + f * (pMoved.y - pPivot.y), pPivot.z + f * (pMoved.z - pPivot.z))
@@ -2325,7 +2333,7 @@ public final class FrameGenerator {
             float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad, hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad, hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad;
             float mx = (b[ps * 6 + 3] + b[ps * 6]) * 0.5f, my = (b[ps * 6 + 4] + b[ps * 6 + 1]) * 0.5f, mz = (b[ps * 6 + 5] + b[ps * 6 + 2]) * 0.5f;
             pInv.translateLocal(-mx, -my, -mz).scaleLocal(1f / hx, 1f / hy, 1f / hz);
-            int o = (first + k) * 32;
+            int slot = first + written++, o = slot * 32;
             for (int r = 0; r < 3; r++) {
                 pInv.getRow(r, pRow);
                 out[o + r * 4] = pRow.x; out[o + r * 4 + 1] = pRow.y; out[o + r * 4 + 2] = pRow.z; out[o + r * 4 + 3] = pRow.w;
@@ -2356,9 +2364,84 @@ public final class FrameGenerator {
             if (!front) { ux0 = uy0 = 2f; ux1 = uy1 = -1f; su = sv = 0f; }
             out[o + 24] = ux0; out[o + 25] = uy0; out[o + 26] = ux1; out[o + 27] = uy1;
             out[o + 28] = su; out[o + 29] = sv; out[o + 30] = 0f; out[o + 31] = 0f;
+            // Row 7 z: the same part in the other real frame's list, counted from 1 (0: not there).
+            if (out == partsA) {
+                partSlotA[ps] = slot;
+            } else if (partMatch[k] >= 0 && partSlotA[partMatch[k]] >= 0) {
+                int twin = partSlotA[partMatch[k]];
+                out[o + 30] = twin + 1;
+                partsA[twin * 32 + 30] = slot + 1;
+            }
         }
-        return n;
+        return written;
     }
+
+    /**
+     * Finds the parts of entity i of src in other, where it is entity j, into partMatch: the same cube, and of those drawn
+     * more than once the same time in order. False: none of them is there.
+     */
+    private boolean matchParts(FrameSlot src, int i, FrameSlot other, int j) {
+        boolean any = false;
+        for (int k = 0; k < src.partCount[i]; k++) {
+            int key = src.partKey[src.partStart[i] + k], before = 0;
+            for (int m = 0; m < k; m++) if (src.partKey[src.partStart[i] + m] == key) before++;
+            partMatch[k] = -1;
+            for (int m = other.partStart[j]; m < other.partStart[j] + other.partCount[j]; m++) {
+                if (other.partKey[m] != key || before-- > 0) continue;
+                // (Squashed flat in either frame, its pose says nothing about how it turned.)
+                if (solid(src.partPose, src.partStart[i] + k) && solid(other.partPose, m)) {
+                    partMatch[k] = m;
+                    any = true;
+                }
+                break;
+            }
+        }
+        return any;
+    }
+
+    /** Whether a pose has all three of its directions: a part scaled to nothing along one is not drawn. */
+    private static boolean solid(float[] pose, int part) {
+        for (int c = 0; c < 3; c++) {
+            float x = pose[part * 16 + c * 4], y = pose[part * 16 + c * 4 + 1], z = pose[part * 16 + c * 4 + 2];
+            if (!(x * x + y * y + z * z > 1.0e-8f)) return false;
+        }
+        return true;
+    }
+
+    /** m without its position and its sizes: only how it is turned (and mirrored). */
+    private static Matrix4f unscaled(Matrix4f m, Matrix4f out) {
+        float x = (float) Math.sqrt(m.m00() * m.m00() + m.m01() * m.m01() + m.m02() * m.m02());
+        float y = (float) Math.sqrt(m.m10() * m.m10() + m.m11() * m.m11() + m.m12() * m.m12());
+        float z = (float) Math.sqrt(m.m20() * m.m20() + m.m21() * m.m21() + m.m22() * m.m22());
+        return out.set(m).setTranslation(0f, 0f, 0f).scale(1f / x, 1f / y, 1f / z);
+    }
+
+    /** The part of entity i of src, of those the other frame has as well (partMatch), that a point is on or nearest to. */
+    private int carrier(FrameSlot src, int i, org.joml.Vector3f at) {
+        int best = -1;
+        float nearest = Float.MAX_VALUE;
+        for (int k = 0; k < src.partCount[i]; k++) {
+            if (partMatch[k] < 0) continue;
+            int p = src.partStart[i] + k;
+            float[] b = src.partBox;
+            // In the part's own space, but in blocks: how far outside its box (below 0: how deep in it).
+            carrierPose.set(src.partPose, p * 16);
+            float sx = carrierPose.getScale(pMoved).x, sy = pMoved.y, sz = pMoved.z;
+            if (!(Math.abs(carrierPose.determinant3x3()) >= 1.0e-12f)) continue;
+            carrierPose.invert().transformPosition(at, pMoved);
+            float dx = Math.max(b[p * 6] - pMoved.x, pMoved.x - b[p * 6 + 3]) * sx;
+            float dy = Math.max(b[p * 6 + 1] - pMoved.y, pMoved.y - b[p * 6 + 4]) * sy;
+            float dz = Math.max(b[p * 6 + 2] - pMoved.z, pMoved.z - b[p * 6 + 5]) * sz;
+            float d = Math.max(dx, Math.max(dy, dz));
+            if (d < nearest || best < 0) {
+                nearest = d;
+                best = p;
+            }
+        }
+        return best;
+    }
+
+    private final Matrix4f carrierPose = new Matrix4f();
 
     // Scratch for putEntities (render thread only), so it allocates nothing per frame.
     private final Matrix4f entSrcViewProj = new Matrix4f(), entDstViewProj = new Matrix4f();

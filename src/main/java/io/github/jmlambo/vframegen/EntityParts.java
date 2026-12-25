@@ -14,12 +14,16 @@ import org.joml.Matrix4f;
  */
 public final class EntityParts {
     /** Parts kept per frame (all entities together). */
-    public static final int MAX = 384;
+    public static final int MAX = 1024;
 
     /** The entity whose model is being drawn now: its drawn position, or NaN when none. */
     private static double ownerX = Double.NaN, ownerY, ownerZ;
 
     static int count;
+    /** The part the last cube went to (-1: none yet). */
+    private static int last = -1;
+    /** Per part: which one it is, the same in every frame (its first cube). */
+    static final int[] key = new int[MAX];
     /** Per part: the drawn position of the entity it belongs to. */
     static final double[] ownerPos = new double[MAX * 3];
     /** Per part: pose (column-major 4x4), and its cubes' box in model space (min xyz, max xyz). */
@@ -46,12 +50,20 @@ public final class EntityParts {
 
     /**
      * A cube of a model is drawn with this pose; it spans min..max (model units, 1/16 block). The cubes
-     * of one model part share its pose: they are one part, with the box around them all.
+     * of one model part share its pose: they are one part, with the box around them all. drawn: the cube
+     * itself, the same object in every frame. What is drawn a second time in the same place (a glowing or
+     * coloured layer over the mob) is the same part.
      */
-    public static void cube(Matrix4f m, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+    public static void cube(Object drawn, Matrix4f m, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
         if (Double.isNaN(ownerX) || !VFrameGen.config().entityRotation) return;
-        int i = count - 1;
-        if (i >= 0 && ownerPos[i * 3] == ownerX && ownerPos[i * 3 + 1] == ownerY && ownerPos[i * 3 + 2] == ownerZ && samePose(m, i)) {
+        int id = System.identityHashCode(drawn);
+        int i = last;
+        if (i < 0 || !sameOwner(i) || !samePose(m, i)) {
+            i = count - 1;
+            while (i >= 0 && !(key[i] == id && sameOwner(i) && samePose(m, i))) i--;
+        }
+        if (i >= 0) {
+            last = i;
             box[i * 6] = Math.min(box[i * 6], minX / 16f);
             box[i * 6 + 1] = Math.min(box[i * 6 + 1], minY / 16f);
             box[i * 6 + 2] = Math.min(box[i * 6 + 2], minZ / 16f);
@@ -61,7 +73,8 @@ public final class EntityParts {
             return;
         }
         if (count >= MAX) return;
-        i = count++;
+        last = i = count++;
+        key[i] = id;
         ownerPos[i * 3] = ownerX;
         ownerPos[i * 3 + 1] = ownerY;
         ownerPos[i * 3 + 2] = ownerZ;
@@ -72,6 +85,10 @@ public final class EntityParts {
         box[i * 6 + 3] = maxX / 16f;
         box[i * 6 + 4] = maxY / 16f;
         box[i * 6 + 5] = maxZ / 16f;
+    }
+
+    private static boolean sameOwner(int i) {
+        return ownerPos[i * 3] == ownerX && ownerPos[i * 3 + 1] == ownerY && ownerPos[i * 3 + 2] == ownerZ;
     }
 
     private static boolean samePose(Matrix4f m, int i) {
@@ -85,5 +102,6 @@ public final class EntityParts {
     /** A new frame starts: what an uncaptured frame drew is dropped. */
     public static void reset() {
         count = 0;
+        last = -1;
     }
 }
