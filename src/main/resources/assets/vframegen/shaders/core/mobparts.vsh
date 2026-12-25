@@ -62,6 +62,11 @@ layout(location = 0) out vec3 boxPoint;
 layout(location = 1) flat out vec3 eye;
 layout(location = 2) flat out int boxPart;
 layout(location = 3) flat out vec3 otherEye;
+// The view ray in the box's own space (from -1 to 1), worked out here once and not for every pixel: from boxEye along
+// boxDir (1: this point of the box). boxSize: the box as the model has it, without the padding.
+layout(location = 4) out vec3 boxDir;
+layout(location = 5) flat out vec3 boxEye;
+layout(location = 6) flat out vec3 boxSize;
 
 vec4 partRow(bool fromB, int pk, int r) {
     int i = (pk & 127) * 8 + r;
@@ -98,5 +103,10 @@ void main() {
     eye = at.xyz / at.w;
     at = inverse(fromB ? ADstViewProj : BDstViewProj) * vec4(0.0, 0.0, 1.0, 0.0);
     otherEye = at.xyz / at.w;
+    vec3 from = eye - vec3(partRow(fromB, pk, 3).w, partRow(fromB, pk, 4).w, partRow(fromB, pk, 5).w);
+    from = from.x * partRow(fromB, pk, 3).xyz + from.y * partRow(fromB, pk, 4).xyz + from.z * partRow(fromB, pk, 5).xyz;
+    boxEye = toBox * from + vec3(b0.w, b1.w, b2.w);
+    boxDir = corner - boxEye;
+    boxSize = 1.0 - 0.02 * vec3(length(b0.xyz), length(b1.xyz), length(b2.xyz));
     gl_Position = toClip * vec4(boxPoint, 1.0);
 }
