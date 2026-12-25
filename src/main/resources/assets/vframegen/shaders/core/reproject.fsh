@@ -1465,7 +1465,9 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         vec3 q = vec3(dot(b0, at), dot(b1, at), dot(b2, at));
         if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0) continue;
         vec4 clip = dstViewProj * vec4(dot(m0, at), dot(m1, at), dot(m2, at), 1.0);
-        if (clip.w <= 1.0e-4 || length(((clip.xy / clip.w) * 0.5 + 0.5 - uvDst) * Out.x / Params2.zw) > 1.0) continue;
+        // (Coming closer, a pixel of the source covers more than one here: that much farther off is still it.)
+        float toW = 1.0 / max((viewProjRot * at).w, 1.0e-4);
+        if (clip.w <= 1.0e-4 || length(((clip.xy / clip.w) * 0.5 + 0.5 - uvDst) * Out.x / Params2.zw) > clamp(1.0 / (toW * clip.w), 1.0, 4.0)) continue;
         if (!drawnByEntity(uv, texture(depthTex, uv).r, fromB) || nearLocked(mask, uv, flags)) continue;
         found = true;
         t = b;
