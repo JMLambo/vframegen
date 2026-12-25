@@ -12,8 +12,29 @@ public final class Compat {
     private static MethodHandle irisInstance;
     private static MethodHandle irisShaderPackInUse;
     private static boolean irisLookupFailed;
+    private static MethodHandle irisShadowPass;
+    private static boolean irisShadowLookupFailed;
 
     private Compat() {
+    }
+
+    /** Whether Iris is drawing its shadow map now: the world once more, mobs included, as the sun sees it. */
+    public static boolean irisShadowPass() {
+        if (!IRIS || irisShadowLookupFailed) return false;
+        try {
+            if (irisShadowPass == null) {
+                Class<?> api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                Object instance = lookup.findStatic(api, "getInstance", MethodType.methodType(api)).invoke();
+                irisShadowPass = lookup.findVirtual(api, "isRenderingShadowPass", MethodType.methodType(boolean.class))
+                        .bindTo(instance);
+            }
+            return (boolean) irisShadowPass.invokeExact();
+        } catch (Throwable t) {
+            irisShadowLookupFailed = true;
+            VFrameGen.LOGGER.warn("Could not ask Iris whether it is drawing shadows; mobs may break up with a shader pack", t);
+            return false;
+        }
     }
 
     /** True when an Iris shader pack is rendering the world. */

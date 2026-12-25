@@ -65,9 +65,15 @@ final class FrameSlot {
      */
     static final int MAX_PARTS = 256;
     final int[] partStart = new int[MAX_ENTITIES];
+    /** Counts the real frames captured: which one this is. */
+    long serial;
     final int[] partCount = new int[MAX_ENTITIES];
     final float[] partPose = new float[MAX_PARTS * 16];
     final float[] partBox = new float[MAX_PARTS * 6];
+    /** Which part it is, the same in every frame (EntityParts.key). */
+    final int[] partKey = new int[MAX_PARTS];
+    /** Per entity with parts: the box around them all, relative to this frame's camera. */
+    final float[] partBounds = new float[MAX_ENTITIES * 6];
     /**
      * First person with the own body drawn (First-person Model): ownBox is a box around it,
      * relative to the camera. Its pixels are kept still like the held item's.
@@ -219,7 +225,7 @@ final class FrameSlot {
         fullDepthFailed = false;
         colorFormat = color;
         mask = device.createTexture("VFrameGen " + name + " hand mask",
-                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);
         // r: GUI, g: GUI or held item. Built once per real frame, after the GUI is drawn.
         fixedMask = device.createTexture("VFrameGen " + name + " GUI mask",

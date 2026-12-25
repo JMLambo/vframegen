@@ -66,7 +66,7 @@ public final class FrameGenConfig {
     public boolean debugFrameLog = false;
     public boolean debugOpticalFlow = false;
     public boolean opticalFlow = true;
-    public boolean entityRotation = false;
+    public boolean entityRotation = true;
     // Off until CompatAuto turns them on (autoCompat) or the player does; configs from before that existed
     // keep what they had (see load()).
     public boolean xaeroMinimapRotation = false;
@@ -152,9 +152,11 @@ public final class FrameGenConfig {
                                     frames, so generated frames also follow what depth alone cannot (limbs,
                                     particles, water, animated textures). NVIDIA RTX on Vulkan uses its optical
                                     flow hardware; other GPUs measure it with shaders (experimental).
-            entityRotation          (experimental, off by default) interpolated mode: generated frames also turn moving mobs
-                                    with their body rotation, not only move them (head and limbs are not
-                                    followed). Uses the game's own body rotation, so it works with model mods.
+            entityRotation          (on by default) interpolated mode: generated frames redraw nearby
+                                    moving mobs part by part (head, legs, body), each where it is in between
+                                    the real frames. Works with model mods and shader packs.
+            entityRotationSwitchedOn (kept by VFrameGen) entityRotation has been turned on once for a config from
+                                    when it was off by default. After that it stays the way you set it.
             autoCompat              the first time a mod VFrameGen has smooth-motion support for is found (Kangetsu
                                     Lyrics, Xaero's Minimap, a mod using the overlay API), turn its smooth-motion
                                     setting on and say so in a toast. Once per mod; never again after you change it.
@@ -234,7 +236,10 @@ public final class FrameGenConfig {
                 c.debugFrameLog = bool(props, "debugFrameLog", c.debugFrameLog);
                 c.debugOpticalFlow = bool(props, "debugOpticalFlow", c.debugOpticalFlow);
                 c.opticalFlow = bool(props, "opticalFlow", c.opticalFlow);
-                c.entityRotation = bool(props, "entityRotation", c.entityRotation);
+                // It was off by default at first, so every older config says false, chosen or not: on once.
+                if (bool(props, "entityRotationSwitchedOn", false)) {
+                    c.entityRotation = bool(props, "entityRotation", c.entityRotation);
+                }
                 c.xaeroMinimapRotation = bool(props, "xaeroMinimapRotation", legacy);
                 c.kangetsuLyricMotion = bool(props, "kangetsuLyricMotion", legacy);
                 c.xaeroWaypointMotion = bool(props, "xaeroWaypointMotion", legacy);
@@ -314,6 +319,7 @@ public final class FrameGenConfig {
         values.put("debugOpticalFlow", Boolean.toString(debugOpticalFlow));
         values.put("opticalFlow", Boolean.toString(opticalFlow));
         values.put("entityRotation", Boolean.toString(entityRotation));
+        values.put("entityRotationSwitchedOn", "true");
         values.put("xaeroMinimapRotation", Boolean.toString(xaeroMinimapRotation));
         values.put("kangetsuLyricMotion", Boolean.toString(kangetsuLyricMotion));
         values.put("xaeroWaypointMotion", Boolean.toString(xaeroWaypointMotion));
