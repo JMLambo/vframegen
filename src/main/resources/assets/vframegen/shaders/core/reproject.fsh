@@ -135,6 +135,7 @@ layout(location = 4) in vec3 boxDir;       // the view ray in the box's own spac
 layout(location = 5) flat in vec3 boxEye;
 layout(location = 6) flat in vec3 boxSize;
 layout(location = 7) flat in vec3 boxMiddle; // in the source
+layout(location = 8) flat in vec3 boxGrow; // MOBEDGE: how much the box was made bigger, for HALO
 #else
 layout(location = 0) in vec2 texCoord;
 #endif
@@ -143,6 +144,7 @@ layout(location = 0) out vec4 fragColor;
 const int R_GUI = 1, R_HAND = 2, R_LOCKED = 3, R_HIT = 4, R_FILL = 5, R_PAST_HAND = 6, R_ROTATION = 7, R_OFFSCREEN = 8;
 
 const int R_FLOW = 9, R_MEMORY = 10;
+const float HALO = 12.0; // the same in mobparts.vsh
 
 struct Warp {
     bool rim;     // near a mob, where its smoothed edge can have added to the colour
@@ -346,7 +348,7 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // move with its body only (not what is around it in its padded box: water, particles keep their flow):
     // the limb keeps its pose from the nearer real frame, in one piece. Nor those of a mob that stands still: the
     // small errors of its flow left holes in it, with the sky or the ground showing through.
-    if (Mix.y > 0.5 && byEntity && (any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0))) || atRest)) return vec2(0.0);
+    if (Mix.y > 0.5 && byEntity && (any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0))) || atRest || onPart)) return vec2(0.0);
     return r;
 #endif
 }
@@ -1830,6 +1832,17 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     float into = max(max(lo.x, lo.y), lo.z);
     bool meets = into > 0.0 && into <= min(min(hi.x, hi.y), hi.z);
     int axis = lo.x == into ? 0 : lo.y == into ? 1 : 2;
+    // Whether the middle of this pixel is on the part, and where that is in the source.
+    vec2 centre = vec2(-1.0);
+    if (meets) {
+        vec3 s0 = mix(boxDir, vec3(1.0e-7), lessThan(abs(boxDir), vec3(1.0e-7)));
+        vec3 a = min((-size - o) / s0, (size - o) / s0), b = max((-size - o) / s0, (size - o) / s0);
+        float at = max(max(a.x, a.y), a.z);
+        if (cover == 8 || at <= min(min(b.x, b.y), b.z)) {
+            vec4 c = viewProjRot * vec4(e + v * at, 1.0);
+            if (c.w > 1.0e-4) centre = (c.xy / c.w) * 0.5 + 0.5;
+        }
+    }
     if (meets) {
         vec3 aim = v;
         if (cover < 8) aim += inverse(transpose(mat3(b0.xyz, b1.xyz, b2.xyz))) * toward;
@@ -1845,7 +1858,6 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             }
         }
     }
-#ifndef MOBEDGE
     if (meets && !exact && cover == 8) {
         // Hidden behind another part or mob, clearly in front of this box: no surface to search for, but the part is there.
         // The nearest of it that is seen. (Drawn only where neither frame has the spot itself.)
@@ -1869,7 +1881,6 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             }
         }
     }
-#endif
     for (int i = 0; i <= STEPS && !found && !exact; i++) {
         t = mix(t0, t1, float(i) / float(STEPS));
         float diff;
@@ -1962,9 +1973,14 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             break;
         }
     }
-    if (inward != vec2(0.0)) {
-        // The outline of the mob is smooth in the real frames: drawn last, over what is behind it (MOBEDGE).
-        if (exact && cover < 8) edge = next > 0 && sameMob(pk, next, fromB) ? 2 : 1;
+    bool outline = inward != vec2(0.0) && next == 0 && exact;
+    if (outline) {
+        // Next to scenery: just as the source has it, smooth or blurred. What it is mixed with next to the mob comes along
+        // (MOBEDGE), and so do the pixels whose middle is beside the part.
+        if (centre.x < 0.0) return false;
+        uv = centre;
+    } else if (inward != vec2(0.0)) {
+        if (exact && cover < 8) edge = 2;
         for (int k = 0; k < 2; k++) {
             vec3 there;
             vec2 to = uv + (k == 0 ? inward : sign(inward)) * px;
@@ -1975,7 +1991,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     }
 
     // Filtered only where all of it is this part: at its edge, what is behind it would come along.
-    for (int k = 0; k < 4 && !alone; k++) {
+    for (int k = 0; k < 4 && !alone && !outline; k++) {
         vec2 near = uv + vec2((k & 1) == 0 ? -0.5 : 0.5, k < 2 ? -0.5 : 0.5) * px;
         float d = texture(depthTex, clamp(near, 0.0, 1.0)).r;
         vec4 p = invViewProj * vec4(near * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
@@ -1996,6 +2012,97 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     return true;
 }
 
+#ifdef MOBEDGE
+// Right next to a mob, after the world: a real frame has some of the mob there, by its smoothed edge, or as far as a shader
+// pack's blur reaches (depth of field: what is out of focus behind the mob takes in some of it). Warped with the scenery that
+// stayed behind when the mob moved, and came off it. Here it moves with the mob: from the source, where the mob's nearest
+// part was.
+void main() {
+    bool fromB = boxPart >= 256;
+    int pk = boxPart & 255, id = pk % 120 + 1;
+    bool useB = Mix.x >= 0.5;
+    // Only from the frame nearer in time, unless it does not have the part.
+    if (fromB != useB && partRow(fromB, pk, 7).z > 0.5) discard;
+    vec3 o = boxEye, s = mix(boxDir, vec3(1.0e-7), lessThan(abs(boxDir), vec3(1.0e-7)));
+    vec3 big = 1.0 + boxGrow;
+    vec3 lo = min((-big - o) / s, (big - o) / s), hi = max((-big - o) / s, (big - o) / s);
+    float t0 = max(max(lo.x, lo.y), lo.z), t1 = min(min(hi.x, hi.y), hi.z);
+    // Once a pixel: from the front of the box, or its back with the camera in it.
+    if (t0 > 0.0 ? abs(t0 - 1.0) > abs(t1 - 1.0) : abs(t0 - 1.0) < abs(t1 - 1.0)) discard;
+    lo = min((-boxSize - o) / s, (boxSize - o) / s);
+    hi = max((-boxSize - o) / s, (boxSize - o) / s);
+    float into = max(max(lo.x, lo.y), lo.z), out1 = min(min(hi.x, hi.y), hi.z);
+    if (into <= out1) discard; // on the part itself
+    // How far beside it: by how much the box has to grow for the ray to meet it.
+    float a = 0.0, b = 1.0, t = 0.5 * (into + out1);
+    for (int i = 0; i < 5; i++) {
+        float m = 0.5 * (a + b);
+        vec3 size = mix(boxSize, big, m);
+        vec3 l = min((-size - o) / s, (size - o) / s), h = max((-size - o) / s, (size - o) / s);
+        float x = max(max(l.x, l.y), l.z), y = min(min(h.x, h.y), h.z);
+        if (x <= y) {
+            b = m;
+            t = 0.5 * (x + y);
+        } else a = m;
+    }
+    if (t <= 0.0) discard;
+    float beside = b * HALO; // pixels, of 1080 down the screen
+    // There in the source, and the spot of the part nearest to it.
+    vec4 b0 = partRow(fromB, pk, 0), b1 = partRow(fromB, pk, 1), b2 = partRow(fromB, pk, 2);
+    vec4 m0 = partRow(fromB, pk, 3), m1 = partRow(fromB, pk, 4), m2 = partRow(fromB, pk, 5);
+    vec3 e = eye - vec3(m0.w, m1.w, m2.w), v = boxPoint - eye;
+    e = e.x * m0.xyz + e.y * m1.xyz + e.z * m2.xyz;
+    v = v.x * m0.xyz + v.y * m1.xyz + v.z * m2.xyz;
+    mat3 fromBox = inverse(transpose(mat3(b0.xyz, b1.xyz, b2.xyz)));
+    vec3 q = o + s * t, off = vec3(b0.w, b1.w, b2.w);
+    mat4 toSource = fromB ? BViewProjRot : AViewProjRot;
+    vec4 c = toSource * vec4(e + v * t, 1.0), n = toSource * vec4(fromBox * (clamp(q, -boxSize, boxSize) - off), 1.0);
+    if (c.w <= 1.0e-4 || n.w <= 1.0e-4) discard;
+    vec2 uv = (c.xy / c.w) * 0.5 + 0.5, edgeUv = (n.xy / n.w) * 0.5 + 0.5;
+    vec2 px = 1.0 / vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    vec2 way = (uv - edgeUv) / px;
+    if (offscreen(uv) || dot(way, way) < 1.0e-4) discard;
+    way = normalize(way) * px;
+    // Not next to another part, or where the part's edge was hidden.
+    if (partAt(uv, fromB) != 0 || (partAt(edgeUv - way, fromB) != id && partAt(edgeUv - way * 2.0, fromB) != id)) discard;
+    vec4 flags = fromB ? BFlags : AFlags;
+    if (fromB ? nearLocked(MaskB, uv, flags) : nearLocked(MaskA, uv, flags)) discard;
+    vec3 color = fromB ? sceneColor(WorldB, NoHandB, MaskB, uv, flags) : sceneColor(WorldA, NoHandA, MaskA, uv, flags);
+    // How much of the mob is in it: between the mob's own colour and the scenery's further out.
+    float reach = HALO / (1080.0 * px.y);
+    vec2 past = edgeUv + way * (reach + 2.0);
+    float amount = 1.0 - smoothstep(1.2, 2.6, beside);
+    if (!offscreen(past) && partAt(past, fromB) == 0) {
+        vec3 mob = plainWorld(fromB, edgeUv - way * 2.0), scenery = plainWorld(fromB, past);
+        vec3 between = mob - scenery;
+        float all = dot(between, between);
+        if (all > 8.0e-3 && beside > 1.2) {
+            // It gets less and less further out. Something else there (a post, the end of a wall) does not, or it is not the
+            // mob's colour, or the scenery is not the same all over.
+            float here = dot(color - scenery, between) / all;
+            float nearer = dot(plainWorld(fromB, mix(edgeUv, uv, 0.55)) - scenery, between) / all;
+            float further = dot(plainWorld(fromB, mix(uv, past, 0.4)) - scenery, between) / all;
+            vec2 past2 = past + way * reach * 0.6;
+            vec3 other = offscreen(past2) || partAt(past2, fromB) != 0 ? scenery : plainWorld(fromB, past2);
+            float even = 1.0 - smoothstep(0.05, 0.15, max(distance(other, scenery) / sqrt(all), abs(further) - max(here, 0.0)));
+            float blur = smoothstep(0.05, 0.2, here) * smoothstep(-0.02, 0.06, nearer - here) * (1.0 - smoothstep(0.55, 0.75, here));
+            amount = max(amount, blur * even);
+        }
+    }
+    amount *= 1.0 - smoothstep(0.7, 1.0, b);
+    if (amount < 0.02) discard;
+    vec4 clip = (fromB ? BDstViewProj : ADstViewProj) * vec4(boxPoint, 1.0);
+    vec2 uvDst = (clip.xy / clip.w) * 0.5 + 0.5;
+    float far = clip.w * t;
+    if (sceneryInFront(uvDst, eye, (boxPoint - eye) / clip.w, far, partRow(fromB, pk, 7).w > 0.5, fromB)) discard;
+    if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
+    color = moveDarkening(color, uv, uvDst);
+    if (Params.w > 0.5) color = debugColor(color, fromB ? R_FLOW : R_MEMORY);
+    fragColor = vec4(color, 1.0) * amount;
+    // In front of the world, behind every mob.
+    gl_FragDepth = 0.251 + 0.008 * amount;
+}
+#else
 void main() {
     bool fromB = boxPart >= 256;
     int pk = boxPart & 255;
@@ -2007,10 +2114,6 @@ void main() {
     vec3 ray = boxDir / clip.w;
     vec3 rayX = dFdx(ray) * clip.w, rayY = dFdy(ray) * clip.w;
     vec2 middle = vec2(0.0);
-#ifdef MOBEDGE
-    int cover = covered(rayX, rayY, middle);
-    if (cover == 0 || cover == 8) discard;
-#endif
     int twin = fromB == useB ? -1 : int(partRow(fromB, pk, 7).z) - 1; // the same part there
     if (twin >= 0) {
         // In plain sight there right from where the ray enters the box: no need to look for the surface.
@@ -2018,9 +2121,7 @@ void main() {
         float t0, t1;
         if (!boxRay(fromB, pk, e, v, t0, t1) || !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * t0, -0.1)) discard;
     }
-#ifndef MOBEDGE
     int cover = covered(rayX, rayY, middle);
-#endif
     vec3 toward = cover > 0 && cover < 8 ? rayX * middle.x + rayY * middle.y : vec3(0.0);
     vec3 color;
     float far;
@@ -2030,11 +2131,6 @@ void main() {
             ? mobFrom(pk, uvDst, clip.w, WorldB, DepthB, MaskB, NoHandB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, cover, toward, color, far, own, edge)
             : mobFrom(pk, uvDst, clip.w, WorldA, DepthA, MaskA, NoHandA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, cover, toward, color, far, own, edge);
     if (!seen) discard;
-#ifdef MOBEDGE
-    if (edge == 0 || edge == 3) discard;
-#else
-    if (edge == 1) discard; // drawn later
-#endif
     if (twin >= 0 && !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * (far / clip.w), 0.03)) discard;
     // What is in front of it, the main frame may know better than the one that had the mob there: both are asked.
     for (int k = 0; k < (fromB == useB ? 1 : 2); k++) {
@@ -2044,22 +2140,17 @@ void main() {
     if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
     if (Params.w > 0.5) color = debugColor(color, fromB ? R_FLOW : R_MEMORY);
     else if (Params.y > 0.5) color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
-#ifdef MOBEDGE
-    fragColor = vec4(color, 1.0) * (float(cover) / 8.0);
-#else
     fragColor = vec4(color, 1.0);
-#endif
     // The nearest part shows. The same spot from both frames: the one nearer in time.
     // (0.7 and up: in front of the world, see worldtriangle.vsh.)
     // What another part drew, in the box of this one as well, only where nothing else is known.
     // (Nor the edge of a part over another one of the same mob: that is drawn over it later. Where the other turns out not to
     // be known there, it stays, and the background does not show through.)
-#ifndef MOBEDGE
     own = own && edge == 0;
-#endif
     // (0.26 and up: still in front of the world.)
     gl_FragDepth = (own ? 0.7 : edge == 3 ? 0.26 : 0.4) + (edge == 3 ? 0.13 : 0.3) / (1.0 + far + (fromB == useB ? 0.0 : 0.04) - 5.0e-5 * float(pk));
 }
+#endif
 #elif defined(LAYER)
 // The translucent blocks of a real frame (splitlayers.fsh), bound in place of the world without the held item, and
 // the depth with them in it, in place of the opaque world's. Drawn over the finished generated frame.
