@@ -304,6 +304,15 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
 }
 #endif
 
+// Set by landingSpot: what moved the pixel, besides the camera.
+bool byMotion = false, byPart = false, byFlow = false; // an entity's own motion, one of its parts, optical flow
+
+// Whether an entity drew the pixel a search would start from.
+bool seedOn(sampler2D depthTex, vec2 uv, bool fromB) {
+    uv = clamp(uv, 0.0, 1.0);
+    return drawnByEntity(uv, texture(depthTex, uv).r, fromB);
+}
+
 // Where a source pixel lands in the output. z is 0 when it lands behind the output camera (or the
 // depth unprojects to nothing): never a match.
 vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
@@ -311,11 +320,18 @@ vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, mat4 invViewProj, 
     vec4 p = invViewProj * vec4(uvSrc * 2.0 - 1.0, ndcZ, 1.0);
     if (abs(p.w) < 1.0e-12) return vec3(-1.0, -1.0, 0.0);
     vec3 pos = p.xyz / p.w;
+    byMotion = byPart = byFlow = false;
     bool byEntity = drawnByEntity(uvSrc, depth, fromB);
 #ifdef INTERPOLATE
     vec2 residual = flowResidual(depthTex, uvSrc, pos, byEntity, fromB);
+    byFlow = residual != vec2(0.0);
 #endif
-    if (byEntity) pos += entityMotion(pos, fromB, 1.0);
+    if (byEntity) {
+        vec3 motion = entityMotion(pos, fromB, 1.0);
+        byMotion = any(notEqual(motion, vec3(0.0)));
+        byPart = byMotion && onPart;
+        pos += motion;
+    }
     vec4 clip = dstViewProj * vec4(pos, 1.0);
     if (clip.w <= 1.0e-6) return vec3(-1.0, -1.0, 0.0);
     vec2 landed = (clip.xy / clip.w) * 0.5 + 0.5;
@@ -893,6 +909,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 #endif
         }
         for (int chain = skyBehind ? 1 : 0; chain < 2 + seedCount; chain++) {
+#ifdef MOBS
+            // (An entity's seed is of use on that entity, or while nothing was found.)
+            if (chain > 1 && haveHit && !seedOn(depthTex, seeds[chain - 2], fromB)) continue;
+#endif
             vec2 uv = chain == 0 ? skyUv : chain == 1 ? uvDst : seeds[chain - 2];
             for (int i = 0; i < 6; i++) {
                 vec2 uvc = clamp(uv, 0.0, 1.0);
@@ -922,6 +942,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         bestHit = cand;
                         bestHitNear = near;
                         haveHit = true;
+                        w.flowed = !sky && byFlow;
+                        w.entity = !sky && byMotion;
+                        w.part = !sky && byPart;
                     }
                 } else if (!haveMiss || near < bestMissNear) {
                     bestMiss = cand;
@@ -935,20 +958,6 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             }
         }
         uvSrc = haveHit ? bestHit : bestMiss;
-        if (haveHit) {
-            float d = texture(depthTex, clamp(uvSrc, 0.0, 1.0)).r;
-            if (!isSky(d)) {
-                float ndcZ = Params2.y > 0.5 ? d : d * 2.0 - 1.0;
-                vec4 p = invViewProj * vec4(uvSrc * 2.0 - 1.0, ndcZ, 1.0);
-#ifdef INTERPOLATE
-                w.flowed = abs(p.w) > 1.0e-12 && flowResidual(depthTex, clamp(uvSrc, 0.0, 1.0), p.xyz / p.w,
-                        drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB), fromB) != vec2(0.0);
-#endif
-                onPart = false;
-                w.entity = abs(p.w) > 1.0e-12 && drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB) && any(notEqual(entityMotion(p.xyz / p.w, fromB, 1.0), vec3(0.0)));
-                w.part = w.entity && onPart;
-            }
-        }
         w.near = haveHit ? bestHitNear : bestMissNear;
         contested = !haveHit || maxHitNear - minHitNear > 1.0e-4;
 #ifdef MOBS
@@ -1357,7 +1366,7 @@ bool behind(vec3 q, sampler2D depthTex, mat4 invViewProj, mat4 viewProj, out vec
 // uv: where to start looking, the place in the source of a still point as far away as the mob.
 float sceneryAt(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
     float nearest = 1.0e6;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         vec2 uvc = clamp(uv, 0.0, 1.0);
         float d = texture(depthTex, uvc).r;
         if (onMob(uvc, d, invViewProj, fromB)) d = terrainDepth(uvc, fromB);
@@ -1437,7 +1446,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     vec3 e, v;
     float t0, t1;
     if (!boxRay(fromB, pk, e, v, t0, t1)) return false;
-    const int STEPS = 4;
+    const int STEPS = 3;
     bool before = false;
     float last = t0, t = t0;
     vec2 uv = vec2(0.0);
@@ -1458,7 +1467,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         if (!before) continue; // still behind something nearer
         before = false;
         float a = last, b = t;
-        for (int j = 0; j < 5; j++) {
+        for (int j = 0; j < 4; j++) {
             float mid = (a + b) * 0.5;
             if (behind(e + v * mid, depthTex, invViewProj, viewProjRot, uv, diff, surface) && diff >= 0.0) b = mid;
             else a = mid;
