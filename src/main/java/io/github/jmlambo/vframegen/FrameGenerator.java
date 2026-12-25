@@ -2018,7 +2018,10 @@ public final class FrameGenerator {
                     (float) (src.pos.x - dstPos.x), (float) (src.pos.y - dstPos.y), (float) (src.pos.z - dstPos.z));
         }
         if (other != null) {
-            for (int i = 0; i < src.entityCount && n < FrameSlot.MAX_ENTITIES; i++) {
+            // Those without model parts first: the shader has to know of a dropped item before the leg it lies against.
+            for (int at = 0; at < src.entityCount * 2 && n < FrameSlot.MAX_ENTITIES; at++) {
+                int i = at % src.entityCount;
+                if ((src.partCount[i] > 0) != (at >= src.entityCount)) continue;
                 int j = indexOf(other, src.entityIds[i]);
                 if (j < 0) continue;
                 double dx = other.entityPos[j * 3] - src.entityPos[i * 3];
@@ -2154,6 +2157,10 @@ public final class FrameGenerator {
                         // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole.
                         int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f) : 0;
                         ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : 0f);
+                        // Row 7 w: something without parts is next to it.
+                        if (parts > 0 && besideItem(src, i)) {
+                            for (int k = 0; k < parts; k++) partsOut[(partsUsed + k) * 32 + 31] = 1f;
+                        }
                         if (partsOut == partsA) {
                             partsAt[i] = parts > 0 ? partsUsed : -1;
                         } else if (parts > 0 && partsAt[j] >= 0) {
@@ -2182,19 +2189,31 @@ public final class FrameGenerator {
     private static boolean besideMob(FrameSlot src, int i) {
         if (src.partCount[i] > 0 || !src.hasTerrainDepth || !VFrameGen.config().entityRotation) return false;
         for (int k = 0; k < src.entityCount; k++) {
-            if (k == i || src.partCount[k] == 0) continue;
-            boolean apart = false;
-            for (int axis = 0; axis < 3 && !apart; axis++) {
-                double at = src.entityPos[i * 3 + axis], mob = src.entityPos[k * 3 + axis];
-                // The mob's box and that of its model, which can reach past it (relative to the camera).
-                double camera = axis == 0 ? src.pos.x : axis == 1 ? src.pos.y : src.pos.z;
-                double lo = Math.min(mob + src.entityBox[k * 6 + axis], camera + src.partBounds[k * 6 + axis]);
-                double hi = Math.max(mob + src.entityBox[k * 6 + 3 + axis], camera + src.partBounds[k * 6 + 3 + axis]);
-                apart = at + src.entityBox[i * 6 + axis] > hi || at + src.entityBox[i * 6 + 3 + axis] < lo;
-            }
-            if (!apart) return true;
+            if (src.partCount[k] > 0 && touches(src, i, k)) return true;
         }
         return false;
+    }
+
+    /** Whether something without model parts is in the box of entity k of src, which has them. */
+    private static boolean besideItem(FrameSlot src, int k) {
+        if (!src.hasTerrainDepth) return false;
+        for (int i = 0; i < src.entityCount; i++) {
+            if (src.partCount[i] == 0 && src.entityIds[i] >= 0 && touches(src, i, k)) return true;
+        }
+        return false;
+    }
+
+    /** Whether the box of entity i meets that of entity k, or that of its model, which can reach past it. */
+    private static boolean touches(FrameSlot src, int i, int k) {
+        for (int axis = 0; axis < 3; axis++) {
+            double at = src.entityPos[i * 3 + axis], mob = src.entityPos[k * 3 + axis];
+            // (The model's box is relative to the camera.)
+            double camera = axis == 0 ? src.pos.x : axis == 1 ? src.pos.y : src.pos.z;
+            double lo = Math.min(mob + src.entityBox[k * 6 + axis], camera + src.partBounds[k * 6 + axis]);
+            double hi = Math.max(mob + src.entityBox[k * 6 + 3 + axis], camera + src.partBounds[k * 6 + 3 + axis]);
+            if (at + src.entityBox[i * 6 + axis] > hi || at + src.entityBox[i * 6 + 3 + axis] < lo) return false;
+        }
+        return true;
     }
 
     /**
