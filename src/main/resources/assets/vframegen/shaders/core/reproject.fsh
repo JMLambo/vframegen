@@ -134,6 +134,7 @@ layout(location = 3) flat in vec3 otherEye; // the output camera, relative to th
 layout(location = 4) in vec3 boxDir;       // the view ray in the box's own space, see mobparts.vsh
 layout(location = 5) flat in vec3 boxEye;
 layout(location = 6) flat in vec3 boxSize;
+layout(location = 7) flat in vec3 boxMiddle; // in the source
 #else
 layout(location = 0) in vec2 texCoord;
 #endif
@@ -144,6 +145,7 @@ const int R_GUI = 1, R_HAND = 2, R_LOCKED = 3, R_HIT = 4, R_FILL = 5, R_PAST_HAN
 const int R_FLOW = 9, R_MEMORY = 10;
 
 struct Warp {
+    bool rim;     // near a mob, where its smoothed edge can have added to the colour
     vec3 color;
     float near;    // bigger = nearer, comparable between A and B
     int reason;
@@ -461,6 +463,27 @@ vec3 catmullRom(sampler2D tex, vec2 uv) {
            + texture(tex, vec2(t12.x, t3.y)).rgb * w12.x * w3.y;
     float n = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
     return max(r / n, vec3(0.0));
+}
+
+// The world at a clean spot, plainly filtered: it is only averaged.
+vec3 plainWorld(bool fromB, vec2 uv) {
+#ifndef INTERPOLATE
+#ifdef LAYERS
+    return textureLod(NoHandA, uv, 0.0).rgb;
+#endif
+#ifdef LOWRES
+    if (Out.y > 0.5) return textureLod(NoHandA, uv, 0.0).rgb;
+#endif
+    return textureLod(WorldA, uv, 0.0).rgb;
+#else
+#ifdef LAYERS
+    return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
+#endif
+#ifdef LOWRES
+    if (Out.y > 0.5) return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
+#endif
+    return fromB ? textureLod(WorldB, uv, 0.0).rgb : textureLod(WorldA, uv, 0.0).rgb;
+#endif
 }
 
 vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags) {
@@ -852,6 +875,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
           mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB) {
     Warp w;
     w.near = -1.0;
+    w.rim = false;
     w.hit = true;
     w.entity = false;
     w.part = false;
@@ -903,6 +927,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     bool skyBehind = skyDir.z < 0.5;
     vec2 uvSrc = skyBehind ? uvDst : skyUv;
     bool contested = false;
+    vec2 pastAt = vec2(-1.0); // ...and the nearest spot clear of its smoothed edge
+    vec2 besideMob = vec2(0.0); // right next to a mob in this source: the way from it
     w.reason = R_ROTATION;
     if (flags.w > 0.5) {
         // Two searches: from the rotation-only answer and from "nothing moved". Every step is a
@@ -932,8 +958,14 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
 #ifdef MOBS
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+            if (rect.z < rect.x) {
+                // A mob that reaches past the camera has no rectangle: it can be anywhere.
+                if ((fromB ? EntB[e * 5 + 4].w : EntA[e * 5 + 4].w) > 0.5) nearMob = true;
+                continue;
+            }
             vec2 past = max(rect.xy - uvDst, uvDst - rect.zw);
-            if (any(greaterThan(past, abs(motion) * 1.5 + 6.0 * Params2.zw))) continue;
+            // (Up close, the sides of a mob move by more than its middle.)
+            if (any(greaterThan(past, abs(motion) * 1.5 + 0.25 * (rect.zw - rect.xy) + 8.0 * Params2.zw))) continue;
             if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             nearMob = true;
             if (max(past.x, past.y) > 0.0) continue;
@@ -1026,6 +1058,35 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         }
         uvSrc = haveHit ? bestHit : bestMiss;
         w.near = haveHit ? bestHitNear : bestMissNear;
+#ifdef MOBS
+        // Behind a mob here, and all the search came by was that mob: from the scenery nearest to it, the farthest of
+        // what is around. (Its own colour was left there.)
+#ifndef FIRST
+        if (!haveHit) {
+            vec2 q = clamp(uvSrc, 0.0, 1.0);
+            float dq = texture(depthTex, q).r;
+            if (abs(dq - terrainDepth(q, fromB)) > 1.0e-7) {
+                vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+                bool found = false;
+                for (float reach = 6.0; reach < 200.0 && !found; reach *= 2.0) {
+                    float far = 3.0;
+                    for (int k = 0; k < 8; k++) {
+                        float turn = 0.7854 * float(k);
+                        vec2 way = vec2(cos(turn), sin(turn)) * px, to = q + way * reach;
+                        if (offscreen(to)) continue;
+                        float d = texture(depthTex, to).r, e = texture(depthTex, q + way * (reach - 4.0)).r;
+                        if (abs(d - terrainDepth(to, fromB)) > 1.0e-7 || abs(e - terrainDepth(q + way * (reach - 4.0), fromB)) > 1.0e-7 || nearLocked(mask, to, flags)) continue;
+                        float near = isSky(d) ? -1.0 : nearness(d);
+                        if (near >= far) continue;
+                        far = near;
+                        uvSrc = to;
+                        found = true;
+                    }
+                }
+            }
+        }
+#endif
+#endif
         contested = !haveHit || maxHitNear - minHitNear > 1.0e-4;
 #ifdef MOBS
         // Next to a mob, what is behind it has some of the mob's colour (smoothed edges, and a filtered read): an outline
@@ -1033,10 +1094,40 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // (Not for an entity without parts, a dropped item: next to it is itself.)
         if (haveHit && nearMob && abs(texture(depthTex, clamp(uvSrc, 0.0, 1.0)).r - terrainDepth(clamp(uvSrc, 0.0, 1.0), fromB)) <= 1.0e-7) {
             vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
-            for (int k = 0; k < 4 && w.hit; k++) {
-                vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -px.x : px.x, k < 2 ? -px.y : px.y), 0.0, 1.0);
-                if (abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7) w.hit = false;
+            // (The smoothed edge is a pixel or two wide, with a shader pack up to four.)
+            bool touching = false;
+            vec2 mobSpot = uvSrc;
+            for (int k = 0; k < 8; k++) {
+                vec2 way = k < 4 ? vec2((k & 1) == 0 ? -1.0 : 1.0, (k & 2) == 0 ? -1.0 : 1.0)
+                                 : (k & 2) == 0 ? vec2((k & 1) == 0 ? -4.0 : 4.0, 0.0) : vec2(0.0, (k & 1) == 0 ? -4.0 : 4.0);
+                vec2 at = clamp(uvSrc + way * px, 0.0, 1.0);
+                if (abs(texture(depthTex, at).r - terrainDepth(at, fromB)) <= 1.0e-7) continue;
+                if (k < 4) touching = true;
+#ifdef FIRST
+                if (touching) break; // (left to the second pass)
+#endif
+                besideMob -= way;
+                mobSpot = at + way * 0.5 * px;
             }
+            if (besideMob != vec2(0.0)
+#ifdef FIRST
+                && !touching
+#endif
+            ) {
+                // (Only a mob brighter than what is next to it leaves a line of light there.)
+                vec3 brighter = plainWorld(fromB, clamp(mobSpot, 0.0, 1.0)) - plainWorld(fromB, clamp(uvSrc, 0.0, 1.0));
+                if (max(max(brighter.r, brighter.g), brighter.b) < 0.04) besideMob = vec2(0.0);
+                for (int k = 5; k > 1 && besideMob != vec2(0.0); k--) {
+                    vec2 to = uvSrc + normalize(besideMob) * float(k) * px;
+                    if (offscreen(to) || partAt(to, fromB) != 0 || abs(texture(depthTex, to).r - terrainDepth(to, fromB)) > 1.0e-7 || nearLocked(mask, to, flags)) continue;
+                    pastAt = to;
+                    vec3 added = plainWorld(fromB, clamp(uvSrc, 0.0, 1.0)) - plainWorld(fromB, to);
+                    if (max(max(added.r, added.g), added.b) < 0.03) besideMob = vec2(0.0);
+                    break;
+                }
+            }
+            w.rim = besideMob != vec2(0.0) && !touching;
+            if (touching || w.rim) w.hit = false;
             vec2 half1 = 0.5 / vec2(textureSize(depthTex, 0));
             for (int k = 0; k < 4 && !w.hit && !contested; k++) {
                 vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -half1.x : half1.x, k < 2 ? -half1.y : half1.y), 0.0, 1.0);
@@ -1120,6 +1211,13 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         c = colourClamp(c + (c - blur * 0.25) * Params.z);
     }
     c = moveDarkening(c, uv, uvDst);
+#ifdef MOBS
+    if (besideMob != vec2(0.0)) {
+        vec3 past = pastAt.x < 0.0 ? c : moveDarkening(plainWorld(fromB, pastAt), pastAt, uvDst);
+        vec3 added = c - past;
+        if (max(max(added.r, added.g), added.b) > 0.1) c = min(c, past);
+    }
+#endif
 #if !defined(INTERPOLATE) && !defined(SMOOTHEDGES)
     c = mix(c, w.still, w.rest); // (otherwise main(), after the repairs)
 #endif
@@ -1312,27 +1410,6 @@ bool clean(bool fromB, vec2 uv) {
     vec2 on = AFlags.xy;
 #endif
     return !(on.x > 0.5 && m.r > 0.5) && !(on.y > 0.5 && max(m.g, m.b) > 0.5);
-}
-
-// The world at a clean spot, plainly filtered: it is only averaged.
-vec3 plainWorld(bool fromB, vec2 uv) {
-#ifndef INTERPOLATE
-#ifdef LAYERS
-    return textureLod(NoHandA, uv, 0.0).rgb;
-#endif
-#ifdef LOWRES
-    if (Out.y > 0.5) return textureLod(NoHandA, uv, 0.0).rgb;
-#endif
-    return textureLod(WorldA, uv, 0.0).rgb;
-#else
-#ifdef LAYERS
-    return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
-#endif
-#ifdef LOWRES
-    if (Out.y > 0.5) return fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
-#endif
-    return fromB ? textureLod(WorldB, uv, 0.0).rgb : textureLod(WorldA, uv, 0.0).rgb;
-#endif
 }
 
 // Hidden behind the held item in this source and never seen: made up from the scenery around the item, the
@@ -1746,6 +1823,31 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             }
         }
     }
+#ifndef MOBEDGE
+    if (meets && !exact && cover == 8) {
+        // Hidden behind another part or mob, clearly in front of this box: no surface to search for, but the part is there.
+        // The nearest of it that is seen. (Drawn only where neither frame has the spot itself.)
+        vec4 c = viewProjRot * vec4(e + v * into, 1.0);
+        vec2 at = (c.xy / c.w) * 0.5 + 0.5;
+        int front = c.w > 1.0e-4 && !offscreen(at) ? partAt(at, fromB) : 0;
+        if (front != 0 && front != id && surfaceAt(at, depthTex, invViewProj, surface) && length(surface) < length(e + v * into)) {
+            vec3 q = vec3(dot(b0, vec4(surface, 1.0)), dot(b1, vec4(surface, 1.0)), dot(b2, vec4(surface, 1.0)));
+            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0) {
+                c = viewProjRot * vec4(boxMiddle, 1.0);
+                vec2 way = (c.xy / c.w) * 0.5 + 0.5 - at, in2 = normalize(way / px + 1.0e-4) * 2.0 * px;
+                for (int k = 1; k <= 8 && c.w > 1.0e-4; k++) {
+                    vec2 to = at + way * float(k * k) / 64.0 + in2;
+                    if (partAt(to, fromB) != id || partAt(to - in2, fromB) != id || nearLocked(mask, to, flags)) continue;
+                    color = plainWorld(fromB, (floor(to / px) + 0.5) * px);
+                    far = boxFar * into;
+                    edge = 3;
+                    return true;
+                }
+                return false;
+            }
+        }
+    }
+#endif
     for (int i = 0; i <= STEPS && !found && !exact; i++) {
         t = mix(t0, t1, float(i) / float(STEPS));
         float diff;
@@ -1907,7 +2009,7 @@ void main() {
             : mobFrom(pk, uvDst, clip.w, WorldA, DepthA, MaskA, NoHandA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, cover, toward, color, far, own, edge);
     if (!seen) discard;
 #ifdef MOBEDGE
-    if (edge == 0) discard;
+    if (edge == 0 || edge == 3) discard;
 #else
     if (edge == 1) discard; // drawn later
 #endif
@@ -1933,7 +2035,8 @@ void main() {
 #ifndef MOBEDGE
     own = own && edge == 0;
 #endif
-    gl_FragDepth = (own ? 0.7 : 0.4) + 0.3 / (1.0 + far + (fromB == useB ? 0.0 : 0.04) - 5.0e-5 * float(pk));
+    // (0.26 and up: still in front of the world.)
+    gl_FragDepth = (own ? 0.7 : edge == 3 ? 0.26 : 0.4) + (edge == 3 ? 0.13 : 0.3) / (1.0 + far + (fromB == useB ? 0.0 : 0.04) - 5.0e-5 * float(pk));
 }
 #elif defined(LAYER)
 // The translucent blocks of a real frame (splitlayers.fsh), bound in place of the world without the held item, and
@@ -2121,7 +2224,7 @@ void main() {
     // slowed every pixel), then what comes of them.
     bool fixedSpot = pFixed || oFixed;
     float e = fixedSpot ? 0.0 : pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
-    bool wantMemory = fixedSpot && !pFixed && !pClean && p.rest < 1.0;
+    bool wantMemory = fixedSpot && !pFixed && !pClean && !p.rim && p.rest < 1.0;
     bool missing = false, oOk = false, have = false, oKeep = false;
     vec3 made = color, other = color;
     int madeReason = reason, otherReason = reason;
@@ -2147,14 +2250,21 @@ void main() {
         // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.
         // Where the main frame's picture ends there is no mob of its own to double, and leaving the other's
         // out stretched the last pixels into stripes: a limb a fraction of a step off is right by comparison.
-        oOk = o.hit && (!o.entity || o.part || pClean || offscreen(p.uv));
+        oOk = (o.hit || o.rim) && (!o.entity || o.part || pClean || offscreen(p.uv));
         oKeep = p.hit && o.tainted;
         have = oOk && !o.tainted;
+        // Near a mob: this frame's own colour, without what the mob's smoothed edge added to it, a line of light around where
+        // it had been. (Only what it added: darker, it is the mob's shadow, and that can be somewhere else in the other frame.)
+        if (p.rim) {
+            vec3 without = have ? min(p.color, o.color) : p.color, added = p.color - without;
+            other = made = max(max(added.r, added.g), added.b) > 0.03 ? without : p.color;
+            have = oOk = true;
+        }
         // The other frame's picture ends as well, and past that neither has the spot: the same fade there.
-        oe = have && !pClean && !o.entity ? edgeBand(o.uv, uvDst, o.uv) : 0.0;
+        oe = have && !pClean && !p.rim && !o.entity ? edgeBand(o.uv, uvDst, o.uv) : 0.0;
         // Better than a smeared or made-up spot: the scenery remembered there, or made up from both sides
         // of the item. (The memory has no mobs: do not fade one out into it.)
-        missing = oe > 0.0 || (!have && !(o.hit && !o.tainted) && !(pClean && p.entity));
+        missing = oe > 0.0 || (!have && !((o.hit || o.rim) && !o.tainted) && !(pClean && p.entity));
         // (The memory is in A's camera and ends where A does: at A's own edge it is only A again,
         // and fading to that left the line where it was.)
         wantMemory = missing && !(pClean ? !useB : oe > 0.0 && useB);
@@ -2172,7 +2282,7 @@ void main() {
             reason = R_MEMORY;
         } else
 #endif
-        if (!pFixed && !pClean) {
+        if (!pFixed && !pClean && !p.rim) {
             // Where the other frame's hand was, and this one's warp found nothing (it lands on
             // its own hand edge) or only what a shader pack smeared around its own hand: the world there
             // barely moves in a fraction of a frame, so show it unwarped instead of a fill that streaks.
