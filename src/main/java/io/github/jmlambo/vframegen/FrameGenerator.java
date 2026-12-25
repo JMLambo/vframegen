@@ -13,6 +13,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
@@ -493,6 +494,9 @@ public final class FrameGenerator {
         frameDrawnViewCaptured = false;
         frameWorldDepthCaptured = false;
         frameOpaqueDepthCaptured = false;
+        beforeBlocksCaptured = false;
+        packBeforeCaptured = packAfterCaptured = false;
+        if (packCurveView != null && !Compat.irisShadersActive()) closePackScene();
         frameTerrainDepthCaptured = false;
         frameOwnBodyDrawn = false;
         NameTags.beginFrame();
@@ -1606,30 +1610,34 @@ public final class FrameGenerator {
         }
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
+        // Translucent blocks, over the world behind them.
+        if (layersOf(a, b) && !debugView) reprojectPass(encoder, target, variant, LAYER_STEP, a, b, linear, nearest);
     }
 
     /** One reprojection draw into target. step: 0 every pixel in one draw, 1 and 2 the first and second of two. variant: 0 full resolution, 1 at the render scale (LOWRES), 2 the full-resolution GUI pass on top of its upscale (COMPOSITE). */
     private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, int step, FrameSlot a, FrameSlot b,
                                GpuSampler linear, GpuSampler nearest) {
         java.util.function.Supplier<String> name = () -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen";
+        boolean layer = step == LAYER_STEP;
         try (RenderPass pass = step == 0 ? encoder.createRenderPass(name, Passes.color(target), target, Optional.empty())
-                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, OptionalDouble.empty())) {
+                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, layer ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
+            if (layer) markLayer(pass, a, b, nearest);
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
             // the game's own OpenGL renderer has).
-            boolean flowTex = b != null && variant != 2 && flow != null;
+            boolean flowTex = b != null && variant != 2 && flow != null && !layer;
             boolean mapLayers = mapLayersFit(variant, a, b, flowTex);
-            boolean memory = step != 1 && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
-            boolean smooth = variant != 2;
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory), pass.activeSubpass()));
+            boolean memory = step != 1 && !layer && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
+            boolean smooth = variant != 2 && !layer;
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b)), pass.activeSubpass()));
             if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
-            bindSource(pass, "A", a, linear, nearest);
+            bindSource(pass, "A", a, layer, linear, nearest);
             if (mapLayers) {
                 pass.setUniform("PicA", a.mapLayerView, nearest);
                 if (b != null) pass.setUniform("PicB", b.mapLayerView, nearest);
             }
             if (b != null) {
-                bindSource(pass, "B", b, linear, nearest);
+                bindSource(pass, "B", b, layer, linear, nearest);
                 if (flowTex) {
                     pass.setUniform("FlowA", flow.backwardView, linear);
                     pass.setUniform("FlowB", flow.forwardView, linear);
@@ -1877,7 +1885,7 @@ public final class FrameGenerator {
             int searchPass = lowRes ? 1 : 0;
             if (b != null && shaderPack && useDepth) EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), reversedZ, zeroToOne);
             memoryReady = memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
-                    && updateMemory(encoder, a, lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL, darkening, darkeningKind);
+                    && updateMemory(encoder, a, (lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL) || layersOf(a, b), darkening, darkeningKind);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
             float fw = flow != null ? flow.pixelsPerUnit / flow.width : 0f, fh = flow != null ? flow.pixelsPerUnit / flow.height : 0f;
@@ -2916,11 +2924,11 @@ public final class FrameGenerator {
         ub.putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(s.proj, LOCKED_DISTANCE, zeroToOne), useDepth ? 1f : 0f);
     }
 
-    private static void bindSource(RenderPass pass, String id, FrameSlot s, GpuSampler linear, GpuSampler nearest) {
+    private static void bindSource(RenderPass pass, String id, FrameSlot s, boolean layer, GpuSampler linear, GpuSampler nearest) {
         pass.setUniform("World" + id, s.worldView, linear);
-        pass.setUniform("Depth" + id, s.depthView, nearest);
+        pass.setUniform("Depth" + id, layer ? s.layerDepthView : s.depthView, nearest);
         pass.setUniform("Mask" + id, s.maskView, nearest);
-        pass.setUniform("NoHand" + id, s.noHandView, linear);
+        pass.setUniform("NoHand" + id, layer ? s.layerView : s.noHandView, linear);
         pass.setUniform("Final" + id, s.finalView, nearest);
         pass.setUniform("Terrain" + id, s.terrainDepthView, nearest);
     }
@@ -2973,10 +2981,10 @@ public final class FrameGenerator {
     private static OpticalFlow.Pair flowFor(FrameSlot a, FrameSlot b) {
         return useShaderFlow() ? ShaderFlow.forPair(a.noHand, b.noHand) : OpticalFlow.forPair(a.noHand, b.noHand);
     }
-    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory) {
+    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory, boolean layers) {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3001,8 +3009,12 @@ public final class FrameGenerator {
                     .withVertexShader("core/screentriangle")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
+                    .withColorTargetState(step == LAYER_STEP
+                            ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), ColorTargetState.WRITE_COLOR)
+                            : new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (step == LAYER_STEP) builder.withShaderDefine("LAYER");
+            else if (layers) builder.withShaderDefine("LAYERS");
             if (interpolate) builder.withShaderDefine("INTERPOLATE");
             if (autoHud) builder.withShaderDefine("AUTOHUD");
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
@@ -3011,6 +3023,7 @@ public final class FrameGenerator {
             if (memory) builder.withShaderDefine("MEMORY");
             if (step == 1) builder.withShaderDefine("FIRST");
             // The triangle is drawn at the near end (0): in front of the marked pixels (1), not of the others (0).
+            // (LAYER: marked by markLayer.)
             if (step != 0) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
@@ -3100,13 +3113,21 @@ public final class FrameGenerator {
     /** Right before the held item is drawn: the depth buffer still has the whole world in it. */
     public void captureWorldDepth(GameRenderer gr) {
         FrameSlot c = prepare(gr);
-        // Aetherium finishes the pack's image after the held item: both are taken in captureWorld.
-        if (c == null || Compat.aetheriumShadersActive()) return;
         RenderTarget main = gr.mainRenderTarget();
+        // Aetherium finishes the pack's image after the held item: both are taken in captureWorld.
+        if (c == null || Compat.aetheriumShadersActive()) {
+            if (beforeBlocksCaptured) fillAlpha(main, true);
+            beforeBlocksCaptured = false;
+            return;
+        }
         boolean depth = frameOpaqueDepthCaptured || copy(main.getDepthTexture(), c.depth);
         // The own body (First-person Model) is not in the depth from before translucents.
         c.hasFullDepth = !frameOpaqueDepthCaptured ? depth : frameOwnBodyDrawn && c.ensureFullDepth() && copy(main.getDepthTexture(), c.fullDepth);
         frameWorldDepthCaptured = depth && copy(main.getColorTexture(), c.noHand);
+        if (beforeBlocksCaptured) {
+            beforeBlocksCaptured = frameWorldDepthCaptured && copy(main.getDepthTexture(), c.layerDepth);
+            fillAlpha(main, true);
+        }
     }
 
     /**
@@ -3146,6 +3167,11 @@ public final class FrameGenerator {
 
     /** After the world, the held item and post effects are drawn, before the GUI. */
     public void captureWorld(GameRenderer gr) {
+        if (beforeBlocksCaptured && !frameWorldDepthCaptured) {
+            // render3dHud did not run: the picture still has the blocks' coverage in its alpha.
+            beforeBlocksCaptured = false;
+            fillAlpha(gr.mainRenderTarget(), true);
+        }
         FrameSlot c = prepare(gr);
         if (c == null) return;
         RenderTarget main = gr.mainRenderTarget();
@@ -3212,13 +3238,16 @@ public final class FrameGenerator {
         c.level = Minecraft.getInstance().level;
         c.hasFinal = false;
         c.valid = true;
+        ownTagRect(c);
+        buildMask(c);
+        if (beforeBlocksCaptured && frameWorldDepthCaptured) splitLayers(c);
+        else if (packBeforeCaptured && packAfterCaptured && frameWorldDepthCaptured) splitPack(c);
+        // (After splitLayers: a pane's own motion is not the motion of the world behind it.)
         // Interpolated mode only: the flow is between two real frames, and only that mode has both.
         if (interpolated() && TextureSlots.fitsFlow() && (VFrameGen.config().opticalFlow || VFrameGen.config().debugOpticalFlow)) {
             if (useShaderFlow()) ShaderFlow.measure(c.noHand);
             else OpticalFlow.measure(c.noHand);
         }
-        ownTagRect(c);
-        buildMask(c);
         // With a shader pack the depth buffer has the water surface in it (see captureOpaqueDepth);
         // Iris keeps the depth from before translucents. Taken after buildMask, which needs the
         // held item's depth (not in that copy); the mask keeps the item locked.
@@ -3228,18 +3257,339 @@ public final class FrameGenerator {
         }
     }
 
+    // --- translucent blocks as a layer of their own (splitlayers.fsh) -------------------------------
+
+    /** reprojectPass: lay the translucent blocks over the generated frame. */
+    private static final int LAYER_STEP = 3;
+    /** Off with -Dvframegen.layers=false, to compare. */
+    private static final boolean LAYERS = !"false".equals(System.getProperty("vframegen.layers"));
+    private boolean layersFailed;
+    /** This frame's picture and depth from right before translucent blocks were drawn are kept. */
+    private boolean beforeBlocksCaptured;
+    // Only used while a real frame is captured, so one of each is enough for all slots.
+    private GpuTexture beforeColor, beforeDepth, afterColor;
+    private GpuTextureView beforeColorView, beforeDepthView, afterColorView;
+    private final java.util.Map<String, RenderPipeline> layerPipelines = new java.util.HashMap<>();
+
+    private static boolean layersOf(FrameSlot a, FrameSlot b) {
+        return a.layered && (b == null || b.layered);
+    }
+
+    /**
+     * Whether translucent blocks are kept apart. Not here with a shader pack (see capturePackScene) or the temporal
+     * upscaler (its finished picture and the one before it do not match pixel for pixel).
+     */
+    public boolean wantsLayers() {
+        return LAYERS && !layersFailed && wantsOpaqueDepth() && !Compat.shaderPackActive() && !Compat.aetheriumShadersActive()
+                && !Compat.vitrailShadersActive() && !TemporalUpscaler.wanted();
+    }
+
+    /**
+     * Right before translucent blocks are drawn: keeps the world as it is, and clears the picture's alpha, so
+     * that blending the blocks leaves in it how much they cover.
+     */
+    public void captureBeforeBlocks(GameRenderer gr) {
+        FrameSlot c = prepare(gr);
+        if (c == null || !frameOpaqueDepthCaptured || !wantsLayers()) return;
+        // Alpha needs more than the 2 bits of a 10-bit format.
+        if (colorFormat != GpuFormat.RGBA8_UNORM && colorFormat != GpuFormat.RGBA16_FLOAT) return;
+        RenderTarget main = gr.mainRenderTarget();
+        try {
+            c.ensureLayer();
+            ensureBefore(c);
+            if (!copy(main.getColorTexture(), beforeColor) || !copy(main.getDepthTexture(), beforeDepth)) return;
+            fillAlpha(main, false);
+            beforeBlocksCaptured = true;
+        } catch (RuntimeException e) {
+            layersFailed(c, e);
+        }
+    }
+
+    // With a shader pack: its scene before and after translucent blocks.
+    private GpuTexture packBefore, packAfter, packCurve, packSamples, packStats;
+    private GpuTextureView packBeforeView, packAfterView, packCurveView, packSamplesView, packStatsView;
+    private boolean packBeforeCaptured, packAfterCaptured;
+
+    /** From IrisPipelineMixin: the shader pack's scene, right before or right after translucent blocks are drawn into it. */
+    public void capturePackScene(GameRenderer gr, boolean after) {
+        if (!LAYERS || layersFailed || !active() || !Compat.irisShadersActive() || TemporalUpscaler.wanted()) return;
+        if (after && !packBeforeCaptured) return;
+        FrameSlot c = prepare(gr);
+        if (c == null || (colorFormat != GpuFormat.RGBA8_UNORM && colorFormat != GpuFormat.RGBA16_FLOAT)) return;
+        GpuTextureView view = Compat.irisTranslucentScene();
+        if (view == null) return;
+        GpuTexture scene = view.texture();
+        int w = c.noHand.getWidth(0), h = c.noHand.getHeight(0);
+        if ((scene.usage() & GpuTexture.USAGE_COPY_SRC) == 0 || scene.getWidth(0) != w || scene.getHeight(0) != h) return;
+        try {
+            if (packCurveView == null || packBefore.getWidth(0) != w || packBefore.getHeight(0) != h || packBefore.getFormat() != scene.getFormat()) {
+                closePackScene();
+                GpuDevice device = RenderSystem.getDevice();
+                int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
+                packBefore = device.createTexture("VFrameGen shader pack scene before translucent blocks", usage, scene.getFormat(), w, h, 1, 1);
+                packBeforeView = device.createTextureView(packBefore);
+                packAfter = device.createTexture("VFrameGen shader pack scene after translucent blocks", usage, scene.getFormat(), w, h, 1, 1);
+                packAfterView = device.createTextureView(packAfter);
+                usage = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING;
+                packSamples = device.createTexture("VFrameGen shader pack scene samples", usage, GpuFormat.RGBA16_FLOAT, 16, 9, 1, 1);
+                packSamplesView = device.createTextureView(packSamples);
+                packStats = device.createTexture("VFrameGen shader pack exposure", usage, GpuFormat.RGBA16_FLOAT, Math.ceilDiv(w, 2), Math.ceilDiv(h, 2), 1, 1);
+                packStatsView = device.createTextureView(packStats);
+                // Last: the check above goes by it.
+                packCurve = device.createTexture("VFrameGen shader pack scene curve", usage, GpuFormat.RGBA16_FLOAT, 1, 1, 1, 1);
+                packCurveView = device.createTextureView(packCurve);
+            }
+            boolean ok = copy(scene, after ? packAfter : packBefore);
+            if (after) packAfterCaptured = ok;
+            else packBeforeCaptured = ok;
+        } catch (RuntimeException e) {
+            packBeforeCaptured = packAfterCaptured = false;
+            layersFailed(c, e);
+        }
+    }
+
+    private void closePackScene() {
+        for (GpuTextureView v : new GpuTextureView[]{packBeforeView, packAfterView, packCurveView, packSamplesView, packStatsView}) if (v != null) v.close();
+        for (GpuTexture t : new GpuTexture[]{packBefore, packAfter, packCurve, packSamples, packStats}) if (t != null) t.close();
+        packBeforeView = packAfterView = packCurveView = packSamplesView = packStatsView = null;
+        packBefore = packAfter = packCurve = packSamples = packStats = null;
+    }
+
+    /** splitLayers with a shader pack (splitpack.fsh). Before slot c's depth is replaced by the opaque world's. */
+    private void splitPack(FrameSlot c) {
+        GpuTexture opaque = Compat.irisDepthNoTranslucents();
+        if (opaque == null || !irisDepthView(opaque, c)) return;
+        try {
+            c.ensureLayer();
+            // At a render scale: the picture before the upscale, as in splitLayers. (A copy: noHand is written below.)
+            boolean scene = c.world.getWidth(0) == c.noHand.getWidth(0) && c.world.getHeight(0) == c.noHand.getHeight(0);
+            if (!scene) {
+                ensureBefore(c);
+                if (!copy(c.noHand, afterColor)) return;
+            }
+            GpuTextureView picture = scene ? c.worldView : afterColorView;
+            boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
+            packPass(c, null, picture, reversedZ, "SURFACE");
+            packPass(c, packSamplesView, picture, false, "SAMPLES");
+            packPass(c, packCurveView, picture, false, "CURVE");
+            packPass(c, packStatsView, picture, reversedZ, "STATS");
+            packPass(c, c.noHandView, picture, reversedZ, "BEHIND");
+            packPass(c, c.layerView, picture, false, "LAYER");
+            tileLayer(c, reversedZ);
+            c.layered = true;
+        } catch (RuntimeException e) {
+            layersFailed(c, e);
+        }
+    }
+
+    /** One step of splitpack.fsh, into to (null: the layer's depth). */
+    private void packPass(FrameSlot c, GpuTextureView to, GpuTextureView picture, boolean reversedZ, String step) {
+        String[] textures = switch (step) {
+            case "SURFACE" -> new String[]{"OpaqueDepth", "Surface", "Mask"};
+            case "SAMPLES" -> new String[]{"Mask", "After", "Picture"};
+            case "CURVE" -> new String[]{"Samples"};
+            case "STATS" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve"};
+            case "BEHIND" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve", "Stats"};
+            default -> new String[]{"Picture", "Behind"};
+        };
+        RenderPipeline split = layerPipeline("splitpack", ColorTargetState.WRITE_ALL, textures,
+                reversedZ ? new String[]{step, "REVERSED"} : new String[]{step});
+        GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+        java.util.function.Supplier<String> name = () -> "VFrameGen translucent blocks (shader pack)";
+        try (RenderPass pass = to == null
+                ? encoder.createRenderPass(name, net.minecraft.client.renderer.RenderPassLayouts.DEPTH_ONLY, c.layerDepthView)
+                : encoder.createRenderPass(name, Passes.color(to), to, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(split, pass.activeSubpass()));
+            for (String texture : textures) {
+                pass.setUniform(texture, switch (texture) {
+                    case "OpaqueDepth" -> irisDepthSourceView;
+                    case "Surface" -> to == null ? c.depthView : c.layerDepthView;
+                    case "Mask" -> c.maskView;
+                    case "Before" -> packBeforeView;
+                    case "After" -> packAfterView;
+                    case "Samples" -> packSamplesView;
+                    case "Curve" -> packCurveView;
+                    case "Stats" -> packStatsView;
+                    case "Behind" -> c.noHandView;
+                    default -> picture;
+                }, nearest);
+            }
+            pass.draw(3, 1, 0, 0);
+        }
+    }
+
+    /** Where slot c's layer has anything, for markLayer (blocktiles.fsh). */
+    private void tileLayer(FrameSlot c, boolean reversedZ) {
+        GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        for (int i = 0; i < 3; i++) {
+            GpuTextureView to = c.layerTilesView[i];
+            RenderPipeline tiles = i > 0 ? layerPipeline("blocktiles", ColorTargetState.WRITE_ALL, new String[]{"Tiles"})
+                    : layerPipeline("blocktiles", ColorTargetState.WRITE_ALL, new String[]{"Layer", "Depth"},
+                    reversedZ ? new String[]{"FIRST", "REVERSED"} : new String[]{"FIRST"});
+            try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                    () -> "VFrameGen translucent block tiles", Passes.color(to), to, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(tiles, pass.activeSubpass()));
+                if (i > 0) {
+                    pass.setUniform("Tiles", c.layerTilesView[i - 1], nearest);
+                } else {
+                    pass.setUniform("Layer", c.layerView, nearest);
+                    pass.setUniform("Depth", c.layerDepthView, nearest);
+                }
+                pass.draw(3, 1, 0, 0);
+            }
+        }
+    }
+
+    /** Marks the squares of the screen with translucent blocks in reach in the pass's depth: the LAYER draw skips the rest (layertiles.vsh). */
+    private void markLayer(RenderPass pass, FrameSlot a, FrameSlot b, GpuSampler nearest) {
+        boolean two = b != null;
+        RenderPipeline mark = layerPipelines.computeIfAbsent("mark" + (two ? "_interpolate_" : "_") + colorFormat.name().toLowerCase(Locale.ROOT), k -> {
+            BindGroupLayout.Builder layout = BindGroupLayout.builder();
+            for (String tex : two ? new String[]{"Layer", "TilesA", "CoarseA", "TilesB", "CoarseB"} : new String[]{"Layer", "TilesA", "CoarseA"}) {
+                layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+            }
+            RenderPipeline.Builder builder = RenderPipeline.builder()
+                    .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/layer" + k))
+                    .withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/layertiles"))
+                    .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/blocktiles"))
+                    .withShaderDefine("MARK")
+                    .withBindGroupLayout(layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER).build())
+                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_NONE))
+                    .withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true))
+                    .withCull(false)
+                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (two) builder.withShaderDefine("INTERPOLATE");
+            return builder.build();
+        });
+        pass.setPipeline(RenderSystem.getCompiledPipeline(mark, pass.activeSubpass()));
+        pass.setUniform("Layer", a.layerView, nearest);
+        pass.setUniform("TilesA", a.layerTilesView[1], nearest);
+        pass.setUniform("CoarseA", a.layerTilesView[2], nearest);
+        if (two) {
+            pass.setUniform("TilesB", b.layerTilesView[1], nearest);
+            pass.setUniform("CoarseB", b.layerTilesView[2], nearest);
+        }
+        pass.setUniform("FrameGen", ubo);
+        pass.draw(6 * a.layerTiles[1].getWidth(0) * a.layerTiles[1].getHeight(0), 1, 0, 0);
+    }
+
+    private void layersFailed(FrameSlot c, RuntimeException e) {
+        layersFailed = true;
+        beforeBlocksCaptured = false;
+        c.layered = false;
+        VFrameGen.LOGGER.warn("Could not keep translucent blocks apart; generated frames move them with the world behind them", e);
+    }
+
+    private void ensureBefore(FrameSlot c) {
+        int w = c.noHand.getWidth(0), h = c.noHand.getHeight(0);
+        if (afterColorView != null && beforeColor.getWidth(0) == w && beforeColor.getHeight(0) == h
+                && beforeColor.getFormat() == c.noHand.getFormat() && beforeDepth.getFormat() == c.depth.getFormat()) return;
+        closeBefore();
+        GpuDevice device = RenderSystem.getDevice();
+        int usage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING;
+        beforeColor = device.createTexture("VFrameGen world before translucent blocks", usage, c.noHand.getFormat(), w, h, 1, 1);
+        beforeColorView = device.createTextureView(beforeColor);
+        beforeDepth = device.createTexture("VFrameGen depth before translucent blocks", usage, c.depth.getFormat(), w, h, 1, 1);
+        beforeDepthView = device.createTextureView(beforeDepth);
+        afterColor = device.createTexture("VFrameGen world after translucent blocks", usage, c.noHand.getFormat(), w, h, 1, 1);
+        afterColorView = device.createTextureView(afterColor);
+    }
+
+    private void closeBefore() {
+        for (GpuTextureView v : new GpuTextureView[]{beforeColorView, beforeDepthView, afterColorView}) if (v != null) v.close();
+        for (GpuTexture t : new GpuTexture[]{beforeColor, beforeDepth, afterColor}) if (t != null) t.close();
+        beforeColorView = beforeDepthView = afterColorView = null;
+        beforeColor = beforeDepth = afterColor = null;
+    }
+
+    private RenderPipeline layerPipeline(String shader, int writeMask, String[] textures, String... defines) {
+        return layerPipelines.computeIfAbsent(shader + String.join("", defines).toLowerCase(Locale.ROOT), k -> {
+            RenderPipeline.Builder builder = RenderPipeline.builder()
+                    .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/" + k))
+                    .withVertexShader("core/screentriangle")
+                    .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/" + shader))
+                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (java.util.Arrays.asList(defines).contains("SURFACE")) builder.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true));
+            else builder.withColorTargetState(new ColorTargetState(Optional.empty(), writeMask));
+            if (textures.length > 0) {
+                BindGroupLayout.Builder layout = BindGroupLayout.builder();
+                for (String tex : textures) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+                builder.withBindGroupLayout(layout.build());
+            }
+            for (String define : defines) builder.withShaderDefine(define);
+            return builder.build();
+        });
+    }
+
+    private void fillAlpha(RenderTarget main, boolean opaque) {
+        GpuTextureView to = main.getColorTextureView();
+        RenderPipeline fill = opaque ? layerPipeline("alphafill", ColorTargetState.WRITE_ALPHA, new String[0], "OPAQUE")
+                : layerPipeline("alphafill", ColorTargetState.WRITE_ALPHA, new String[0]);
+        try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                () -> "VFrameGen alpha", Passes.color(to), to, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(fill, pass.activeSubpass()));
+            pass.draw(3, 1, 0, 0);
+        }
+    }
+
+    /** Takes slot c's picture apart: the translucent blocks into its layer, the world behind them into noHand. */
+    private void splitLayers(FrameSlot c) {
+        try {
+            if (!copy(c.noHand, afterColor)) return;
+            boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
+            // At a render scale generated frames are built from the picture before the upscale, not the finished one.
+            boolean scene = c.world.getWidth(0) == c.noHand.getWidth(0) && c.world.getHeight(0) == c.noHand.getHeight(0);
+            splitPass(c, c.layerView, scene, reversedZ, "LAYER");
+            splitPass(c, c.noHandView, scene, reversedZ, "BEHIND");
+            tileLayer(c, reversedZ);
+            c.layered = true;
+        } catch (RuntimeException e) {
+            layersFailed(c, e);
+        }
+    }
+
+    private void splitPass(FrameSlot c, GpuTextureView to, boolean scene, boolean reversedZ, String define) {
+        String[] textures = scene ? new String[]{"Before", "BeforeDepth", "After", "AfterDepth", "World", "Mask"}
+                : new String[]{"Before", "BeforeDepth", "After", "AfterDepth"};
+        java.util.List<String> defines = new java.util.ArrayList<>(java.util.List.of(define));
+        if (scene) defines.add("SCENE");
+        if (reversedZ) defines.add("REVERSED");
+        RenderPipeline split = layerPipeline("splitlayers", ColorTargetState.WRITE_ALL, textures, defines.toArray(new String[0]));
+        GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                () -> "VFrameGen translucent blocks", Passes.color(to), to, Optional.empty())) {
+            pass.setPipeline(RenderSystem.getCompiledPipeline(split, pass.activeSubpass()));
+            pass.setUniform("Before", beforeColorView, nearest);
+            pass.setUniform("BeforeDepth", beforeDepthView, nearest);
+            pass.setUniform("After", afterColorView, nearest);
+            pass.setUniform("AfterDepth", c.layerDepthView, nearest);
+            if (scene) {
+                pass.setUniform("World", c.worldView, nearest);
+                pass.setUniform("Mask", c.maskView, nearest);
+            }
+            pass.draw(3, 1, 0, 0);
+        }
+    }
+
     private GpuTexture irisDepthSource;
     private GpuTextureView irisDepthSourceView;
 
-    /** Iris' textures can't be copied from, only sampled: draw the depth in with vanilla's depth blit. */
-    private void drawDepth(GpuTexture src, FrameSlot c) {
-        if (src.getWidth(0) != c.depth.getWidth(0) || src.getHeight(0) != c.depth.getHeight(0)) return;
-        if ((src.usage() & GpuTexture.USAGE_TEXTURE_BINDING) == 0) return;
+    /** irisDepthSourceView for Iris' depth texture src. False: it can't be read, or is not slot c's size. */
+    private boolean irisDepthView(GpuTexture src, FrameSlot c) {
+        if (src.getWidth(0) != c.depth.getWidth(0) || src.getHeight(0) != c.depth.getHeight(0)) return false;
+        if ((src.usage() & GpuTexture.USAGE_TEXTURE_BINDING) == 0) return false;
         if (src != irisDepthSource) {
             if (irisDepthSourceView != null) irisDepthSourceView.close();
             irisDepthSource = src;
             irisDepthSourceView = RenderSystem.getDevice().createTextureView(src);
         }
+        return true;
+    }
+
+    /** Iris' textures can't be copied from, only sampled: draw the depth in with vanilla's depth blit. */
+    private void drawDepth(GpuTexture src, FrameSlot c) {
+        if (!irisDepthView(src, c)) return;
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "VFrameGen depth before translucents", net.minecraft.client.renderer.RenderPassLayouts.DEPTH_ONLY, c.depthView)) {
             pass.setPipeline(RenderSystem.getCompiledPipeline(net.minecraft.client.renderer.pipeline.RenderPipelines.INTEGRATE_DEPTH, pass.activeSubpass()));
@@ -3318,6 +3668,7 @@ public final class FrameGenerator {
                 s.valid = false;
                 s.hasFinal = false;
                 s.hasFullDepth = false;
+                s.layered = false;
                 building = s;
                 return s;
             }
