@@ -67,6 +67,7 @@ layout(location = 3) flat out vec3 otherEye;
 layout(location = 4) out vec3 boxDir;
 layout(location = 5) flat out vec3 boxEye;
 layout(location = 6) flat out vec3 boxSize;
+layout(location = 7) flat out vec3 boxMiddle; // in the source
 
 vec4 partRow(bool fromB, int pk, int r) {
     int i = (pk & 127) * 8 + r;
@@ -107,6 +108,7 @@ void main() {
     from = from.x * partRow(fromB, pk, 3).xyz + from.y * partRow(fromB, pk, 4).xyz + from.z * partRow(fromB, pk, 5).xyz;
     boxEye = toBox * from + vec3(b0.w, b1.w, b2.w);
     boxDir = corner - boxEye;
+    boxMiddle = inverse(toBox) * -vec3(b0.w, b1.w, b2.w);
     boxSize = 1.0 - 0.02 * vec3(length(b0.xyz), length(b1.xyz), length(b2.xyz));
     gl_Position = toClip * vec4(boxPoint, 1.0);
 }
