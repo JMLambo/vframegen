@@ -16,16 +16,33 @@
 // scene is stored with. STATS (half the size): the exposure, and how much shows through. BEHIND: the world behind, and
 // in alpha how much of it shows through. LAYER: the layer (premultiplied).
 
+// (Only what a step uses: the game refuses a shader with a texture its pipeline does not have.)
+#if defined(SURFACE) || defined(STATS) || defined(BEHIND)
 uniform sampler2D OpaqueDepth; // the world before translucent blocks
 uniform sampler2D Surface;     // SURFACE: the depth with them in it; after that: what SURFACE wrote
+#endif
+#if defined(SURFACE) || defined(SAMPLES)
 uniform sampler2D Mask;        // g, a: held item, own body (lockmask.fsh)
-uniform sampler2D Before;      // the pack's scene without and with them (any range, linear or not: see SAMPLES)
-uniform sampler2D After;
+#endif
+#if defined(STATS) || defined(BEHIND)
+uniform sampler2D Before;      // the pack's scene without them (any range, linear or not: see SAMPLES)
+uniform sampler2D Curve;       // what the step of that name wrote
+#endif
+#if defined(SAMPLES) || defined(STATS) || defined(BEHIND)
+uniform sampler2D After;       // the pack's scene with them
+#endif
+#if defined(SAMPLES) || defined(STATS) || defined(BEHIND) || defined(LAYER)
 uniform sampler2D Picture;     // the finished picture
-uniform sampler2D Samples;     // what the step of that name wrote
-uniform sampler2D Curve;
+#endif
+#ifdef CURVE
+uniform sampler2D Samples;
+#endif
+#ifdef BEHIND
 uniform sampler2D Stats;
+#endif
+#ifdef LAYER
 uniform sampler2D Behind;
+#endif
 
 layout(location = 0) in vec2 texCoord;
 #ifndef SURFACE
