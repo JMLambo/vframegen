@@ -68,10 +68,15 @@ layout(location = 4) out vec3 boxDir;
 layout(location = 5) flat out vec3 boxEye;
 layout(location = 6) flat out vec3 boxSize;
 layout(location = 7) flat out vec3 boxMiddle; // in the source
+layout(location = 8) flat out vec3 boxGrow;
 
 vec4 partRow(bool fromB, int pk, int r) {
     int i = (pk & 127) * 8 + r;
     return pk < 128 ? (fromB ? PartB0[i] : PartA0[i]) : (fromB ? PartB1[i] : PartA1[i]);
+}
+
+vec3 dotRows(bool fromB, int pk, vec4 p) {
+    return vec3(dot(partRow(fromB, pk, 3), p), dot(partRow(fromB, pk, 4), p), dot(partRow(fromB, pk, 5), p));
 }
 
 void main() {
@@ -96,6 +101,15 @@ void main() {
     gl_Position = toSource * p;
     gl_Position.z = 0.5 * gl_Position.w; // (never cut off by the near or far plane)
     return;
+#endif
+    boxGrow = vec3(0.0);
+#ifdef MOBEDGE
+    // Bigger by HALO (reproject.fsh) pixels of 1080, at the distance of its middle (a bit more: the field of view).
+    vec4 middle = (fromB ? BDstViewProj : ADstViewProj) * vec4(dotRows(fromB, pk, vec4(inverse(toBox) * -vec3(b0.w, b1.w, b2.w), 1.0)), 1.0);
+    boxGrow = 2.0 * 12.0 / 1080.0 * max(middle.w, 0.05) / length(vec3((fromB ? BDstViewProj : ADstViewProj)[0].y, (fromB ? BDstViewProj : ADstViewProj)[1].y, (fromB ? BDstViewProj : ADstViewProj)[2].y))
+            * vec3(length(b0.xyz), length(b1.xyz), length(b2.xyz));
+    corner *= 1.0 + boxGrow;
+    p = vec4(inverse(toBox) * (corner - vec3(b0.w, b1.w, b2.w)), 1.0);
 #endif
     boxPoint = vec3(dot(partRow(fromB, pk, 3), p), dot(partRow(fromB, pk, 4), p), dot(partRow(fromB, pk, 5), p));
     mat4 toClip = fromB ? BDstViewProj : ADstViewProj;

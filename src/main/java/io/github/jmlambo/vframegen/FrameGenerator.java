@@ -2115,7 +2115,7 @@ public final class FrameGenerator {
                 boolean rests = still && (mob || !besideMob(src, i));
                 if ((rests && round != 2) || moved2 > 64.0) continue; // still, or teleported
                 if (!lyric && rests != (round == 2)) continue;
-                if (round == 2) {
+                if (round == 2 && !(mob && redrawnAtRest(src, other, i))) {
                     // Known to stand still: optical flow has nothing to add, and its small errors left holes in the mob.
                     if (ub != null) putResting(ub, src, i);
                     n++;
@@ -2254,6 +2254,19 @@ public final class FrameGenerator {
             }
         }
         return n;
+    }
+
+    /**
+     * Whether a mob that stands still is redrawn like one that moves: near, and while the camera moves. What a shader pack
+     * blurs around it (depth of field) stayed with the scenery otherwise, and came off the mob.
+     */
+    private static boolean redrawnAtRest(FrameSlot src, FrameSlot other, int i) {
+        // (From between both cameras: the same answer for both frames.)
+        double x = src.entityPos[i * 3] - (src.pos.x + other.pos.x) * 0.5;
+        double y = src.entityPos[i * 3 + 1] - (src.pos.y + other.pos.y) * 0.5;
+        double z = src.entityPos[i * 3 + 2] - (src.pos.z + other.pos.z) * 0.5;
+        double mx = src.pos.x - other.pos.x, my = src.pos.y - other.pos.y, mz = src.pos.z - other.pos.z;
+        return x * x + y * y + z * z < 16.0 * 16.0 && mx * mx + my * my + mz * mz > 1.0e-8;
     }
 
     /** A mob that stands still, for putEntities: only its box, with 4 in place of the turn. */
