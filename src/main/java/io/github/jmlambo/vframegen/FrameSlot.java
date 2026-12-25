@@ -65,6 +65,8 @@ final class FrameSlot {
      */
     static final int MAX_PARTS = 256;
     final int[] partStart = new int[MAX_ENTITIES];
+    /** Counts the real frames captured: which one this is. */
+    long serial;
     final int[] partCount = new int[MAX_ENTITIES];
     final float[] partPose = new float[MAX_PARTS * 16];
     final float[] partBox = new float[MAX_PARTS * 6];
@@ -223,7 +225,7 @@ final class FrameSlot {
         fullDepthFailed = false;
         colorFormat = color;
         mask = device.createTexture("VFrameGen " + name + " hand mask",
-                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);
         // r: GUI, g: GUI or held item. Built once per real frame, after the GUI is drawn.
         fixedMask = device.createTexture("VFrameGen " + name + " GUI mask",

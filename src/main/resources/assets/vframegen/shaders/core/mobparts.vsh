@@ -2,7 +2,7 @@
 #extension GL_ARB_separate_shader_objects : require
 
 // VFrameGen: the boxes around the parts of moving mobs (head, legs, body...), where each part is in the generated frame,
-// for reproject.fsh's MOB pass to fill. 36 vertices a part: those of A first, those of B from part 256 on.
+// for reproject.fsh's MOB pass to fill (MOBMARKS: where it was in the source). 36 vertices a part: those of A first, those of B from part 256 on.
 
 // (The same block as in reproject.fsh.)
 layout(std140) uniform FrameGen {
@@ -80,6 +80,11 @@ void main() {
     vec4 b0 = partRow(fromB, pk, 0), b1 = partRow(fromB, pk, 1), b2 = partRow(fromB, pk, 2);
     mat3 toBox = transpose(mat3(b0.xyz, b1.xyz, b2.xyz));
     vec4 p = vec4(inverse(toBox) * (corner - vec3(b0.w, b1.w, b2.w)), 1.0);
+#ifdef MOBMARKS
+    gl_Position = (fromB ? BViewProjRot : AViewProjRot) * p;
+    gl_Position.z = 0.5 * gl_Position.w; // (never cut off by the near or far plane; all at one depth, see there)
+    return;
+#endif
     boxPoint = vec3(dot(partRow(fromB, pk, 3), p), dot(partRow(fromB, pk, 4), p), dot(partRow(fromB, pk, 5), p));
     mat4 toClip = fromB ? BDstViewProj : ADstViewProj;
     // The camera: the one point that lands nowhere on the screen (x, y and w all 0).
