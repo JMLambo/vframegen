@@ -1619,8 +1619,9 @@ public final class FrameGenerator {
                                GpuSampler linear, GpuSampler nearest) {
         java.util.function.Supplier<String> name = () -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen";
         boolean layer = step == LAYER_STEP;
-        try (RenderPass pass = step == 0 || layer ? encoder.createRenderPass(name, Passes.color(target), target, Optional.empty())
-                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, OptionalDouble.empty())) {
+        try (RenderPass pass = step == 0 ? encoder.createRenderPass(name, Passes.color(target), target, Optional.empty())
+                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, layer ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
+            if (layer) markLayer(pass, a, b, nearest);
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
             // the game's own OpenGL renderer has).
@@ -3022,7 +3023,8 @@ public final class FrameGenerator {
             if (memory) builder.withShaderDefine("MEMORY");
             if (step == 1) builder.withShaderDefine("FIRST");
             // The triangle is drawn at the near end (0): in front of the marked pixels (1), not of the others (0).
-            if (step != 0 && step != LAYER_STEP) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
+            // (LAYER: marked by markLayer.)
+            if (step != 0) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
             // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
@@ -3299,8 +3301,8 @@ public final class FrameGenerator {
     }
 
     // With a shader pack: its scene before and after translucent blocks.
-    private GpuTexture packBefore, packAfter, packCurve;
-    private GpuTextureView packBeforeView, packAfterView, packCurveView;
+    private GpuTexture packBefore, packAfter, packCurve, packSamples, packStats;
+    private GpuTextureView packBeforeView, packAfterView, packCurveView, packSamplesView, packStatsView;
     private boolean packBeforeCaptured, packAfterCaptured;
 
     /** From IrisPipelineMixin: the shader pack's scene, right before or right after translucent blocks are drawn into it. */
@@ -3323,8 +3325,13 @@ public final class FrameGenerator {
                 packBeforeView = device.createTextureView(packBefore);
                 packAfter = device.createTexture("VFrameGen shader pack scene after translucent blocks", usage, scene.getFormat(), w, h, 1, 1);
                 packAfterView = device.createTextureView(packAfter);
-                packCurve = device.createTexture("VFrameGen shader pack scene curve", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
-                        GpuFormat.RGBA16_FLOAT, 1, 1, 1, 1);
+                usage = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING;
+                packSamples = device.createTexture("VFrameGen shader pack scene samples", usage, GpuFormat.RGBA16_FLOAT, 16, 9, 1, 1);
+                packSamplesView = device.createTextureView(packSamples);
+                packStats = device.createTexture("VFrameGen shader pack exposure", usage, GpuFormat.RGBA16_FLOAT, Math.ceilDiv(w, 2), Math.ceilDiv(h, 2), 1, 1);
+                packStatsView = device.createTextureView(packStats);
+                // Last: the check above goes by it.
+                packCurve = device.createTexture("VFrameGen shader pack scene curve", usage, GpuFormat.RGBA16_FLOAT, 1, 1, 1, 1);
                 packCurveView = device.createTextureView(packCurve);
             }
             boolean ok = copy(scene, after ? packAfter : packBefore);
@@ -3337,10 +3344,10 @@ public final class FrameGenerator {
     }
 
     private void closePackScene() {
-        for (GpuTextureView v : new GpuTextureView[]{packBeforeView, packAfterView, packCurveView}) if (v != null) v.close();
-        for (GpuTexture t : new GpuTexture[]{packBefore, packAfter, packCurve}) if (t != null) t.close();
-        packBeforeView = packAfterView = packCurveView = null;
-        packBefore = packAfter = packCurve = null;
+        for (GpuTextureView v : new GpuTextureView[]{packBeforeView, packAfterView, packCurveView, packSamplesView, packStatsView}) if (v != null) v.close();
+        for (GpuTexture t : new GpuTexture[]{packBefore, packAfter, packCurve, packSamples, packStats}) if (t != null) t.close();
+        packBeforeView = packAfterView = packCurveView = packSamplesView = packStatsView = null;
+        packBefore = packAfter = packCurve = packSamples = packStats = null;
     }
 
     /** splitLayers with a shader pack (splitpack.fsh). Before slot c's depth is replaced by the opaque world's. */
@@ -3358,46 +3365,108 @@ public final class FrameGenerator {
             GpuTextureView picture = scene ? c.worldView : afterColorView;
             boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
             packPass(c, null, picture, reversedZ, "SURFACE");
+            packPass(c, packSamplesView, picture, false, "SAMPLES");
             packPass(c, packCurveView, picture, false, "CURVE");
+            packPass(c, packStatsView, picture, reversedZ, "STATS");
             packPass(c, c.noHandView, picture, reversedZ, "BEHIND");
             packPass(c, c.layerView, picture, false, "LAYER");
+            tileLayer(c, reversedZ);
             c.layered = true;
         } catch (RuntimeException e) {
             layersFailed(c, e);
         }
     }
 
-    private void packPass(FrameSlot c, GpuTextureView to, GpuTextureView picture, boolean reversedZ, String define) {
-        boolean surface = to == null, curve = to == packCurveView, layer = to == c.layerView;
-        String[] textures = surface ? new String[]{"OpaqueDepth", "Surface", "Mask"} : curve ? new String[]{"Mask", "After", "Picture"}
-                : layer ? new String[]{"Picture", "Behind"}
-                : new String[]{"OpaqueDepth", "Surface", "Mask", "After", "Picture", "Before", "Curve"};
+    /** One step of splitpack.fsh, into to (null: the layer's depth). */
+    private void packPass(FrameSlot c, GpuTextureView to, GpuTextureView picture, boolean reversedZ, String step) {
+        String[] textures = switch (step) {
+            case "SURFACE" -> new String[]{"OpaqueDepth", "Surface", "Mask"};
+            case "SAMPLES" -> new String[]{"Mask", "After", "Picture"};
+            case "CURVE" -> new String[]{"Samples"};
+            case "STATS" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve"};
+            case "BEHIND" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve", "Stats"};
+            default -> new String[]{"Picture", "Behind"};
+        };
         RenderPipeline split = layerPipeline("splitpack", ColorTargetState.WRITE_ALL, textures,
-                reversedZ ? new String[]{define, "REVERSED"} : new String[]{define});
+                reversedZ ? new String[]{step, "REVERSED"} : new String[]{step});
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
         java.util.function.Supplier<String> name = () -> "VFrameGen translucent blocks (shader pack)";
-        try (RenderPass pass = surface
+        try (RenderPass pass = to == null
                 ? encoder.createRenderPass(name, net.minecraft.client.renderer.RenderPassLayouts.DEPTH_ONLY, c.layerDepthView)
                 : encoder.createRenderPass(name, Passes.color(to), to, Optional.empty())) {
             pass.setPipeline(RenderSystem.getCompiledPipeline(split, pass.activeSubpass()));
-            if (!surface) pass.setUniform("Picture", picture, nearest);
-            if (layer) {
-                pass.setUniform("Behind", c.noHandView, nearest);
-            } else {
-                pass.setUniform("Mask", c.maskView, nearest);
-                if (!surface) pass.setUniform("After", packAfterView, nearest);
-                if (!curve) {
-                    pass.setUniform("OpaqueDepth", irisDepthSourceView, nearest);
-                    pass.setUniform("Surface", surface ? c.depthView : c.layerDepthView, nearest);
-                    if (!surface) {
-                        pass.setUniform("Before", packBeforeView, nearest);
-                        pass.setUniform("Curve", packCurveView, nearest);
-                    }
-                }
+            for (String texture : textures) {
+                pass.setUniform(texture, switch (texture) {
+                    case "OpaqueDepth" -> irisDepthSourceView;
+                    case "Surface" -> to == null ? c.depthView : c.layerDepthView;
+                    case "Mask" -> c.maskView;
+                    case "Before" -> packBeforeView;
+                    case "After" -> packAfterView;
+                    case "Samples" -> packSamplesView;
+                    case "Curve" -> packCurveView;
+                    case "Stats" -> packStatsView;
+                    case "Behind" -> c.noHandView;
+                    default -> picture;
+                }, nearest);
             }
             pass.draw(3, 1, 0, 0);
         }
+    }
+
+    /** Where slot c's layer has anything, for markLayer (blocktiles.fsh). */
+    private void tileLayer(FrameSlot c, boolean reversedZ) {
+        GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        for (int i = 0; i < 3; i++) {
+            GpuTextureView to = c.layerTilesView[i];
+            RenderPipeline tiles = i > 0 ? layerPipeline("blocktiles", ColorTargetState.WRITE_ALL, new String[]{"Tiles"})
+                    : layerPipeline("blocktiles", ColorTargetState.WRITE_ALL, new String[]{"Layer", "Depth"},
+                    reversedZ ? new String[]{"FIRST", "REVERSED"} : new String[]{"FIRST"});
+            try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                    () -> "VFrameGen translucent block tiles", Passes.color(to), to, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(tiles, pass.activeSubpass()));
+                if (i > 0) {
+                    pass.setUniform("Tiles", c.layerTilesView[i - 1], nearest);
+                } else {
+                    pass.setUniform("Layer", c.layerView, nearest);
+                    pass.setUniform("Depth", c.layerDepthView, nearest);
+                }
+                pass.draw(3, 1, 0, 0);
+            }
+        }
+    }
+
+    /** Marks the squares of the screen with translucent blocks in reach in the pass's depth: the LAYER draw skips the rest (layertiles.vsh). */
+    private void markLayer(RenderPass pass, FrameSlot a, FrameSlot b, GpuSampler nearest) {
+        boolean two = b != null;
+        RenderPipeline mark = layerPipelines.computeIfAbsent("mark" + (two ? "_interpolate_" : "_") + colorFormat.name().toLowerCase(Locale.ROOT), k -> {
+            BindGroupLayout.Builder layout = BindGroupLayout.builder();
+            for (String tex : two ? new String[]{"Layer", "TilesA", "CoarseA", "TilesB", "CoarseB"} : new String[]{"Layer", "TilesA", "CoarseA"}) {
+                layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+            }
+            RenderPipeline.Builder builder = RenderPipeline.builder()
+                    .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/layer" + k))
+                    .withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/layertiles"))
+                    .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/blocktiles"))
+                    .withShaderDefine("MARK")
+                    .withBindGroupLayout(layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER).build())
+                    .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_NONE))
+                    .withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true))
+                    .withCull(false)
+                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (two) builder.withShaderDefine("INTERPOLATE");
+            return builder.build();
+        });
+        pass.setPipeline(RenderSystem.getCompiledPipeline(mark, pass.activeSubpass()));
+        pass.setUniform("Layer", a.layerView, nearest);
+        pass.setUniform("TilesA", a.layerTilesView[1], nearest);
+        pass.setUniform("CoarseA", a.layerTilesView[2], nearest);
+        if (two) {
+            pass.setUniform("TilesB", b.layerTilesView[1], nearest);
+            pass.setUniform("CoarseB", b.layerTilesView[2], nearest);
+        }
+        pass.setUniform("FrameGen", ubo);
+        pass.draw(6 * a.layerTiles[1].getWidth(0) * a.layerTiles[1].getHeight(0), 1, 0, 0);
     }
 
     private void layersFailed(FrameSlot c, RuntimeException e) {
@@ -3468,6 +3537,7 @@ public final class FrameGenerator {
             boolean scene = c.world.getWidth(0) == c.noHand.getWidth(0) && c.world.getHeight(0) == c.noHand.getHeight(0);
             splitPass(c, c.layerView, scene, reversedZ, "LAYER");
             splitPass(c, c.noHandView, scene, reversedZ, "BEHIND");
+            tileLayer(c, reversedZ);
             c.layered = true;
         } catch (RuntimeException e) {
             layersFailed(c, e);

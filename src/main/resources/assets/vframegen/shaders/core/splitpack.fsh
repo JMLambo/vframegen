@@ -12,27 +12,20 @@
 // The layer is what is left: Picture = behind * (1 - a) + layer holds whatever the estimates are, so a generated frame
 // at the real frame's own camera is that frame. An estimate that is off only moves a little with the wrong surface.
 //
-// SURFACE (first): the depth that moves the layer. CURVE (one pixel): the power the pack's scene is stored with.
-// Neither: the world behind, and in alpha how much of it shows through. LAYER (last): the layer (premultiplied).
+// In this order. SURFACE: the depth that moves the layer. SAMPLES (16 x 9) and CURVE (one pixel): the power the pack's
+// scene is stored with. STATS (half the size): the exposure, and how much shows through. BEHIND: the world behind, and
+// in alpha how much of it shows through. LAYER: the layer (premultiplied).
 
-#ifdef LAYER
-uniform sampler2D Picture;
-uniform sampler2D Behind;      // the world behind, as written before
-#else
-#ifndef CURVE
 uniform sampler2D OpaqueDepth; // the world before translucent blocks
 uniform sampler2D Surface;     // SURFACE: the depth with them in it; after that: what SURFACE wrote
-#endif
 uniform sampler2D Mask;        // g, a: held item, own body (lockmask.fsh)
-#ifndef SURFACE
-uniform sampler2D After;       // the pack's scene with them and without them (any range, linear or not: see CURVE)
+uniform sampler2D Before;      // the pack's scene without and with them (any range, linear or not: see SAMPLES)
+uniform sampler2D After;
 uniform sampler2D Picture;     // the finished picture
-#ifndef CURVE
-uniform sampler2D Before;
-uniform sampler2D Curve;       // what CURVE wrote
-#endif
-#endif
-#endif
+uniform sampler2D Samples;     // what the step of that name wrote
+uniform sampler2D Curve;
+uniform sampler2D Stats;
+uniform sampler2D Behind;
 
 layout(location = 0) in vec2 texCoord;
 #ifndef SURFACE
@@ -71,12 +64,11 @@ void main() {
         if (!nearer(best, opaque)) {
             // Anti-aliasing carries a block's colour into the pixels around it: they move with the block too.
             best = opaque;
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    ivec2 p = inside(at + ivec2(x, y));
-                    float d = texelFetch(Surface, p, 0).r;
-                    if (nearer(d, texelFetch(OpaqueDepth, p, 0).r) && nearer(d, best) && texelFetch(Mask, p, 0).a < 0.5) best = d;
-                }
+            const ivec2 next[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+            for (int i = 0; i < 4; i++) {
+                ivec2 p = inside(at + next[i]);
+                float d = texelFetch(Surface, p, 0).r;
+                if (nearer(d, best) && nearer(d, texelFetch(OpaqueDepth, p, 0).r) && texelFetch(Mask, p, 0).a < 0.5) best = d;
             }
         }
     }
@@ -91,26 +83,44 @@ vec3 untone(vec3 c) {
     return l / (1.0 - l);
 }
 
-#ifdef CURVE
+#ifdef SAMPLES
 void main() {
     // Some packs keep their scene linear, others as pow(light, 1 / 2.2) or their own. The slope between the
     // logarithms of the scene and of the light in the finished picture, all over the screen, is that power.
+    // Each pixel here: the averages of 3 x 3 spots of its part of the screen (x, y, x * y, x * x), for CURVE to add up.
     ivec2 size = textureSize(Picture, 0);
-    float n = 0.0, sx = 0.0, sy = 0.0, xx = 0.0, xy = 0.0;
-    for (int j = 0; j < 27; j++) {
-        for (int i = 0; i < 48; i++) {
-            ivec2 p = ivec2((vec2(i, j) + 0.5) / vec2(48.0, 27.0) * vec2(size));
+    vec4 sum = vec4(0.0);
+    float n = 0.0;
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            ivec2 p = ivec2((floor(gl_FragCoord.xy) * 3.0 + vec2(i, j) + 0.5) / vec2(48.0, 27.0) * vec2(size));
             vec3 shown = texelFetch(Picture, p, 0).rgb;
             float s = dot(shown, luma), a = dot(texelFetch(After, p, 0).rgb, luma);
             // (Too dark or too bright says nothing; the comparisons are also false for NaN.)
             if (!(s > 0.03 && s < 0.95 && a > 1.0e-4 && a < 1.0e4) || texelFetch(Mask, p, 0).a > 0.5) continue;
             float x = log(a), y = log(dot(untone(shown), luma));
-            n += 1.0; sx += x; sy += y; xx += x * x; xy += x * y;
+            n += 1.0;
+            sum += vec4(x, y, x * y, x * x);
         }
     }
-    // Few pixels, or all about as bright: held to linear.
-    const float few = 8.0;
-    float var = xx - sx * sx / max(n, 1.0), cov = xy - sx * sy / max(n, 1.0);
+    // (x * x is never negative: that marks a part with too little to go by.)
+    fragColor = n < 5.0 ? vec4(0.0, 0.0, 0.0, -1.0) : sum / n;
+}
+#elif defined(CURVE)
+void main() {
+    vec4 sum = vec4(0.0);
+    float n = 0.0;
+    for (int j = 0; j < 9; j++) {
+        for (int i = 0; i < 16; i++) {
+            vec4 part = texelFetch(Samples, ivec2(i, j), 0);
+            if (part.w < 0.0) continue;
+            n += 1.0;
+            sum += part;
+        }
+    }
+    // Few parts, or all about as bright: held to linear.
+    const float few = 1.0;
+    float var = sum.w - sum.x * sum.x / max(n, 1.0), cov = sum.z - sum.x * sum.y / max(n, 1.0);
     fragColor = vec4(clamp((cov + few) / (var + few), 0.5, 4.0), 0.0, 0.0, 1.0);
 }
 #else
@@ -128,6 +138,54 @@ vec3 tone(vec3 x) {
     return pow(x / (1.0 + x), vec3(1.0 / 2.2));
 }
 
+#ifdef STATS
+// Half the size: what is worked out here hardly changes from one pixel to the next.
+void main() {
+    last = textureSize(Picture, 0) - 1;
+    ivec2 at = ivec2(gl_FragCoord.xy) * 2;
+    fragColor = vec4(0.0);
+    if (!layerAt(inside(at)) && !layerAt(inside(at + ivec2(1, 0))) && !layerAt(inside(at + ivec2(0, 1)))
+            && !layerAt(inside(at + 1))) return;
+    vec3 power = vec3(texelFetch(Curve, ivec2(0), 0).r);
+    const int reach[4] = int[4](-2, 0, 1, 3);
+    // The exposure over a few pixels: one pixel's would carry the block's own edges into the world behind.
+    vec3 light = vec3(0.0), from = vec3(0.0);
+    vec2 seen[16];
+    int count = 0;
+    for (int i = 0; i < 16; i++) {
+        ivec2 p = inside(at + ivec2(reach[i & 3], reach[i >> 2]));
+        if (!layerAt(p)) continue;
+        vec3 after = scene(After, p);
+        light += untone(texelFetch(Picture, p, 0).rgb);
+        from += pow(after, power);
+        seen[count++] = vec2(dot(scene(Before, p), luma), dot(after, luma));
+    }
+    vec3 exposure = light / max(from, vec3(1.0e-5));
+    // How much of the world behind shows through: its detail with the blocks in front against its own. (Not from the
+    // finished picture: the pack's anti-aliasing has moved and softened that detail.)
+    float n = max(float(count), 1.0), bright = dot(exposure, luma);
+    vec2 sum = vec2(0.0), squares = vec2(0.0);
+    float both = 0.0;
+    for (int i = 0; i < count; i++) {
+        // x: before, y: after. (tone(), of the brightness only.)
+        vec2 v = pow(seen[i], power.xy) * bright;
+        v = pow(v / (1.0 + v), vec2(1.0 / 2.2));
+        sum += v;
+        squares += v * v;
+        both += v.x * v.y;
+    }
+    vec2 var = max(squares / n - sum * sum / (n * n), vec2(0.0));
+    float cov = both / n - sum.x * sum.y / (n * n);
+    // The part of the detail that is the world behind's; the rest is the block's own (a frame, a wave).
+    float known = clamp(cov * cov / max(var.x * var.y, 1.0e-10), 0.0, 1.0);
+    // Little to tell it by (a plain wall behind, a busy block): towards halfway.
+    float unsure = 1.0e-4 + var.y * (1.0 - known);
+    float through = clamp((cov + 0.5 * unsure) / (var.x + unsure), 0.0, 1.0);
+    // Both in one channel: known in 16 steps, and the fraction is through.
+    // (Within what a half float can hold.)
+    fragColor = vec4(min(exposure, vec3(6.0e4)), floor(known * 15.0 + 0.5) + through * 0.99);
+}
+#else
 void main() {
     last = textureSize(Picture, 0) - 1;
     ivec2 at = inside(ivec2(texCoord * vec2(last + 1)));
@@ -136,41 +194,13 @@ void main() {
     float through = 1.0;
     if (layerAt(at)) {
         vec3 power = vec3(texelFetch(Curve, ivec2(0), 0).r);
-        // The exposure over a few pixels: one pixel's would carry the block's own edges into the world behind.
-        vec3 light = vec3(0.0), from = vec3(0.0);
-        for (int y = -2; y <= 2; y += 2) {
-            for (int x = -2; x <= 2; x += 2) {
-                ivec2 p = inside(at + ivec2(x, y));
-                if (!layerAt(p)) continue;
-                light += untone(texelFetch(Picture, p, 0).rgb);
-                from += pow(scene(After, p), power);
-            }
-        }
-        vec3 exposure = light / max(from, vec3(1.0e-5));
-        behind = tone(pow(scene(Before, at), power) * exposure);
-        // How much of the world behind shows through: its detail with the blocks in front against its own. (Not from the
-        // finished picture: the pack's anti-aliasing has moved and softened that detail.)
-        float n = 0.0, sb = 0.0, sa = 0.0, bb = 0.0, aa = 0.0, ab = 0.0, bright = dot(exposure, luma);
-        for (int y = -2; y <= 2; y++) {
-            for (int x = -2; x <= 2; x++) {
-                ivec2 p = inside(at + ivec2(x, y));
-                if (!layerAt(p)) continue;
-                // x: before, y: after. (tone(), of the brightness only: this runs 25 times a pixel.)
-                vec2 v = pow(vec2(dot(scene(Before, p), luma), dot(scene(After, p), luma)), power.xy) * bright;
-                v = pow(v / (1.0 + v), vec2(1.0 / 2.2));
-                n += 1.0; sb += v.x; sa += v.y; bb += v.x * v.x; aa += v.y * v.y; ab += v.x * v.y;
-            }
-        }
-        float varB = max(bb / n - sb * sb / (n * n), 0.0), varA = max(aa / n - sa * sa / (n * n), 0.0);
-        float cov = ab / n - sa * sb / (n * n);
-        // The part of the detail that is the world behind's; the rest is the block's own (a frame, a wave).
-        float known = clamp(cov * cov / max(varA * varB, 1.0e-10), 0.0, 1.0);
-        // Little to tell it by (a plain wall behind, a busy block): towards halfway.
-        float unsure = 1.0e-4 + varA * (1.0 - known);
-        through = clamp((cov + 0.5 * unsure) / (varB + unsure), 0.0, 1.0);
+        vec4 stats = texelFetch(Stats, at / 2, 0);
+        float known = floor(stats.a) / 15.0;
+        through = min(fract(stats.a) / 0.99, 1.0);
+        behind = tone(pow(scene(Before, at), power) * stats.rgb);
         // The scene is raw: grainy shadows, unsmoothed edges. What the pack did about that is in the finished picture,
         // and belongs to the world behind as far as that is what is seen here.
-        vec3 smoothed = shown - tone(pow(scene(After, at), power) * exposure);
+        vec3 smoothed = shown - tone(pow(scene(After, at), power) * stats.rgb);
         behind = clamp(behind + smoothed * known * through / (through * through + (1.0 - through) * (1.0 - through)), 0.0, 1.0);
         // Never more than the picture has: the layer can only add light.
         vec3 most = shown / max(behind, vec3(1.0e-4));
@@ -178,6 +208,7 @@ void main() {
     }
     fragColor = vec4(behind, through);
 }
+#endif
 #endif
 #endif
 #endif
