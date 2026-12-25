@@ -3167,6 +3167,11 @@ public final class FrameGenerator {
 
     /** After the world, the held item and post effects are drawn, before the GUI. */
     public void captureWorld(GameRenderer gr) {
+        if (beforeBlocksCaptured && !frameWorldDepthCaptured) {
+            // render3dHud did not run: the picture still has the blocks' coverage in its alpha.
+            beforeBlocksCaptured = false;
+            fillAlpha(gr.mainRenderTarget(), true);
+        }
         FrameSlot c = prepare(gr);
         if (c == null) return;
         RenderTarget main = gr.mainRenderTarget();
