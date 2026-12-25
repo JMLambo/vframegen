@@ -315,13 +315,12 @@ bool seedOn(sampler2D depthTex, vec2 uv, bool fromB) {
 
 // Where a source pixel lands in the output. z is 0 when it lands behind the output camera (or the
 // depth unprojects to nothing): never a match.
-vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
+vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, bool byEntity, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
     float ndcZ = Params2.y > 0.5 ? depth : depth * 2.0 - 1.0;
     vec4 p = invViewProj * vec4(uvSrc * 2.0 - 1.0, ndcZ, 1.0);
     if (abs(p.w) < 1.0e-12) return vec3(-1.0, -1.0, 0.0);
     vec3 pos = p.xyz / p.w;
     byMotion = byPart = byFlow = false;
-    bool byEntity = drawnByEntity(uvSrc, depth, fromB);
 #ifdef INTERPOLATE
     vec2 residual = flowResidual(depthTex, uvSrc, pos, byEntity, fromB);
     byFlow = residual != vec2(0.0);
@@ -349,10 +348,8 @@ float terrainDepth(vec2 uv, bool fromB) {
     return texture(TerrainA, uv).r;
 }
 
-// Whether this source pixel is on a mob that is drawn anew (MOB): the rest of the picture is built without it, from
-// what is behind it.
-bool onMob(vec2 uv, float d, mat4 invViewProj, bool fromB) {
-    if (isSky(d) || !drawnByEntity(uv, d, fromB)) return false;
+// Whether the point a source pixel shows is on a part of a mob.
+bool mobAt(vec2 uv, float d, mat4 invViewProj, bool fromB) {
     // (The depth is that of the middle of its pixel: on a surface seen edge-on, a point beside it is off the part.)
 #ifdef INTERPOLATE
     vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
@@ -364,6 +361,12 @@ bool onMob(vec2 uv, float d, mat4 invViewProj, bool fromB) {
     if (abs(p.w) < 1.0e-12) return false;
     entityMotion(p.xyz / p.w, fromB, 1.0);
     return onPart;
+}
+
+// Whether this source pixel is on a mob that is drawn anew (MOB): the rest of the picture is built without it, from
+// what is behind it.
+bool onMob(vec2 uv, float d, mat4 invViewProj, bool fromB) {
+    return !isSky(d) && drawnByEntity(uv, d, fromB) && mobAt(uv, d, invViewProj, fromB);
 }
 #endif
 
@@ -879,20 +882,35 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // Extra starting points: where a moving entity whose output rectangle covers this pixel
         // came from. Without them, an entity that moved farther than its own width is never found
         // (both other searches start on the background it left).
+#ifdef MOBS
+        uint seeds = 0u; // a bit an entity (an array of places took a tenth of the whole pass)
+        int seedOf = -1;
+#else
         vec2 seeds[8];
+#endif
         int seedCount = 0;
         bool nearMob = false; // where a mob is in the output, or was in this source
         int ents = int(fromB ? EntCount.y : EntCount.x);
         for (int e = 0; e < ents && seedCount < 8; e++) {
-            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
 #ifdef MOBS
-            vec2 reach = abs(vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w)) * 1.5 + 6.0 * Params2.zw;
-            nearMob = nearMob || (all(greaterThanEqual(uvDst, rect.xy - reach)) && all(lessThanEqual(uvDst, rect.zw + reach)));
-#endif
-            if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+            vec2 past = max(rect.xy - uvDst, uvDst - rect.zw);
+            if (any(greaterThan(past, abs(motion) * 1.5 + 6.0 * Params2.zw))) continue;
+            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
+            nearMob = true;
+            if (max(past.x, past.y) > 0.0) continue;
+#else
+            if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
+            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
+            vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+#endif
+#ifdef MOBS
+            seeds |= 1u << uint(e);
+            seedCount++;
+#else
             seeds[seedCount++] = uvDst - motion;
+#endif
 #ifndef MOBS
             // A limb that swung away from the body: also from where each part whose moved rectangle covers
             // this pixel came from, when it moved differently from the body (by more than a pixel).
@@ -911,21 +929,33 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         for (int chain = skyBehind ? 1 : 0; chain < 2 + seedCount; chain++) {
 #ifdef MOBS
             // (An entity's seed is of use on that entity, or while nothing was found.)
-            if (chain > 1 && haveHit && !seedOn(depthTex, seeds[chain - 2], fromB)) continue;
-#endif
+            vec2 uv = chain == 0 ? skyUv : uvDst;
+            if (chain > 1) {
+                do seedOf++; while (seedOf < 31 && (seeds & (1u << uint(seedOf))) == 0u);
+                uv = uvDst - vec2(fromB ? EntB[seedOf * 5].w : EntA[seedOf * 5].w, fromB ? EntB[seedOf * 5 + 1].w : EntA[seedOf * 5 + 1].w);
+                if (haveHit && !seedOn(depthTex, uv, fromB)) continue;
+            }
+#else
             vec2 uv = chain == 0 ? skyUv : chain == 1 ? uvDst : seeds[chain - 2];
+#endif
             for (int i = 0; i < 6; i++) {
                 vec2 uvc = clamp(uv, 0.0, 1.0);
                 float d = texture(depthTex, uvc).r;
 #ifdef MOBS
                 // Behind a mob: the search goes on over the ground there, but its colour is not in this source.
-                bool mob = onMob(uvc, d, invViewProj, fromB);
-                if (mob) d = terrainDepth(uvc, fromB);
+                float ground = terrainDepth(uvc, fromB);
+                bool drawn = abs(ground - d) > 1.0e-7;
+                bool mob = drawn && !isSky(d) && mobAt(uvc, d, invViewProj, fromB);
+                if (mob) {
+                    d = ground;
+                    drawn = false;
+                }
 #else
                 const bool mob = false;
+                bool drawn = drawnByEntity(uvc, d, fromB);
 #endif
                 bool sky = isSky(d);
-                vec3 spot = sky ? vec3(uvDst + (uvc - skyUv), 1.0) : landingSpot(depthTex, uvc, d, invViewProj, dstViewProj, fromB);
+                vec3 spot = sky ? vec3(uvDst + (uvc - skyUv), 1.0) : landingSpot(depthTex, uvc, d, drawn, invViewProj, dstViewProj, fromB);
                 if (spot.z < 0.5) break; // behind the output camera: this chain can't go on
                 vec2 landed = spot.xy;
                 float errPx = length((landed - uvDst) * screen);
