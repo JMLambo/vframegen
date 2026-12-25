@@ -207,6 +207,7 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
                 bestDepth = depth;
             }
         }
+        if (bestDepth < 0.97) break; // well inside this mob: no need to ask the others
     }
     if (best >= 0) {
         vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
@@ -331,6 +332,13 @@ float terrainDepth(vec2 uv, bool fromB) {
 // what is behind it.
 bool onMob(vec2 uv, float d, mat4 invViewProj, bool fromB) {
     if (isSky(d) || !drawnByEntity(uv, d, fromB)) return false;
+    // (The depth is that of the middle of its pixel: on a surface seen edge-on, a point beside it is off the part.)
+#ifdef INTERPOLATE
+    vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+#else
+    vec2 size = vec2(textureSize(DepthA, 0));
+#endif
+    uv = (floor(uv * size) + 0.5) / size;
     vec4 p = invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     if (abs(p.w) < 1.0e-12) return false;
     entityMotion(p.xyz / p.w, fromB, 1.0);
@@ -941,13 +949,18 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 #ifdef MOBS
         // Next to a mob, what is behind it has some of the mob's colour (smoothed edges, and a filtered read): an outline
         // of the mob stayed on the ground where it had been. The other frame is better there, if it has the spot.
-        if (haveHit && nearMob) {
-            vec2 px = 1.5 / vec2(textureSize(depthTex, 0));
+        // (Not for an entity without parts, a dropped item: next to it is itself.)
+        if (haveHit && nearMob && abs(texture(depthTex, clamp(uvSrc, 0.0, 1.0)).r - terrainDepth(clamp(uvSrc, 0.0, 1.0), fromB)) <= 1.0e-7) {
+            vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
             for (int k = 0; k < 4 && w.hit; k++) {
                 vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -px.x : px.x, k < 2 ? -px.y : px.y), 0.0, 1.0);
                 if (abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7) w.hit = false;
             }
-            contested = contested || !w.hit;
+            vec2 half1 = 0.5 / vec2(textureSize(depthTex, 0));
+            for (int k = 0; k < 4 && !w.hit && !contested; k++) {
+                vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -half1.x : half1.x, k < 2 ? -half1.y : half1.y), 0.0, 1.0);
+                contested = abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7;
+            }
         }
 #endif
 #ifdef MOBS
