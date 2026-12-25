@@ -1430,20 +1430,26 @@ bool behind(vec3 q, sampler2D depthTex, mat4 invViewProj, mat4 viewProj, out vec
     return true;
 }
 
+// (Which source is an argument from here on, not its textures: the code is in the shader once. Several copies of
+// these loops took the driver half a minute to build.)
+float sceneDepth(vec2 uv, bool fromB) {
+    return fromB ? texture(DepthB, uv).r : texture(DepthA, uv).r;
+}
+
 // How far away what is not a mob is at output pixel uvDst, as far as this source knows (a post the mob walks behind).
 // uv: where to start looking, the place in the source of a still point as far away as the mob.
-float sceneryFrom(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
+float sceneryFrom(vec2 uvDst, vec2 uv, bool fromB) {
     float nearest = 1.0e6;
     for (int i = 0; i < 3; i++) {
         vec2 uvc = clamp(uv, 0.0, 1.0);
-        float d = texture(depthTex, uvc).r;
-        if (onMob(uvc, d, invViewProj, fromB)) d = terrainDepth(uvc, fromB);
+        float d = sceneDepth(uvc, fromB);
+        if (onMob(uvc, d, fromB ? BInvViewProj : AInvViewProj, fromB)) d = terrainDepth(uvc, fromB);
         if (isSky(d)) break;
-        vec4 p = invViewProj * vec4(uvc * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uvc * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
         if (p.w <= 1.0e-9) break;
         vec3 pos = p.xyz / p.w;
         if (drawnByEntity(uvc, d, fromB)) pos += entityMotion(pos, fromB, 1.0);
-        vec4 clip = dstViewProj * vec4(pos, 1.0);
+        vec4 clip = (fromB ? BDstViewProj : ADstViewProj) * vec4(pos, 1.0);
         if (clip.w <= 1.0e-4) break;
         vec2 landed = (clip.xy / clip.w) * 0.5 + 0.5;
         float err = length((landed - uvDst) * Out.x / Params2.zw);
@@ -1454,20 +1460,80 @@ float sceneryFrom(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat
     return nearest;
 }
 
-// items: something without parts (a dropped item) is next to the mob or in front of it. A thin one is easily stepped over from
-// there: looked for from its own place as well.
-float sceneryAt(vec2 uvDst, vec2 uv, bool items, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
-    float nearest = sceneryFrom(uvDst, uv, depthTex, invViewProj, dstViewProj, fromB);
-    if (!items) return nearest;
-    int n = int(fromB ? EntCount.y : EntCount.x);
-    for (int i = 0; i < n; i++) {
-        if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) break;
-        vec4 rect = fromB ? EntB[i * 5 + 3] : EntA[i * 5 + 3];
-        if (any(lessThan(uvDst, rect.xy)) || any(greaterThan(uvDst, rect.zw))) continue;
-        vec2 step = fromB ? vec2(EntB[i * 5].w, EntB[i * 5 + 1].w) : vec2(EntA[i * 5].w, EntA[i * 5 + 1].w);
-        nearest = min(nearest, sceneryFrom(uvDst, uvDst - step, depthTex, invViewProj, dstViewProj, fromB));
+// Whether a point is behind something that is not a mob in this source, and how far. Not known off its screen: false.
+bool behindScenery(vec4 clip, bool fromB, out float deep) {
+    deep = 0.0;
+    if (clip.w <= 1.0e-4) return false;
+    vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+    if (offscreen(uv)) return false;
+    mat4 invViewProj = fromB ? BInvViewProj : AInvViewProj;
+    float d = sceneDepth(uv, fromB);
+    if (onMob(uv, d, invViewProj, fromB)) d = terrainDepth(uv, fromB);
+    if (isSky(d)) return false;
+    vec4 p = invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w > 1.0e-9) deep = clip.w - 1.0 / p.w;
+    return deep > 0.0;
+}
+
+// Whether something that is not a mob is in front of the mob at this output pixel. from + along * how far away is the ray
+// through the pixel in this source, the mob at far on it.
+// items: something without parts (a dropped item) is next to the mob or in front of it. A thin one is easily stepped over
+// from the mob's place: looked for from its own place as well.
+bool sceneryInFront(vec2 uvDst, vec3 from, vec3 along, float far, bool items, bool fromB) {
+    mat4 viewProjRot = fromB ? BViewProjRot : AViewProjRot;
+    vec4 a = viewProjRot * vec4(from, 1.0), b = viewProjRot * vec4(along, 0.0);
+    float nearBy = min(0.7, far);
+    vec4 still = a + b * far, close = a + b * nearBy;
+    vec2 uv = (still.xy / still.w) * 0.5 + 0.5;
+    int n = items ? int(fromB ? EntCount.y : EntCount.x) : 0;
+    for (int i = -1; i < n; i++) {
+        vec2 start = uv;
+        if (i < 0) {
+            if (still.w <= 1.0e-4) continue;
+        } else {
+            if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) break;
+            vec4 rect = fromB ? EntB[i * 5 + 3] : EntA[i * 5 + 3];
+            if (any(lessThan(uvDst, rect.xy)) || any(greaterThan(uvDst, rect.zw))) continue;
+            start = uvDst - (fromB ? vec2(EntB[i * 5].w, EntB[i * 5 + 1].w) : vec2(EntA[i * 5].w, EntA[i * 5 + 1].w));
+        }
+        if (sceneryFrom(uvDst, start, fromB) < far - 0.02) return true;
     }
-    return nearest;
+    if (still.w <= 1.0e-4 || close.w <= 1.0e-4) return false;
+    // A post close to the camera is somewhere else in the source than a still point as far away as the mob, when the camera
+    // moves sideways or up. So along the ray, from the camera away, in even steps on the screen: where does it go behind
+    // something that it was in front of?
+    int steps = int(min(length(((close.xy / close.w) * 0.5 + 0.5 - uv) / Params2.zw) / 20.0, 24.0));
+    if (steps == 0) return false;
+    float before = -1.0, lo = 0.0, hi = 0.0, deep = 0.0;
+    int k = 0, halving = 0;
+    for (int i = 0; i < 48 && (k <= steps || halving > 0); i++) {
+        float at = 1.0 / (halving > 0 ? (1.0 / lo + 1.0 / hi) * 0.5 : mix(1.0 / nearBy, 1.0 / far, float(k) / float(steps)));
+        float d;
+        bool hidden = behindScenery(a + b * at, fromB, d);
+        if (halving > 0) {
+            if (hidden) {
+                hi = at;
+                deep = d;
+            } else lo = at;
+            if (++halving > 5) {
+                // (Going behind something's edge is not going through its surface.)
+                if (deep < 0.05 + 0.05 * hi) return hi < far - 0.02;
+                halving = 0;
+            }
+            continue;
+        }
+        k++;
+        // (Coming in from off the screen, what is at the edge of it can be what the ray goes behind.)
+        if (!hidden) before = at;
+        else if (before >= 0.0) {
+            lo = before;
+            hi = at;
+            deep = d;
+            halving = 1;
+            before = -1.0;
+        }
+    }
+    return false;
 }
 
 // Whether a point of a part (where it is in the output, relative to the camera of the source with that part) was hidden in
@@ -1604,8 +1670,6 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         if (max(abs(from.x), abs(from.y)) > 1.6) return false;
     }
     far = boxFar * t;
-    vec4 still = viewProjRot * vec4(mix(eye, boxPoint, t), 1.0);
-    if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, partRow(fromB, pk, 7).w > 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.02) return false;
 
     // Filtered only where all of it is this part: at its edge, what is behind it would come along.
     vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
@@ -1651,11 +1715,9 @@ void main() {
             : mobFrom(pk, uvDst, clip.w, WorldA, DepthA, MaskA, NoHandA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, color, far);
     if (!seen) discard;
     if (twin >= 0 && !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * (far / clip.w), 0.03)) discard;
-    if (twin >= 0) {
-        // What is in front of it, the main frame may know better: this one had the mob there.
-        vec4 still = (useB ? BViewProjRot : AViewProjRot) * vec4(otherEye + (boxPoint - eye) * (far / clip.w), 1.0);
-        if (still.w > 1.0e-4 && (useB ? sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, partRow(fromB, pk, 7).w > 0.5, DepthB, BInvViewProj, BDstViewProj, true)
-                                      : sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, partRow(fromB, pk, 7).w > 0.5, DepthA, AInvViewProj, ADstViewProj, false)) < far - 0.02) discard;
+    // What is in front of it, the main frame may know better than the one that had the mob there: both are asked.
+    for (int k = 0; k < (fromB == useB ? 1 : 2); k++) {
+        if (sceneryInFront(uvDst, k == 0 ? eye : otherEye, (boxPoint - eye) / clip.w, far, partRow(fromB, pk, 7).w > 0.5, k == 0 ? fromB : useB)) discard;
     }
     // The GUI and the held item stay, from the frame that decides those.
     if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
