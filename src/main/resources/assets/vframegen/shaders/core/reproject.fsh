@@ -1468,10 +1468,25 @@ bool behindScenery(vec4 clip, bool fromB, out float deep) {
     if (offscreen(uv)) return false;
     mat4 invViewProj = fromB ? BInvViewProj : AInvViewProj;
     float d = sceneDepth(uv, fromB);
-    if (onMob(uv, d, invViewProj, fromB)) d = terrainDepth(uv, fromB);
     if (isSky(d)) return false;
     vec4 p = invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     if (p.w > 1.0e-9) deep = clip.w - 1.0 / p.w;
+    if (deep <= 0.0) return false;
+    // (Only now whether that is a mob: this looks through all of them. What is behind the mob is even farther away.)
+    // Anything else that moves (a dropped item) is not there any more in the output: sceneryFrom follows it.
+    bool gone = false;
+    if (drawnByEntity(uv, d, fromB)) {
+        vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+        p = invViewProj * vec4((floor(uv * size) + 0.5) / size * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        vec3 moved = entityMotion(p.xyz / p.w, fromB, 1.0);
+        gone = onPart || dot(moved, moved) > 1.0e-8;
+    }
+    if (gone) {
+        d = terrainDepth(uv, fromB);
+        if (isSky(d)) return false;
+        p = invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        deep = p.w > 1.0e-9 ? clip.w - 1.0 / p.w : 0.0;
+    }
     return deep > 0.0;
 }
 
@@ -1486,27 +1501,15 @@ bool sceneryInFront(vec2 uvDst, vec3 from, vec3 along, float far, bool items, bo
     vec4 still = a + b * far, close = a + b * nearBy;
     vec2 uv = (still.xy / still.w) * 0.5 + 0.5;
     int n = items ? int(fromB ? EntCount.y : EntCount.x) : 0;
-    for (int i = -1; i < n; i++) {
-        vec2 start = uv;
-        if (i < 0) {
-            if (still.w <= 1.0e-4) continue;
-        } else {
-            if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) break;
-            vec4 rect = fromB ? EntB[i * 5 + 3] : EntA[i * 5 + 3];
-            if (any(lessThan(uvDst, rect.xy)) || any(greaterThan(uvDst, rect.zw))) continue;
-            start = uvDst - (fromB ? vec2(EntB[i * 5].w, EntB[i * 5 + 1].w) : vec2(EntA[i * 5].w, EntA[i * 5 + 1].w));
-        }
-        if (sceneryFrom(uvDst, start, fromB) < far - 0.02) return true;
-    }
-    if (still.w <= 1.0e-4 || close.w <= 1.0e-4) return false;
+    bool ahead = still.w > 1.0e-4 && close.w > 1.0e-4;
     // A post close to the camera is somewhere else in the source than a still point as far away as the mob, when the camera
     // moves sideways or up. So along the ray, from the camera away, in even steps on the screen: where does it go behind
     // something that it was in front of?
-    int steps = int(min(length(((close.xy / close.w) * 0.5 + 0.5 - uv) / Params2.zw) / 20.0, 24.0));
-    if (steps == 0) return false;
+    int steps = ahead ? int(clamp(length(((close.xy / close.w) * 0.5 + 0.5 - uv) / Params2.zw) / 20.0, 0.0, 24.0)) : 0;
+    bool unsure = steps == 0; // (hardly moved: from the mob's place is near enough)
     float before = -1.0, lo = 0.0, hi = 0.0, deep = 0.0;
     int k = 0, halving = 0;
-    for (int i = 0; i < 48 && (k <= steps || halving > 0); i++) {
+    for (int i = 0; i < 48 && steps > 0 && (k <= steps || halving > 0); i++) {
         float at = 1.0 / (halving > 0 ? (1.0 / lo + 1.0 / hi) * 0.5 : mix(1.0 / nearBy, 1.0 / far, float(k) / float(steps)));
         float d;
         bool hidden = behindScenery(a + b * at, fromB, d);
@@ -1517,12 +1520,17 @@ bool sceneryInFront(vec2 uvDst, vec3 from, vec3 along, float far, bool items, bo
             } else lo = at;
             if (++halving > 5) {
                 // (Going behind something's edge is not going through its surface.)
-                if (deep < 0.05 + 0.05 * hi) return hi < far - 0.02;
+                if (deep < 0.05 + 0.05 * hi) {
+                    if (hi < far - 0.02) return true;
+                    unsure = false;
+                    break;
+                }
                 halving = 0;
             }
             continue;
         }
         k++;
+        unsure = unsure || hidden;
         // (Coming in from off the screen, what is at the edge of it can be what the ray goes behind.)
         if (!hidden) before = at;
         else if (before >= 0.0) {
@@ -1532,6 +1540,19 @@ bool sceneryInFront(vec2 uvDst, vec3 from, vec3 along, float far, bool items, bo
             halving = 1;
             before = -1.0;
         }
+    }
+    // Hidden there, but not seen by what: looked for from the mob's place. That costs more, so only then.
+    for (int i = unsure ? -1 : 0; i < n; i++) {
+        vec2 start = uv;
+        if (i < 0) {
+            if (still.w <= 1.0e-4) continue;
+        } else {
+            if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) break;
+            vec4 rect = fromB ? EntB[i * 5 + 3] : EntA[i * 5 + 3];
+            if (any(lessThan(uvDst, rect.xy)) || any(greaterThan(uvDst, rect.zw))) continue;
+            start = uvDst - (fromB ? vec2(EntB[i * 5].w, EntB[i * 5 + 1].w) : vec2(EntA[i * 5].w, EntA[i * 5 + 1].w));
+        }
+        if (sceneryFrom(uvDst, start, fromB) < far - 0.02) return true;
     }
     return false;
 }
