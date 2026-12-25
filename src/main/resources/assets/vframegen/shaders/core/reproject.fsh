@@ -1527,7 +1527,8 @@ void main() {
     else if (Params.y > 0.5) color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
     fragColor = vec4(color, 1.0);
     // The nearest part shows. The same spot from both frames: the one nearer in time.
-    gl_FragDepth = clamp(0.05 / (far + (fromB == useB ? 0.0 : 0.04)), 1.0e-6, 1.0);
+    // (0.7 and up: in front of the world, see worldtriangle.vsh.)
+    gl_FragDepth = 0.7 + 0.3 / (1.0 + far + (fromB == useB ? 0.0 : 0.04));
 }
 #elif defined(LAYER)
 // The translucent blocks of a real frame (splitlayers.fsh), bound in place of the world without the held item, and
@@ -1635,7 +1636,10 @@ void main() {
 void main() {
     vec2 uvDst = texCoord;
 #ifdef FIRST
+#ifndef MOBS
     gl_FragDepth = 0.0; // done; 1: marked
+#endif
+    // (MOBS: the depth is the triangle's own where done, so that what is under a mob is skipped; marked: left as it was.)
 #endif
 #ifdef COMPOSITE
     // GUI or held item in the frame that decides those (the one nearer in time): from it, at full
@@ -1719,9 +1723,13 @@ void main() {
     float oe = 0.0;
 #ifdef FIRST
     if (e > 0.0 || (fixedSpot && !pFixed && !pClean)) {
+#ifdef MOBS
+        discard;
+#else
         gl_FragDepth = 1.0;
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
+#endif
     }
 #else
     if (e > 0.0) {
