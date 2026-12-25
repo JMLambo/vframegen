@@ -2036,7 +2036,9 @@ public final class FrameGenerator {
                 float turn = VFrameGen.config().entityRotation && !lyric && Math.abs(turnDeg) <= 90f
                         ? (float) Math.toRadians(turnDeg) : 0f;
                 double moved2 = dx * dx + dy * dy + dz * dz;
-                if ((!lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f) || moved2 > 64.0) continue; // still, or teleported
+                boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f;
+                // (Listed all the same next to a mob: without it, a dropped item in a mob's box moved with the mob.)
+                if ((still && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
                 if (label && (Float.isNaN(src.entityRect[i * 4]) || other.entityCount == 0)) continue; // not drawn: left as it is
                 if (ub != null) {
                     float ox = (float) (src.entityPos[i * 3] - src.pos.x);
@@ -2176,6 +2178,25 @@ public final class FrameGenerator {
         return n;
     }
 
+    /** Whether entity i of src, one without model parts (a dropped item), is in the box of one that has them. */
+    private static boolean besideMob(FrameSlot src, int i) {
+        if (src.partCount[i] > 0 || !src.hasTerrainDepth || !VFrameGen.config().entityRotation) return false;
+        for (int k = 0; k < src.entityCount; k++) {
+            if (k == i || src.partCount[k] == 0) continue;
+            boolean apart = false;
+            for (int axis = 0; axis < 3 && !apart; axis++) {
+                double at = src.entityPos[i * 3 + axis], mob = src.entityPos[k * 3 + axis];
+                // The mob's box and that of its model, which can reach past it (relative to the camera).
+                double camera = axis == 0 ? src.pos.x : axis == 1 ? src.pos.y : src.pos.z;
+                double lo = Math.min(mob + src.entityBox[k * 6 + axis], camera + src.partBounds[k * 6 + axis]);
+                double hi = Math.max(mob + src.entityBox[k * 6 + 3 + axis], camera + src.partBounds[k * 6 + 3 + axis]);
+                apart = at + src.entityBox[i * 6 + axis] > hi || at + src.entityBox[i * 6 + 3 + axis] < lo;
+            }
+            if (!apart) return true;
+        }
+        return false;
+    }
+
     /**
      * The model parts drawn this frame (EntityParts), given to the entities of c they were drawn for: an
      * entity's model is drawn at the same position captureEntities took for it (both lerped with the
@@ -2265,7 +2286,7 @@ public final class FrameGenerator {
             pOut.translation(pPivot.x + f * (pMoved.x - pPivot.x), pPivot.y + f * (pMoved.y - pPivot.y), pPivot.z + f * (pMoved.z - pPivot.z))
                     .rotate(pRot).translate(-pPivot.x, -pPivot.y, -pPivot.z);
             float[] b = src.partBox;
-            float pad = 0.04f;
+            float pad = 0.02f; // (more of it, and a leg takes along what touches it)
             float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad, hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad, hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad;
             float mx = (b[ps * 6 + 3] + b[ps * 6]) * 0.5f, my = (b[ps * 6 + 4] + b[ps * 6 + 1]) * 0.5f, mz = (b[ps * 6 + 5] + b[ps * 6 + 2]) * 0.5f;
             pInv.translateLocal(-mx, -my, -mz).scaleLocal(1f / hx, 1f / hy, 1f / hz);

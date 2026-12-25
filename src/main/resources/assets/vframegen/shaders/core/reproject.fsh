@@ -183,7 +183,7 @@ bool onPart = false;
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     onPart = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
-    int body = -1, best = -1;
+    int body = -1, whole = -1, best = -1;
     float bestDepth = 1.0;
     vec4 p1 = vec4(p, 1.0);
     for (int i = 0; i < n; i++) {
@@ -191,13 +191,16 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
         vec3 lo = fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz;
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
         if (any(lessThan(p, lo)) || any(greaterThan(p, hi))) continue;
-        if (body < 0) body = i;
         // The model part this point is on (a leg, the head...): it moves with that part, which swings
         // about its own joint. Where padded parts overlap (a leg at the hip, two mobs side by side), the one the
         // point is deepest in. Not on any part (between them, or a model drawn some other way): the whole
         // body's motion below.
         float pw = fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w;
-        if (pw < 0.5) continue;
+        if (pw < 0.5) {
+            if (whole < 0) whole = i;
+            continue;
+        }
+        if (body < 0) body = i;
         int first = int(pw) / 256, count = int(pw) - first * 256;
         for (int pk = first; pk < first + count; pk++) {
             vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
@@ -215,6 +218,8 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
         // k scales the step linearly here (only the flow check uses k != 1).
         return (moved - p) * k;
     }
+    // On none of a mob's parts, but in the box of something without any (a dropped item next to it): that.
+    if (whole >= 0) body = whole;
     if (body < 0) return vec3(0.0);
     vec4 m = fromB ? EntB[body * 5 + 2] : EntA[body * 5 + 2];
     vec3 pivot = fromB ? EntB[body * 5 + 4].xyz : EntA[body * 5 + 4].xyz;
@@ -1475,7 +1480,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     if (!found) return false;
     far = boxFar * t;
     vec4 still = viewProjRot * vec4(mix(eye, boxPoint, t), 1.0);
-    if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.05) return false;
+    if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.02) return false;
 
     // Filtered only where all of it is this part: at its edge, what is behind it would come along.
     vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
