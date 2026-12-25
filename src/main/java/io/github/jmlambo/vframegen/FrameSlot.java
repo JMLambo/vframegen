@@ -19,6 +19,15 @@ final class FrameSlot {
     /** Depth right before the held item, with everything drawn (own-body test). Null without First-person Model. */
     GpuTextureView fullDepthView;
     boolean hasFullDepth;
+    /** Translucent blocks alone (splitlayers.fsh), and the depth with them in it. Made on first use (ensureLayer). */
+    GpuTexture layer, layerDepth;
+    GpuTextureView layerView, layerDepthView;
+    /** Where layer has anything (blocktiles.fsh): a pixel for every 8, 64 and 512 pixels. */
+    final GpuTexture[] layerTiles = new GpuTexture[3];
+    final GpuTextureView[] layerTilesView = new GpuTextureView[3];
+    /** layer holds this frame's translucent blocks, and noHand the world behind them. */
+    boolean layered;
+    private GpuFormat colorFormat;
     /** fixedMask was drawn for this frame (it is skipped when no effect reads it). */
     boolean fixedMaskValid;
     /** terrainDepth holds this frame's depth from before entities were drawn. */
@@ -122,6 +131,43 @@ final class FrameSlot {
         }
     }
 
+    /** The textures for translucent blocks. Throws when they cannot be made. */
+    void ensureLayer() {
+        if (layerDepthView != null) return;
+        closeLayer(); // (what an attempt that failed halfway left)
+        GpuDevice device = RenderSystem.getDevice();
+        layer = device.createTexture("VFrameGen " + name + " translucent blocks",
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, colorFormat, rw, rh, 1, 1);
+        layerView = device.createTextureView(layer);
+        layerDepth = device.createTexture("VFrameGen " + name + " depth with translucent blocks",
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, depthFormat, rw, rh, 1, 1);
+        for (int i = 0, w = rw, h = rh; i < 3; i++) {
+            w = Math.ceilDiv(w, 8);
+            h = Math.ceilDiv(h, 8);
+            layerTiles[i] = device.createTexture("VFrameGen " + name + " translucent block tiles " + i,
+                    GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.R16_FLOAT, w, h, 1, 1);
+            layerTilesView[i] = device.createTextureView(layerTiles[i]);
+        }
+        // Last: ensureLayer goes by it.
+        layerDepthView = device.createTextureView(layerDepth);
+    }
+
+    void closeLayer() {
+        layered = false;
+        for (int i = 0; i < 3; i++) {
+            if (layerTilesView[i] != null) layerTilesView[i].close();
+            if (layerTiles[i] != null) layerTiles[i].close();
+            layerTilesView[i] = null;
+            layerTiles[i] = null;
+        }
+        if (layerView != null) layerView.close();
+        if (layer != null) layer.close();
+        if (layerDepthView != null) layerDepthView.close();
+        if (layerDepth != null) layerDepth.close();
+        layerView = layerDepthView = null;
+        layer = layerDepth = null;
+    }
+
     /** The minimap layer texture, made (or remade) at w x h. False if it cannot be. */
     boolean ensureMapLayer(int w, int h) {
         if (mapLayer != null && mapLayer.getWidth(0) == w && mapLayer.getHeight(0) == h) return true;
@@ -171,6 +217,7 @@ final class FrameSlot {
         this.rh = rh;
         this.depthFormat = depthFormat;
         fullDepthFailed = false;
+        colorFormat = color;
         mask = device.createTexture("VFrameGen " + name + " hand mask",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
         maskView = device.createTextureView(mask);
@@ -189,6 +236,7 @@ final class FrameSlot {
 
     void release() {
         closeMapLayer();
+        closeLayer();
         for (GpuTextureView v : new GpuTextureView[]{worldView, noHandView, finalView, depthView, handDepthView, maskView, terrainDepthView, fixedMaskView, fullDepthView}) {
             if (v != null) v.close();
         }

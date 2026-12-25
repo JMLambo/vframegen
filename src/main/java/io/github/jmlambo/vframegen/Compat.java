@@ -223,6 +223,64 @@ public final class Compat {
         }
     }
 
+    private static java.lang.reflect.Field irisWorldTargets, irisPlans;
+    private static java.lang.reflect.Method irisPlanTargets, irisPlanNames, irisPlanProgram, irisAttachment, irisTargetIndex,
+            irisTargetAlt, irisTargetGet, irisTargetView;
+    private static Object irisTranslucentPhase;
+    private static boolean irisSceneLookupFailed;
+
+    /**
+     * The picture the shader pack draws translucent terrain into (the first output of its water program), or null.
+     * Iris internals, as above.
+     */
+    static com.mojang.renderpearl.api.textures.GpuTextureView irisTranslucentScene() {
+        if (!IRIS || irisSceneLookupFailed || irisDepthNoTranslucents() == null) return null;
+        try {
+            Object pipeline = irisPipelineNullable.invoke(irisPipelineManager.invoke(null));
+            if (irisWorldTargets == null) {
+                String targets = "net.irisshaders.iris.targets.";
+                Class<?> phase = Class.forName(targets + "WorldRenderTargets$Phase"), plan = Class.forName(targets + "ColorAttachmentPlan"),
+                        target = Class.forName(targets + "ColorAttachmentPlan$Target");
+                for (Object p : phase.getEnumConstants()) if (((Enum<?>) p).name().equals("TRANSLUCENT")) irisTranslucentPhase = p;
+                irisPlans = Class.forName(targets + "WorldRenderTargets").getDeclaredField("plans");
+                irisPlans.setAccessible(true);
+                irisPlanTargets = plan.getMethod("targets");
+                irisPlanNames = plan.getMethod("programNames");
+                irisPlanProgram = plan.getMethod("program", String.class);
+                irisAttachment = Class.forName(targets + "ColorAttachmentPlan$Program").getMethod("attachment", int.class);
+                irisTargetIndex = target.getMethod("index");
+                irisTargetAlt = target.getMethod("alt");
+                irisTargetGet = Class.forName(targets + "RenderTargets").getMethod("get", int.class);
+                irisTargetView = Class.forName(targets + "RenderTarget").getMethod("getTextureView", boolean.class, boolean.class);
+                java.lang.reflect.Field world = irisRenderTargets.getDeclaringClass().getDeclaredField("worldTargets");
+                world.setAccessible(true);
+                irisWorldTargets = world;
+            }
+            Object plans = ((java.util.Map<?, ?>) irisPlans.get(irisWorldTargets.get(pipeline))).get(irisTranslucentPhase);
+            if (plans == null) return null;
+            // Sodium's terrain where it draws the terrain, else the game's.
+            for (String wanted : new String[]{"sodium_terrain_translucent", "terrain_translucent"}) {
+                for (Object plan : (java.util.List<?>) plans) {
+                    for (Object name : (java.util.Set<?>) irisPlanNames.invoke(plan)) {
+                        String n = ((String) name).toLowerCase(java.util.Locale.ROOT);
+                        if (!n.contains(wanted) || n.contains("shadow")) continue;
+                        int at = (int) irisAttachment.invoke(irisPlanProgram.invoke(plan, name), 0);
+                        java.util.List<?> targets = (java.util.List<?>) irisPlanTargets.invoke(plan);
+                        if (at < 0 || at >= targets.size()) continue;
+                        Object target = irisTargetGet.invoke(irisRenderTargets.get(pipeline), (int) irisTargetIndex.invoke(targets.get(at)));
+                        return target == null ? null : (com.mojang.renderpearl.api.textures.GpuTextureView)
+                                irisTargetView.invoke(target, (boolean) irisTargetAlt.invoke(targets.get(at)), false);
+                    }
+                }
+            }
+            return null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            irisSceneLookupFailed = true;
+            VFrameGen.LOGGER.warn("Could not read the shader pack's scene; glass and ice may tear with shaders", e);
+            return null;
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Xaero's Minimap
     // ---------------------------------------------------------------------------------------------
