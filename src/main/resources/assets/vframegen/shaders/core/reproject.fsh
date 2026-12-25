@@ -1340,16 +1340,21 @@ void main() {
 #ifdef INTERPOLATE
     // The same frame decides as for the world behind: the one nearer in time, the other only for what it lacks.
     bool useB = Mix.x >= 0.5;
-    if (useB ? fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
     vec4 c = layerFrom(useB, texCoord, found);
     if (!found) {
         vec4 other = layerFrom(!useB, texCoord, found);
         if (found) c = other;
     }
 #else
-    if (fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+    const bool useB = false;
     vec4 c = layerFrom(false, texCoord, found);
 #endif
+    // Last: most pixels have no block, and need no answer.
+    if (c == vec4(0.0)) return;
+#ifdef INTERPOLATE
+    if (useB && fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true)) return;
+#endif
+    if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
     fragColor = c;
 }
 #else

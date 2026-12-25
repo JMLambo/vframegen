@@ -22,6 +22,9 @@ final class FrameSlot {
     /** Translucent blocks alone (splitlayers.fsh), and the depth with them in it. Made on first use (ensureLayer). */
     GpuTexture layer, layerDepth;
     GpuTextureView layerView, layerDepthView;
+    /** Where layer has anything (blocktiles.fsh): a pixel for every 8, 64 and 512 pixels. */
+    final GpuTexture[] layerTiles = new GpuTexture[3];
+    final GpuTextureView[] layerTilesView = new GpuTextureView[3];
     /** layer holds this frame's translucent blocks, and noHand the world behind them. */
     boolean layered;
     private GpuFormat colorFormat;
@@ -131,17 +134,32 @@ final class FrameSlot {
     /** The textures for translucent blocks. Throws when they cannot be made. */
     void ensureLayer() {
         if (layerDepthView != null) return;
+        closeLayer(); // (what an attempt that failed halfway left)
         GpuDevice device = RenderSystem.getDevice();
         layer = device.createTexture("VFrameGen " + name + " translucent blocks",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, colorFormat, rw, rh, 1, 1);
         layerView = device.createTextureView(layer);
         layerDepth = device.createTexture("VFrameGen " + name + " depth with translucent blocks",
                 GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, depthFormat, rw, rh, 1, 1);
+        for (int i = 0, w = rw, h = rh; i < 3; i++) {
+            w = Math.ceilDiv(w, 8);
+            h = Math.ceilDiv(h, 8);
+            layerTiles[i] = device.createTexture("VFrameGen " + name + " translucent block tiles " + i,
+                    GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.R16_FLOAT, w, h, 1, 1);
+            layerTilesView[i] = device.createTextureView(layerTiles[i]);
+        }
+        // Last: ensureLayer goes by it.
         layerDepthView = device.createTextureView(layerDepth);
     }
 
     void closeLayer() {
         layered = false;
+        for (int i = 0; i < 3; i++) {
+            if (layerTilesView[i] != null) layerTilesView[i].close();
+            if (layerTiles[i] != null) layerTiles[i].close();
+            layerTilesView[i] = null;
+            layerTiles[i] = null;
+        }
         if (layerView != null) layerView.close();
         if (layer != null) layer.close();
         if (layerDepthView != null) layerDepthView.close();
