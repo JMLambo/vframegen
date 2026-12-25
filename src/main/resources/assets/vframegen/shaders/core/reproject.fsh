@@ -124,7 +124,9 @@ uniform sampler2D PicB;
 uniform sampler2D Upscaled;
 #endif
 
-#ifdef MOB
+#ifdef MOBMARKS
+layout(location = 2) flat in int boxPart;
+#elif defined(MOB)
 layout(location = 0) in vec3 boxPoint;     // on the box of a mob's part, where it is in the output (mobparts.vsh)
 layout(location = 1) flat in vec3 eye;     // the output camera; both relative to the source's camera
 layout(location = 2) flat in int boxPart;  // the part, 256 and up: of B
@@ -221,6 +223,8 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
             continue;
         }
         if (body < 0) body = i;
+#if !defined(MOBS) || defined(MOBMARKS)
+        // (With the mobs' pixels marked, nobody asks this about one that is on a part.)
         int first = int(pw) / 256, count = int(pw) - first * 256;
         for (int pk = first; pk < first + count; pk++) {
             vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
@@ -231,6 +235,7 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
             }
         }
         if (bestDepth < 0.97) break; // well inside this mob: no need to ask the others
+#endif
     }
     // Something without parts (a dropped item) that touches a leg is within the leg's padded box. What the leg itself drew
     // is on the leg's own sides, without that padding.
@@ -373,25 +378,24 @@ float terrainDepth(vec2 uv, bool fromB) {
     return texture(TerrainA, uv).r;
 }
 
-// Whether the point a source pixel shows is on a part of a mob.
-bool mobAt(vec2 uv, float d, mat4 invViewProj, bool fromB) {
-    // (The depth is that of the middle of its pixel: on a surface seen edge-on, a point beside it is off the part.)
+// Whether the point a source pixel shows is on a part of a mob, as MOBMARKS found it.
+bool mobAt(vec2 uv, bool fromB) {
+    // (The mask can have more pixels than the depth it was made from: the one in the middle of this depth's.)
 #ifdef INTERPOLATE
     vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    uv = (floor(uv * size) + 0.5) / size;
+    float m = fromB ? textureLod(MaskB, uv, 0.0).r : textureLod(MaskA, uv, 0.0).r;
 #else
     vec2 size = vec2(textureSize(DepthA, 0));
+    float m = textureLod(MaskA, (floor(uv * size) + 0.5) / size, 0.0).r;
 #endif
-    uv = (floor(uv * size) + 0.5) / size;
-    vec4 p = invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
-    if (abs(p.w) < 1.0e-12) return false;
-    entityMotion(p.xyz / p.w, fromB, 1.0);
-    return onPart;
+    return abs(m - 0.2) < 0.1 || abs(m - 0.8) < 0.1;
 }
 
 // Whether this source pixel is on a mob that is drawn anew (MOB): the rest of the picture is built without it, from
 // what is behind it.
-bool onMob(vec2 uv, float d, mat4 invViewProj, bool fromB) {
-    return !isSky(d) && drawnByEntity(uv, d, fromB) && mobAt(uv, d, invViewProj, fromB);
+bool onMob(vec2 uv, float d, bool fromB) {
+    return !isSky(d) && drawnByEntity(uv, d, fromB) && mobAt(uv, fromB);
 }
 #endif
 
@@ -970,7 +974,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 // Behind a mob: the search goes on over the ground there, but its colour is not in this source.
                 float ground = terrainDepth(uvc, fromB);
                 bool drawn = abs(ground - d) > 1.0e-7;
-                bool mob = drawn && !isSky(d) && mobAt(uvc, d, invViewProj, fromB);
+                bool mob = drawn && !isSky(d) && mobAt(uvc, fromB);
                 if (mob) {
                     d = ground;
                     drawn = false;
@@ -1394,7 +1398,31 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
 #endif
 #endif
 
-#ifdef MOB
+#ifdef MOBMARKS
+// Once for every two real frames: marks the pixels of a source that are on a part of a mob, for mobAt. That goes through
+// all the mobs and their parts, and the other passes ask it many times a pixel. The box of a part where it was in the
+// source (mobparts.vsh); drawn into a copy of the mask, where r is the held item (0 or 1). Blended: 0 becomes 0.2, 1
+// becomes 0.8, and what is 1 in g and b 0.6, still above the 0.5 they are compared with. The depth lets it happen once.
+void main() {
+    bool fromB = boxPart >= 256;
+    int pk = boxPart & 255;
+    vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    vec2 uv = gl_FragCoord.xy / vec2(fromB ? textureSize(MaskB, 0) : textureSize(MaskA, 0));
+    uv = (floor(uv * size) + 0.5) / size;
+    float d = fromB ? textureLod(DepthB, uv, 0.0).r : textureLod(DepthA, uv, 0.0).r;
+    if (isSky(d) || !drawnByEntity(uv, d, fromB)) discard;
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (abs(p.w) < 1.0e-12) discard;
+    p /= p.w;
+    if (max(max(abs(dot(partRow(fromB, pk, 0), p)), abs(dot(partRow(fromB, pk, 1), p))), abs(dot(partRow(fromB, pk, 2), p))) > 1.0) discard;
+    if (partRow(fromB, pk, 7).w > 0.5) {
+        // Next to a dropped item: which of the two it is.
+        entityMotion(p.xyz, fromB, 1.0);
+        if (!onPart) discard;
+    }
+    fragColor = vec4(0.2, 0.0, 0.0, 0.4);
+}
+#elif defined(MOB)
 // A mob's part, drawn anew: its box where the part is in the output (mobparts.vsh). The view ray through the box, taken
 // back to where the part was in the source, meets the mob's own surface there, found in the source's depth: that pixel is
 // the one to show. Light, armour and shader packs come along, and a leg is whole however it swings.
@@ -1443,7 +1471,7 @@ float sceneryFrom(vec2 uvDst, vec2 uv, bool fromB) {
     for (int i = 0; i < 3; i++) {
         vec2 uvc = clamp(uv, 0.0, 1.0);
         float d = sceneDepth(uvc, fromB);
-        if (onMob(uvc, d, fromB ? BInvViewProj : AInvViewProj, fromB)) d = terrainDepth(uvc, fromB);
+        if (onMob(uvc, d, fromB)) d = terrainDepth(uvc, fromB);
         if (isSky(d)) break;
         vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uvc * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
         if (p.w <= 1.0e-9) break;
@@ -1475,11 +1503,12 @@ bool behindScenery(vec4 clip, bool fromB, out float deep) {
     // (Only now whether that is a mob: this looks through all of them. What is behind the mob is even farther away.)
     // Anything else that moves (a dropped item) is not there any more in the output: sceneryFrom follows it.
     bool gone = false;
-    if (drawnByEntity(uv, d, fromB)) {
+    if (mobAt(uv, fromB)) gone = drawnByEntity(uv, d, fromB);
+    else if (drawnByEntity(uv, d, fromB)) {
         vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
         p = invViewProj * vec4((floor(uv * size) + 0.5) / size * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
         vec3 moved = entityMotion(p.xyz / p.w, fromB, 1.0);
-        gone = onPart || dot(moved, moved) > 1.0e-8;
+        gone = dot(moved, moved) > 1.0e-8;
     }
     if (gone) {
         d = terrainDepth(uv, fromB);

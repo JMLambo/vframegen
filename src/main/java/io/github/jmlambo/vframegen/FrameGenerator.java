@@ -1600,10 +1600,66 @@ public final class FrameGenerator {
 
     /** reprojectPass: draw the parts of moving mobs anew, in their in-between pose ("Follow mobs turning"). */
     private static final int MOB_STEP = 4;
+    /** Before that, once for every two real frames: mark the pixels of those mobs in them (markMobs). */
+    private static final int MARK_STEP = 5;
     /** Off with -Dvframegen.mobs=false, to compare. */
     static boolean MOBS = !"false".equals(System.getProperty("vframegen.mobs"));
     private boolean mobsDrawn;
     private int mobPartsA, mobPartsB;
+    private long captures;
+    /** Copies of the two real frames' masks with the mobs' pixels marked, which frames those are, and a depth buffer. */
+    private final GpuTexture[] marked = new GpuTexture[2];
+    private final GpuTextureView[] markedView = new GpuTextureView[2];
+    private long markedA = -1, markedB = -1;
+    private GpuTexture markDepth;
+    private GpuTextureView markDepthView;
+
+    private void closeMarked() {
+        for (int k = 0; k < 2; k++) {
+            if (markedView[k] != null) markedView[k].close();
+            if (marked[k] != null) marked[k].close();
+            markedView[k] = null;
+            marked[k] = null;
+        }
+        if (markDepthView != null) markDepthView.close();
+        if (markDepth != null) markDepth.close();
+        markDepthView = null;
+        markDepth = null;
+        markedA = markedB = -1;
+    }
+
+    /** Marks the pixels on moving mobs in real frames a and b, for the passes that ask for them (reproject.fsh, MOBMARKS). */
+    private void markMobs(CommandEncoder encoder, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
+        int w = a.mask.getWidth(0), h = a.mask.getHeight(0);
+        if (marked[0] == null || marked[0].getWidth(0) != w || marked[0].getHeight(0) != h) {
+            closeMarked();
+            GpuDevice device = RenderSystem.getDevice();
+            for (int k = 0; k < 2; k++) {
+                marked[k] = device.createTexture("VFrameGen mob mask " + k, GpuTexture.USAGE_RENDER_ATTACHMENT
+                        | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+                markedView[k] = device.createTextureView(marked[k]);
+            }
+            markDepth = device.createTexture("VFrameGen mob mask depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, w, h, 1, 1);
+            markDepthView = device.createTextureView(markDepth);
+        }
+        if (markedA == a.serial && markedB == b.serial) return;
+        markedA = a.serial;
+        markedB = b.serial;
+        for (int k = 0; k < 2; k++) {
+            encoder.copyTextureToTexture((k == 0 ? a : b).mask, marked[k], 0, 0, 0, 0, 0, w, h);
+            int parts = k == 0 ? mobPartsA : mobPartsB;
+            if (parts == 0) continue;
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen mob mask",
+                    markedView[k], Optional.empty(), markDepthView, OptionalDouble.of(0.0))) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, MARK_STEP, false, false, false, false, false)));
+                bindSource(pass, "A", a, a.maskView, false, linear, nearest);
+                bindSource(pass, "B", b, b.maskView, false, linear, nearest);
+                pass.setUniform("FrameGen", ubo);
+                for (int m = 0; m < 4; m++) pass.setUniform(PARTS_UNIFORMS[m], partsUbo[m]);
+                pass.draw(36 * parts, 1, k == 0 ? 0 : 36 * FrameSlot.MAX_PARTS, 0);
+            }
+        }
+    }
 
     /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass), in two draws. */
     private void searchPasses(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b,
@@ -1616,6 +1672,7 @@ public final class FrameGenerator {
             leftView = device.createTextureView(leftTex);
         }
         // Moving mobs first: the world, built without them, is then only worked out where none is in front of it.
+        if (mobsDrawn) markMobs(encoder, a, b, linear, nearest);
         if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
@@ -1640,13 +1697,14 @@ public final class FrameGenerator {
             boolean smooth = variant != 2 && !layer && !mob;
             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b))));
             if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
-            bindSource(pass, "A", a, layer, linear, nearest);
+            boolean marks = mobsDrawn && !layer && variant != 2;
+            bindSource(pass, "A", a, marks ? markedView[0] : a.maskView, layer, linear, nearest);
             if (mapLayers) {
                 pass.setUniform("PicA", a.mapLayerView, nearest);
                 if (b != null) pass.setUniform("PicB", b.mapLayerView, nearest);
             }
             if (b != null) {
-                bindSource(pass, "B", b, layer, linear, nearest);
+                bindSource(pass, "B", b, marks ? markedView[1] : b.maskView, layer, linear, nearest);
                 if (flowTex) {
                     pass.setUniform("FlowA", flow.backwardView, linear);
                     pass.setUniform("FlowB", flow.forwardView, linear);
@@ -3147,10 +3205,10 @@ public final class FrameGenerator {
         ub.putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(s.proj, LOCKED_DISTANCE, zeroToOne), useDepth ? 1f : 0f);
     }
 
-    private static void bindSource(RenderPass pass, String id, FrameSlot s, boolean layer, GpuSampler linear, GpuSampler nearest) {
+    private static void bindSource(RenderPass pass, String id, FrameSlot s, GpuTextureView mask, boolean layer, GpuSampler linear, GpuSampler nearest) {
         pass.setUniform("World" + id, s.worldView, linear);
         pass.setUniform("Depth" + id, layer ? s.layerDepthView : s.depthView, nearest);
-        pass.setUniform("Mask" + id, s.maskView, nearest);
+        pass.setUniform("Mask" + id, mask, nearest);
         pass.setUniform("NoHand" + id, layer ? s.layerView : s.noHandView, linear);
         pass.setUniform("Final" + id, s.finalView, nearest);
         pass.setUniform("Terrain" + id, s.terrainDepthView, nearest);
@@ -3208,7 +3266,7 @@ public final class FrameGenerator {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
         boolean mobs = mobsDrawn && step != LAYER_STEP && variant != 2;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == MARK_STEP ? "_mobmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3232,11 +3290,12 @@ public final class FrameGenerator {
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(step == LAYER_STEP
+                    .withColorTargetState(step == LAYER_STEP || step == MARK_STEP
                             ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), format, ColorTargetState.WRITE_COLOR)
                             : new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
             if (step == MOB_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
+            else if (step == MARK_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOBMARKS");
             else if (mobs && step != 0) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/worldtriangle"));
             else builder.withVertexShader("core/screenquad");
             if (mobs) builder.withShaderDefine("MOBS");
@@ -3466,6 +3525,7 @@ public final class FrameGenerator {
         c.hasTerrainDepth = frameTerrainDepthCaptured;
         c.level = Minecraft.getInstance().level;
         c.hasFinal = false;
+        c.serial = ++captures;
         c.valid = true;
         ownTagRect(c);
         buildMask(c);
