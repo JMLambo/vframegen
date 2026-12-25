@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.0-beta.17
+
+This update is about how the extra frames look. Glass, held items, screen edges and mobs all stay in one piece much better now, with or without a shader pack.
+
 - **Glass, ice and water no longer break up**: when you moved, glass, stained glass, ice and other see-through blocks could get torn edges and little speckles on the extra frames. VFrameGen now moves the see-through block and the world behind it separately, so both stay in one piece. It works with shader packs too (through Iris), in Interpolated and Low latency mode. It costs a little more graphics power per extra frame. With the Temporal upscaler on, these blocks still work the old way for now.
 - **Cleaner edges around your hands with shaders**: with a shader pack that blurs or splits colors (depth of field with chromatic aberration, for example), the extra frames could leave ragged outlines and bits of color peeling off your hand or the item you hold while you turn. They now stay much closer to the real frames. Your shader settings are left as they are.
 - **No more "wall" at the side of the screen when you turn**: turning quickly could show a straight vertical line near the left or right edge, further in the faster you turned. The extra frames now fade smoothly across that spot.
