@@ -2089,7 +2089,7 @@ public final class FrameGenerator {
             for (int at = 0; at < src.entityCount * 4 && n < FrameSlot.MAX_ENTITIES; at++) {
                 int i = at % src.entityCount, round = at / src.entityCount;
                 boolean mob = src.partCount[i] > 0;
-                if (src.entityIds[i] < 0 ? round != 3 : mob ? round != 1 && (round != 2 || !restingMobs) : round != 0) continue;
+                if (src.entityIds[i] < 0 ? round != 3 : round != (mob ? 1 : 0) && (round != 2 || !restingMobs || !src.entityLiving[i])) continue;
                 int j = indexOf(other, src.entityIds[i]);
                 if (j < 0) continue;
                 double dx = other.entityPos[j * 3] - src.entityPos[i * 3];
@@ -2111,8 +2111,10 @@ public final class FrameGenerator {
                 boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f && partsStill(src, i, other, j);
                 // (Listed all the same next to a mob, or in front of one: without it, a dropped item in a mob's box moved with
                 // the mob, and the mob was drawn over a thin one.)
-                if ((still && !mob && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
-                if (mob && still != (round == 2)) continue;
+                // (Also a mob whose parts are not known, drawn in some way of its own.)
+                boolean rests = still && (mob || !besideMob(src, i));
+                if ((rests && round != 2) || moved2 > 64.0) continue; // still, or teleported
+                if (!lyric && rests != (round == 2)) continue;
                 if (round == 2) {
                     // Known to stand still: optical flow has nothing to add, and its small errors left holes in the mob.
                     if (ub != null) putResting(ub, src, i);
@@ -2260,10 +2262,17 @@ public final class FrameGenerator {
         float oy = (float) (src.entityPos[i * 3 + 1] - src.pos.y);
         float oz = (float) (src.entityPos[i * 3 + 2] - src.pos.z);
         float[] box = src.entityBox, parts = src.partBounds;
-        ub.putVec4(Math.min(ox + box[i * 6], parts[i * 6]), Math.min(oy + box[i * 6 + 1], parts[i * 6 + 1]),
-                Math.min(oz + box[i * 6 + 2], parts[i * 6 + 2]), 0f);
-        ub.putVec4(Math.max(ox + box[i * 6 + 3], parts[i * 6 + 3]), Math.max(oy + box[i * 6 + 4], parts[i * 6 + 4]),
-                Math.max(oz + box[i * 6 + 5], parts[i * 6 + 5]), 0f);
+        float x0 = ox + box[i * 6], y0 = oy + box[i * 6 + 1], z0 = oz + box[i * 6 + 2];
+        float x1 = ox + box[i * 6 + 3], y1 = oy + box[i * 6 + 4], z1 = oz + box[i * 6 + 5];
+        if (src.partCount[i] > 0) { // (else there are no bounds of its parts)
+            x0 = Math.min(x0, parts[i * 6]);
+            y0 = Math.min(y0, parts[i * 6 + 1]);
+            z0 = Math.min(z0, parts[i * 6 + 2]);
+            x1 = Math.max(x1, parts[i * 6 + 3]);
+            y1 = Math.max(y1, parts[i * 6 + 4]);
+            z1 = Math.max(z1, parts[i * 6 + 5]);
+        }
+        ub.putVec4(x0, y0, z0, 0f).putVec4(x1, y1, z1, 0f);
         ub.putVec4(0f, 0f, 0f, 4f).putVec4(2f, 2f, -1f, -1f).putVec4(0f, 0f, 0f, 0f);
     }
 
@@ -2808,6 +2817,7 @@ public final class FrameGenerator {
             c.entityVel[i * 3] = (float) ((e.getX() - e.xo) * tps);
             c.entityVel[i * 3 + 1] = (float) ((e.getY() - e.yo) * tps);
             c.entityVel[i * 3 + 2] = (float) ((e.getZ() - e.zo) * tps);
+            c.entityLiving[i] = e instanceof net.minecraft.world.entity.LivingEntity;
             // The body's rotation as drawn (living entities turn their body; others their whole model).
             c.entityYaw[i] = e instanceof net.minecraft.world.entity.LivingEntity le
                     ? net.minecraft.util.Mth.rotLerp(pt, le.yBodyRotO, le.yBodyRot)

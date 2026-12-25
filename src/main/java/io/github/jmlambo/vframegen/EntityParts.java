@@ -6,7 +6,7 @@ import org.joml.Matrix4f;
 /**
  * The parts (head, legs, arms, body...) of the mob models drawn this frame, each with where it was drawn:
  * its pose (model space to camera-relative space, as the game drew it) and the box its cubes fill in model
- * space. Recorded while the game draws a model (ModelFeatureRendererMixin, ModelPartMixin) and taken by
+ * space. Recorded while the game draws a model (ModelFeatureRendererMixin, ModelPartCubesMixin, ModelPartMixin) and taken by
  * the frame that is captured (FrameGenerator.captureEntities), so a generated frame can move every pixel
  * of a mob with the limb it belongs to, not with the whole body. Only models drawn for an entity (its
  * render state) are recorded; any model mod that draws with the game's model parts works the same way.
@@ -57,6 +57,11 @@ public final class EntityParts {
         } else {
             end();
         }
+    }
+
+    /** Whether what is drawn now belongs to an entity whose parts are recorded. */
+    public static boolean wanted() {
+        return owner >= 0;
     }
 
     public static void end() {
