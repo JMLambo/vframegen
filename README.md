@@ -273,9 +273,9 @@ Toggle key: **F9** (rebind under Controls → VFrameGen).
 - **Limits**: when not to generate frames (camera jumps, fast turns, very slow real frames).
 - **Quality**: sharpening of generated frames, anti-aliasing and its quality, motion blur, optical
   flow (beta; its tooltip says whether your GPU uses hardware or the experimental shader version),
-  following mobs turning (experimental, off by default: generated frames also turn moving mobs
-  with their body rotation, not just move them; no visible difference in tests so far), GUI
-  detection threshold.
+  following mobs turning (on by default: generated frames redraw nearby moving mobs piece by piece,
+  so their legs, heads and bodies move the way they really do; works with shader packs and with model
+  mods such as Entity Model Features), GUI detection threshold.
 - **Move any mod's world labels** (on by default; switch it off here if you prefer). Mods that draw names, lyrics or markers
   on the screen at a place in the world normally only update them on real frames. With this on, generated
   frames find such labels by themselves (no support needed from the mod) and move them with the camera while you turn. It costs a little extra GPU time while the camera
