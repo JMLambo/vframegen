@@ -1565,6 +1565,12 @@ void main() {
             : mobFrom(pk, uvDst, clip.w, WorldA, DepthA, MaskA, NoHandA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, color, far);
     if (!seen) discard;
     if (twin >= 0 && !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * (far / clip.w), 0.03)) discard;
+    if (twin >= 0) {
+        // What is in front of it, the main frame may know better: this one had the mob there.
+        vec4 still = (useB ? BViewProjRot : AViewProjRot) * vec4(otherEye + (boxPoint - eye) * (far / clip.w), 1.0);
+        if (still.w > 1.0e-4 && (useB ? sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, DepthB, BInvViewProj, BDstViewProj, true)
+                                      : sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, DepthA, AInvViewProj, ADstViewProj, false)) < far - 0.02) discard;
+    }
     // The GUI and the held item stay, from the frame that decides those.
     if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
     if (Params.w > 0.5) color = debugColor(color, fromB ? R_FLOW : R_MEMORY);
