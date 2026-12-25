@@ -2039,7 +2039,8 @@ public final class FrameGenerator {
                 float turn = VFrameGen.config().entityRotation && !lyric && Math.abs(turnDeg) <= 90f
                         ? (float) Math.toRadians(turnDeg) : 0f;
                 double moved2 = dx * dx + dy * dy + dz * dz;
-                boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f;
+                // (A mob that stands still can turn its head, or breathe.)
+                boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f && partsStill(src, i, other, j);
                 // (Listed all the same next to a mob, or in front of one: without it, a dropped item in a mob's box moved with
                 // the mob, and the mob was drawn over a thin one.)
                 if ((still && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
@@ -2156,7 +2157,8 @@ public final class FrameGenerator {
                         ub.putVec4(sx0, sy0, sx1, sy1);
                     } else {
                         // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole.
-                        int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f) : 0;
+                        int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f,
+                                wholeMotion.translation(ox + mx, oy + my, oz + mz).rotateY(-rot).translate(-ox, -oy, -oz)) : 0;
                         ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : 0f);
                         // Row 7 w: something without parts is next to it, or in front of it.
                         if (parts > 0 && besideItem(src, i)) {
@@ -2291,12 +2293,14 @@ public final class FrameGenerator {
      * output (uv): the warp starts a search there, or a limb that swung away from the body is never found.
      * The motion: the part's pivot moves in a straight line and the part turns about it (slerp), so a leg
      * swings about its hip instead of sliding. A part only one of the frames has (an eye, hidden while the mob blinks)
-     * moves with the part it is on. Returns the parts written: 0 when the frames have none in common (then the
-     * entity moves as a whole, as before).
+     * moves with the part it is on. When the other frame has none of them (the game does not draw a mob that is off the
+     * screen, so after a quick turn only one frame has it), they all move by whole, the entity's own motion up to
+     * the output frame. Returns the parts written.
      */
-    private int putParts(float[] out, int first, FrameSlot src, int i, FrameSlot other, int j, float f) {
+    private int putParts(float[] out, int first, FrameSlot src, int i, FrameSlot other, int j, float f, Matrix4f whole) {
         int n = src.partCount[i];
-        if (n == 0 || first + n > FrameSlot.MAX_PARTS || !matchParts(src, i, other, j)) return 0;
+        if (n == 0 || first + n > FrameSlot.MAX_PARTS) return 0;
+        boolean matched = matchParts(src, i, other, j);
         float cx = (float) (other.pos.x - src.pos.x), cy = (float) (other.pos.y - src.pos.y), cz = (float) (other.pos.z - src.pos.z);
         int written = 0;
         for (int k = 0; k < n; k++) {
@@ -2305,7 +2309,7 @@ public final class FrameGenerator {
             if (!(Math.abs(pSrc.determinant3x3()) >= 1.0e-12f)) continue; // flat: nothing of it was drawn
             pSrc.invert(pInv);
             int pm = ps; // the part whose motion it takes
-            if (po < 0) {
+            if (po < 0 && matched) {
                 float[] own = src.partBox;
                 pSrc.transformPosition((own[ps * 6] + own[ps * 6 + 3]) * 0.5f, (own[ps * 6 + 1] + own[ps * 6 + 4]) * 0.5f,
                         (own[ps * 6 + 2] + own[ps * 6 + 5]) * 0.5f, partCorner);
@@ -2314,20 +2318,24 @@ public final class FrameGenerator {
                 po = partMatch[pm - src.partStart[i]];
                 pSrc.set(src.partPose, pm * 16);
             }
-            // The other frame's pose, moved into src's camera-relative space.
-            pOther.set(other.partPose, po * 16);
-            pOther.m30(pOther.m30() + cx).m31(pOther.m31() + cy).m32(pOther.m32() + cz);
-            // The whole step src -> other, a rigid motion (any mirroring in both poses cancels out). Without the sizes: a
-            // part that is squashed on the way (an eyelid) does not turn.
-            unscaled(pOther, pRel).mul(unscaled(pSrc, pOut).transpose3x3());
-            pRel.getNormalizedRotation(pRot);
-            pSrc.getTranslation(pPivot);
-            pOther.getTranslation(pMoved);
-            pSrc.set(src.partPose, ps * 16);
-            pNone.identity().slerp(pRot, f, pRot);
-            // Out = translate(pivot + f * (moved - pivot)) * rotate(rot^f) * translate(-pivot).
-            pOut.translation(pPivot.x + f * (pMoved.x - pPivot.x), pPivot.y + f * (pMoved.y - pPivot.y), pPivot.z + f * (pMoved.z - pPivot.z))
-                    .rotate(pRot).translate(-pPivot.x, -pPivot.y, -pPivot.z);
+            if (!matched) {
+                pOut.set(whole);
+            } else {
+                // The other frame's pose, moved into src's camera-relative space.
+                pOther.set(other.partPose, po * 16);
+                pOther.m30(pOther.m30() + cx).m31(pOther.m31() + cy).m32(pOther.m32() + cz);
+                // The whole step src -> other, a rigid motion (any mirroring in both poses cancels out). Without the sizes: a
+                // part that is squashed on the way (an eyelid) does not turn.
+                unscaled(pOther, pRel).mul(unscaled(pSrc, pOut).transpose3x3());
+                pRel.getNormalizedRotation(pRot);
+                pSrc.getTranslation(pPivot);
+                pOther.getTranslation(pMoved);
+                pSrc.set(src.partPose, ps * 16);
+                pNone.identity().slerp(pRot, f, pRot);
+                // Out = translate(pivot + f * (moved - pivot)) * rotate(rot^f) * translate(-pivot).
+                pOut.translation(pPivot.x + f * (pMoved.x - pPivot.x), pPivot.y + f * (pMoved.y - pPivot.y), pPivot.z + f * (pMoved.z - pPivot.z))
+                        .rotate(pRot).translate(-pPivot.x, -pPivot.y, -pPivot.z);
+            }
             float[] b = src.partBox;
             float pad = 0.02f; // (more of it, and a leg takes along what touches it)
             float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad, hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad, hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad;
@@ -2399,6 +2407,22 @@ public final class FrameGenerator {
         return any;
     }
 
+    /** Whether every part of entity i of src is where it is in other, as entity j (also when either was not drawn there). */
+    private static boolean partsStill(FrameSlot src, int i, FrameSlot other, int j) {
+        int n = src.partCount[i];
+        if (n == 0 || other.partCount[j] == 0 || !VFrameGen.config().entityRotation) return true;
+        if (other.partCount[j] != n) return false;
+        float cx = (float) (other.pos.x - src.pos.x), cy = (float) (other.pos.y - src.pos.y), cz = (float) (other.pos.z - src.pos.z);
+        for (int k = 0; k < n; k++) {
+            int a = (src.partStart[i] + k) * 16, b = (other.partStart[j] + k) * 16;
+            for (int m = 0; m < 15; m++) {
+                float camera = m == 12 ? cx : m == 13 ? cy : m == 14 ? cz : 0f;
+                if (Math.abs(other.partPose[b + m] + camera - src.partPose[a + m]) > 1.0e-3f) return false;
+            }
+        }
+        return true;
+    }
+
     /** Whether a pose has all three of its directions: a part scaled to nothing along one is not drawn. */
     private static boolean solid(float[] pose, int part) {
         for (int c = 0; c < 3; c++) {
@@ -2441,7 +2465,7 @@ public final class FrameGenerator {
         return best;
     }
 
-    private final Matrix4f carrierPose = new Matrix4f();
+    private final Matrix4f carrierPose = new Matrix4f(), wholeMotion = new Matrix4f();
 
     // Scratch for putEntities (render thread only), so it allocates nothing per frame.
     private final Matrix4f entSrcViewProj = new Matrix4f(), entDstViewProj = new Matrix4f();

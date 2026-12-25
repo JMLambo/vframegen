@@ -35,7 +35,9 @@ public final class EntityParts {
 
     /** A model starts being drawn for this render state (null: not an entity's). */
     public static void begin(Object state) {
-        if (state instanceof EntityRenderState es) {
+        // (Shader packs draw every mob a second time, for its shadow, from the sun: that is not where it is on screen, and
+        // mobs out of view are drawn there as well.)
+        if (state instanceof EntityRenderState es && !Compat.irisShadowPass()) {
             ownerX = es.x;
             ownerY = es.y;
             ownerZ = es.z;
@@ -49,12 +51,13 @@ public final class EntityParts {
     }
 
     /**
-     * A cube of a model is drawn with this pose; it spans min..max (model units, 1/16 block). The cubes
+     * A cube of a model is drawn with this pose; it fills b (min xyz, max xyz; model units, 1/16 block). The cubes
      * of one model part share its pose: they are one part, with the box around them all. drawn: the cube
      * itself, the same object in every frame. What is drawn a second time in the same place (a glowing or
      * coloured layer over the mob) is the same part.
      */
-    public static void cube(Object drawn, Matrix4f m, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+    public static void cube(Object drawn, Matrix4f m, float[] b) {
+        if (!(b[0] <= b[3])) return; // no sides at all
         if (Double.isNaN(ownerX) || !VFrameGen.config().entityRotation) return;
         int id = System.identityHashCode(drawn);
         int i = last;
@@ -64,12 +67,12 @@ public final class EntityParts {
         }
         if (i >= 0) {
             last = i;
-            box[i * 6] = Math.min(box[i * 6], minX / 16f);
-            box[i * 6 + 1] = Math.min(box[i * 6 + 1], minY / 16f);
-            box[i * 6 + 2] = Math.min(box[i * 6 + 2], minZ / 16f);
-            box[i * 6 + 3] = Math.max(box[i * 6 + 3], maxX / 16f);
-            box[i * 6 + 4] = Math.max(box[i * 6 + 4], maxY / 16f);
-            box[i * 6 + 5] = Math.max(box[i * 6 + 5], maxZ / 16f);
+            box[i * 6] = Math.min(box[i * 6], b[0] / 16f);
+            box[i * 6 + 1] = Math.min(box[i * 6 + 1], b[1] / 16f);
+            box[i * 6 + 2] = Math.min(box[i * 6 + 2], b[2] / 16f);
+            box[i * 6 + 3] = Math.max(box[i * 6 + 3], b[3] / 16f);
+            box[i * 6 + 4] = Math.max(box[i * 6 + 4], b[4] / 16f);
+            box[i * 6 + 5] = Math.max(box[i * 6 + 5], b[5] / 16f);
             return;
         }
         if (count >= MAX) return;
@@ -79,12 +82,12 @@ public final class EntityParts {
         ownerPos[i * 3 + 1] = ownerY;
         ownerPos[i * 3 + 2] = ownerZ;
         m.get(pose, i * 16);
-        box[i * 6] = minX / 16f;
-        box[i * 6 + 1] = minY / 16f;
-        box[i * 6 + 2] = minZ / 16f;
-        box[i * 6 + 3] = maxX / 16f;
-        box[i * 6 + 4] = maxY / 16f;
-        box[i * 6 + 5] = maxZ / 16f;
+        box[i * 6] = b[0] / 16f;
+        box[i * 6 + 1] = b[1] / 16f;
+        box[i * 6 + 2] = b[2] / 16f;
+        box[i * 6 + 3] = b[3] / 16f;
+        box[i * 6 + 4] = b[4] / 16f;
+        box[i * 6 + 5] = b[5] / 16f;
     }
 
     private static boolean sameOwner(int i) {
