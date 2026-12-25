@@ -1598,6 +1598,13 @@ public final class FrameGenerator {
         leftTex = null;
     }
 
+    /** reprojectPass: draw the parts of moving mobs anew, in their in-between pose ("Follow mobs turning"). */
+    private static final int MOB_STEP = 4;
+    /** Off with -Dvframegen.mobs=false, to compare. */
+    static boolean MOBS = !"false".equals(System.getProperty("vframegen.mobs"));
+    private boolean mobsDrawn;
+    private int mobPartsA, mobPartsB;
+
     /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass), in two draws. */
     private void searchPasses(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b,
                               GpuSampler linear, GpuSampler nearest) {
@@ -1610,6 +1617,8 @@ public final class FrameGenerator {
         }
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
+        // Moving mobs, over the world built without them.
+        if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         // Translucent blocks, over the world behind them.
         if (layersOf(a, b) && !debugView) reprojectPass(encoder, target, variant, LAYER_STEP, a, b, linear, nearest);
     }
@@ -1618,17 +1627,17 @@ public final class FrameGenerator {
     private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, int step, FrameSlot a, FrameSlot b,
                                GpuSampler linear, GpuSampler nearest) {
         java.util.function.Supplier<String> name = () -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen";
-        boolean layer = step == LAYER_STEP;
+        boolean layer = step == LAYER_STEP, mob = step == MOB_STEP;
         try (RenderPass pass = step == 0 ? encoder.createRenderPass(name, Passes.color(target), target, Optional.empty())
-                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, layer ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
+                : encoder.createRenderPass(name, Passes.colorDepth(colorFormat), target, Optional.empty(), leftView, layer || mob ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
             if (layer) markLayer(pass, a, b, nearest);
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
             // the game's own OpenGL renderer has).
-            boolean flowTex = b != null && variant != 2 && flow != null && !layer;
+            boolean flowTex = b != null && variant != 2 && flow != null && !layer && !mob;
             boolean mapLayers = mapLayersFit(variant, a, b, flowTex);
-            boolean memory = step != 1 && !layer && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
-            boolean smooth = variant != 2 && !layer;
+            boolean memory = step != 1 && !layer && !mob && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
+            boolean smooth = variant != 2 && !layer && !mob;
             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b)), pass.activeSubpass()));
             if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
             bindSource(pass, "A", a, layer, linear, nearest);
@@ -1646,7 +1655,13 @@ public final class FrameGenerator {
             if (variant == 2) pass.setUniform("Upscaled", upView, nearest);
             pass.setUniform("FrameGen", ubo);
             for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
-            pass.draw(3, 1, 0, 0);
+            if (mob) {
+                // The boxes of the parts in a, then those in b (mobparts.vsh).
+                pass.draw(36 * mobPartsA, 1, 0, 0);
+                pass.draw(36 * mobPartsB, 1, 36 * FrameSlot.MAX_PARTS, 0);
+            } else {
+                pass.draw(3, 1, 0, 0);
+            }
         }
     }
 
@@ -1874,11 +1889,15 @@ public final class FrameGenerator {
             ub.putVec4(countA, countB, a.hasTerrainDepth ? 1f : 0f, (b != null ? b : a).hasTerrainDepth ? 1f : 0f);
             boolean parts = cfg.entityRotation && b != null;
             partsOut = parts ? partsA : null;
+            java.util.Arrays.fill(partsAt, -1);
             partsUsed = 0;
             putEntities(ub, a, b, t, dstViewProjRot, dstPos);
+            mobPartsA = partsUsed;
             partsOut = parts ? partsB : null;
             partsUsed = 0;
             putEntities(ub, b != null ? b : a, b != null ? a : null, 1f - t, dstViewProjRot, dstPos);
+            mobPartsB = partsUsed;
+            mobsDrawn = MOBS && mobPartsA > 0 && mobPartsB > 0 && useDepth && a.hasTerrainDepth && b.hasTerrainDepth;
             partsOut = null;
             flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
             // Not kept up where the pass that searches has no texture slot left to read it.
@@ -2122,6 +2141,15 @@ public final class FrameGenerator {
                         // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole.
                         int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f) : 0;
                         ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : 0f);
+                        if (partsOut == partsA) {
+                            partsAt[i] = parts > 0 ? partsUsed : -1;
+                        } else if (parts > 0 && partsAt[j] >= 0) {
+                            // Row 7 z: the same part in the other real frame's list, counted from 1 (0: not there).
+                            for (int k = 0; k < parts; k++) {
+                                partsB[(partsUsed + k) * 32 + 30] = partsAt[j] + k + 1;
+                                partsA[(partsAt[j] + k) * 32 + 30] = partsUsed + k + 1;
+                            }
+                        }
                         partsUsed += parts;
                     }
                 }
@@ -2167,6 +2195,8 @@ public final class FrameGenerator {
 
     /** Where putEntities writes the parts of the source it is given (8 vec4 per part), and how many it wrote. */
     private float[] partsOut;
+    /** Where the parts of each entity of the first source are in partsA (-1: none), while the second is written. */
+    private final int[] partsAt = new int[FrameSlot.MAX_ENTITIES];
     private int partsUsed;
     private final float[] partsA = new float[FrameSlot.MAX_PARTS * 32], partsB = new float[FrameSlot.MAX_PARTS * 32];
     private final Matrix4f pSrc = new Matrix4f(), pOther = new Matrix4f(), pInv = new Matrix4f(), pRel = new Matrix4f(), pOut = new Matrix4f();
@@ -2984,7 +3014,8 @@ public final class FrameGenerator {
     private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory, boolean layers) {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        boolean mobs = mobsDrawn && step != LAYER_STEP && variant != 2;
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3006,13 +3037,15 @@ public final class FrameGenerator {
             for (String u : PARTS_UNIFORMS) layout.withUniform(u, UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
-                    .withVertexShader("core/screentriangle")
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
                     .withColorTargetState(step == LAYER_STEP
                             ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), ColorTargetState.WRITE_COLOR)
                             : new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
+            if (step == MOB_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
+            else builder.withVertexShader("core/screentriangle");
+            if (mobs) builder.withShaderDefine("MOBS");
             if (step == LAYER_STEP) builder.withShaderDefine("LAYER");
             else if (layers) builder.withShaderDefine("LAYERS");
             if (interpolate) builder.withShaderDefine("INTERPOLATE");
@@ -3024,7 +3057,7 @@ public final class FrameGenerator {
             if (step == 1) builder.withShaderDefine("FIRST");
             // The triangle is drawn at the near end (0): in front of the marked pixels (1), not of the others (0).
             // (LAYER: marked by markLayer.)
-            if (step != 0) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
+            if (step != 0) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : step == MOB_STEP ? CompareOp.GREATER_THAN : CompareOp.LESS_THAN, step == 1 || step == MOB_STEP));
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
             // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
