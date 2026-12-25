@@ -5,9 +5,9 @@
 // no translucent block in reach, and searching for one at every pixel cost as much there as on the blocks. Six vertices
 // a square; the squares to leave out have no area.
 //
-// A block is looked for around where the square was in the source if it were infinitely far away (the turn of the
-// camera), in the squares next to it too: up to SQUARE / 2 pixels for the camera's own movement. If the nearest block
-// moved farther than that, everything is drawn.
+// A block is looked for where the square was in the source if it were infinitely far away (the turn of the camera; near
+// the edges of a wide view that stretches it), and up to REACH pixels around that for the camera's own movement. If the
+// nearest block moved farther than that, the square is drawn.
 
 uniform sampler2D Layer;    // only for its size: that of the picture generated frames are built from
 uniform sampler2D TilesA;   // blocktiles.fsh: 64 x 64 pixels of A each
@@ -58,7 +58,7 @@ layout(std140) uniform FrameGen {
     vec4 LayerB;
 };
 
-const float SQUARE = 64.0;
+const float SQUARE = 64.0, REACH = 32.0;
 
 vec3 projectDirection(vec2 uvDst, mat4 srcViewProjRot) {
     vec2 ndc = uvDst * 2.0 - 1.0;
@@ -89,18 +89,29 @@ bool inReach(vec2 uv, sampler2D tiles, sampler2D coarse, mat4 invViewProj, mat4 
     if (nearest <= 0.0) return false;
     vec3 sky = projectDirection(uv, viewProjRot);
     if (sky.z < 0.5) return true;
+    vec2 low = sky.xy * size, high = low;
+    for (int i = 0; i < 4; i++) {
+        vec3 corner = projectDirection(uv + (vec2(i & 1, i >> 1) - 0.5) * SQUARE / size, viewProjRot);
+        if (corner.z < 0.5) return true;
+        low = min(low, corner.xy * size);
+        high = max(high, corner.xy * size);
+    }
+    // How much larger the square was in the source.
+    float stretch = max(1.0, max(high.x - low.x, high.y - low.y) / SQUARE);
+    if (stretch > 4.0) return true;
     if (flags.w > 0.5) {
         nearest *= nearest;
         nearest *= nearest;
         // (Against where the sky there lands: the output's own turn is in both.)
         vec2 moved = (landing(sky.xy, nearest, invViewProj, dstViewProj) - uv) * size;
-        if (max(abs(moved.x), abs(moved.y)) > SQUARE * 0.4) return true;
+        if (max(abs(moved.x), abs(moved.y)) * stretch > REACH * 0.8) return true;
     }
-    ivec2 at = ivec2(floor(sky.xy * size / SQUARE)), last = textureSize(tiles, 0) - 1;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
-            // (Past the edge of the screen the pixels at the edge are used.)
-            if (texelFetch(tiles, clamp(at + ivec2(x, y), ivec2(0), last), 0).r > 0.0) return true;
+    // (Past the edge of the screen the pixels at the edge are used.)
+    ivec2 last = textureSize(tiles, 0) - 1;
+    ivec2 from = clamp(ivec2(floor((low - REACH) / SQUARE)), ivec2(0), last), to = clamp(ivec2(floor((high + REACH) / SQUARE)), ivec2(0), last);
+    for (int y = from.y; y <= to.y; y++) {
+        for (int x = from.x; x <= to.x; x++) {
+            if (texelFetch(tiles, ivec2(x, y), 0).r > 0.0) return true;
         }
     }
     return false;
@@ -111,7 +122,7 @@ void main() {
     ivec2 squares = textureSize(TilesA, 0);
     int square = gl_VertexIndex / 6, corner = gl_VertexIndex % 6;
     ivec2 at = ivec2(square % squares.x, square / squares.x);
-    vec2 middle = min((vec2(at) + 0.5) * SQUARE / size, 1.0);
+    vec2 middle = (vec2(at) + 0.5) * SQUARE / size;
     bool draw = inReach(middle, TilesA, CoarseA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, size);
 #ifdef INTERPOLATE
     draw = draw || inReach(middle, TilesB, CoarseB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, size);
