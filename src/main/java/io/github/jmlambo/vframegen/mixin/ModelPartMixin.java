@@ -15,8 +15,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Where each part of a mob's model is drawn (EntityParts): the pose it draws a cube with, and the cube's
- * box. Every cube of every model goes through here, whether the game's own ModelPart, Entity Model Features
- * or anything else drew it. Early (low priority), so it runs before Sodium's replacement of the draw.
+ * box. Cubes go through here whether the game's own ModelPart, Entity Model Features or anything else drew them,
+ * except where a mod draws them itself (ModelPartCubesMixin). Early (low priority), so it runs before Sodium's replacement of the draw.
  */
 @Mixin(value = ModelPart.Cube.class, priority = 500)
 public abstract class ModelPartMixin implements CubeBox {

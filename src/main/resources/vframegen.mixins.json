@@ -16,6 +16,7 @@
     "MinecraftAccessor",
     "MinecraftMixin",
     "ModelFeatureRendererMixin",
+    "ModelPartCubesMixin",
     "ModelPartMixin",
     "EmfCubeMixin",
     "NameTagSubmitMixin",
