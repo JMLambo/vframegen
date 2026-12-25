@@ -201,23 +201,32 @@ bool inItemBox(vec3 p, bool fromB) {
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
         if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) return false;
-        if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line
+        if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 3.0) continue; // a mob that stands still, a lyric line
         if (all(greaterThanEqual(p, fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz)) && all(lessThanEqual(p, fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz))) return true;
     }
     return false;
 }
 
+// Set by entityMotion: the point is in the box of a mob known to stand still, and on nothing that moves.
+bool atRest = false;
+
 vec3 entityMotion(vec3 p, bool fromB, float k) {
-    onPart = false;
+    onPart = atRest = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
     int body = -1, whole = -1, best = -1;
+    bool resting = false;
     float bestDepth = 1.0;
     vec4 p1 = vec4(p, 1.0);
     for (int i = 0; i < n; i++) {
-        if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line: GUI, see lyricAt
+        float kind = fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w;
+        if (kind > 5.0) continue; // a lyric line: GUI, see lyricAt
         vec3 lo = fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz;
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
         if (any(lessThan(p, lo)) || any(greaterThan(p, hi))) continue;
+        if (kind > 3.0) {
+            resting = true;
+            continue;
+        }
         // The model part this point is on (a leg, the head...): it moves with that part, which swings
         // about its own joint. Where padded parts overlap (a leg at the hip, two mobs side by side), the one the
         // point is deepest in. Not on any part (between them, or a model drawn some other way): the whole
@@ -255,7 +264,10 @@ vec3 entityMotion(vec3 p, bool fromB, float k) {
     }
     // On none of a mob's parts, but in the box of something without any (a dropped item next to it): that.
     if (whole >= 0) body = whole;
-    if (body < 0) return vec3(0.0);
+    if (body < 0) {
+        atRest = resting;
+        return vec3(0.0);
+    }
     vec4 m = fromB ? EntB[body * 5 + 2] : EntA[body * 5 + 2];
     vec3 pivot = fromB ? EntB[body * 5 + 4].xyz : EntA[body * 5 + 4].xyz;
     vec2 r = p.xz - pivot.xz;
@@ -332,8 +344,9 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // its pixels got a usable vector, so the limb came apart in generated frames (pieces at the old pose,
     // pieces moved, background pulled in). With "Follow mobs turning" on, the pixels a moving mob drew
     // move with its body only (not what is around it in its padded box: water, particles keep their flow):
-    // the limb keeps its pose from the nearer real frame, in one piece.
-    if (Mix.y > 0.5 && byEntity && any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0)))) return vec2(0.0);
+    // the limb keeps its pose from the nearer real frame, in one piece. Nor those of a mob that stands still: the
+    // small errors of its flow left holes in it, with the sky or the ground showing through.
+    if (Mix.y > 0.5 && byEntity && (any(notEqual(entityMotion(pos, fromB, 1.0), vec3(0.0))) || atRest)) return vec2(0.0);
     return r;
 #endif
 }
@@ -928,6 +941,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec2 uvSrc = skyBehind ? uvDst : skyUv;
     bool contested = false;
     vec2 pastAt = vec2(-1.0); // ...and the nearest spot clear of its smoothed edge
+    bool plainSky = false; // that spot is sky: smooth, so the clear one just takes its place
     vec2 besideMob = vec2(0.0); // right next to a mob in this source: the way from it
     w.reason = R_ROTATION;
     if (flags.w > 0.5) {
@@ -1065,7 +1079,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         if (!haveHit) {
             vec2 q = clamp(uvSrc, 0.0, 1.0);
             float dq = texture(depthTex, q).r;
-            if (abs(dq - terrainDepth(q, fromB)) > 1.0e-7) {
+            if (abs(dq - terrainDepth(q, fromB)) > 1.0e-7 && mobAt(q, fromB)) {
                 vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
                 bool found = false;
                 for (float reach = 6.0; reach < 200.0 && !found; reach *= 2.0) {
@@ -1075,7 +1089,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         vec2 way = vec2(cos(turn), sin(turn)) * px, to = q + way * reach;
                         if (offscreen(to)) continue;
                         float d = texture(depthTex, to).r, e = texture(depthTex, q + way * (reach - 4.0)).r;
-                        if (abs(d - terrainDepth(to, fromB)) > 1.0e-7 || abs(e - terrainDepth(q + way * (reach - 4.0), fromB)) > 1.0e-7 || nearLocked(mask, to, flags)) continue;
+                        // (A mob that stands still is scenery as well.)
+                        if ((abs(d - terrainDepth(to, fromB)) > 1.0e-7 && mobAt(to, fromB))
+                                || (abs(e - terrainDepth(q + way * (reach - 4.0), fromB)) > 1.0e-7 && mobAt(q + way * (reach - 4.0), fromB)) || nearLocked(mask, to, flags)) continue;
                         float near = isSky(d) ? -1.0 : nearness(d);
                         if (near >= far) continue;
                         far = near;
@@ -1114,19 +1130,24 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 && !touching
 #endif
             ) {
-                // (Only a mob brighter than what is next to it leaves a line of light there.)
+                // (Only a mob brighter than what is next to it leaves a line of light there. On the sky a dark one shows
+                // as well: there is no shadow of the mob to mistake its line for.)
+                plainSky = isSky(texture(depthTex, clamp(uvSrc, 0.0, 1.0)).r);
                 vec3 brighter = plainWorld(fromB, clamp(mobSpot, 0.0, 1.0)) - plainWorld(fromB, clamp(uvSrc, 0.0, 1.0));
+                if (plainSky) brighter = abs(brighter);
                 if (max(max(brighter.r, brighter.g), brighter.b) < 0.04) besideMob = vec2(0.0);
                 for (int k = 5; k > 1 && besideMob != vec2(0.0); k--) {
                     vec2 to = uvSrc + normalize(besideMob) * float(k) * px;
                     if (offscreen(to) || partAt(to, fromB) != 0 || abs(texture(depthTex, to).r - terrainDepth(to, fromB)) > 1.0e-7 || nearLocked(mask, to, flags)) continue;
                     pastAt = to;
                     vec3 added = plainWorld(fromB, clamp(uvSrc, 0.0, 1.0)) - plainWorld(fromB, to);
+                    if (plainSky) added = abs(added);
                     if (max(max(added.r, added.g), added.b) < 0.03) besideMob = vec2(0.0);
                     break;
                 }
             }
-            w.rim = besideMob != vec2(0.0) && !touching;
+            plainSky = plainSky && besideMob != vec2(0.0) && pastAt.x >= 0.0;
+            w.rim = besideMob != vec2(0.0) && !touching && !plainSky;
             if (touching || w.rim) w.hit = false;
             vec2 half1 = 0.5 / vec2(textureSize(depthTex, 0));
             for (int k = 0; k < 4 && !w.hit && !contested; k++) {
@@ -1215,7 +1236,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     if (besideMob != vec2(0.0)) {
         vec3 past = pastAt.x < 0.0 ? c : moveDarkening(plainWorld(fromB, pastAt), pastAt, uvDst);
         vec3 added = c - past;
-        if (max(max(added.r, added.g), added.b) > 0.1) c = min(c, past);
+        if (plainSky) c = past;
+        else if (max(max(added.r, added.g), added.b) > 0.1) c = min(c, past);
     }
 #endif
 #if !defined(INTERPOLATE) && !defined(SMOOTHEDGES)
