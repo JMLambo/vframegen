@@ -1374,6 +1374,19 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
 // back to where the part was in the source, meets the mob's own surface there, found in the source's depth: that pixel is
 // the one to show. Light, armour and shader packs come along, and a leg is whole however it swings.
 //
+// The point a source pixel shows. False: sky, or off the screen.
+bool surfaceAt(vec2 uv, sampler2D depthTex, mat4 invViewProj, out vec3 point) {
+    point = vec3(0.0);
+    if (offscreen(uv)) return false;
+    float d = texture(depthTex, uv).r;
+    if (isSky(d)) return false;
+    vec2 size = vec2(textureSize(depthTex, 0));
+    vec4 p = invViewProj * vec4((floor(uv * size) + 0.5) / size * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w <= 1.0e-9) return false;
+    point = p.xyz / p.w;
+    return true;
+}
+
 // How far a point is behind (above 0) or in front of what the source shows there.
 bool behind(vec3 q, sampler2D depthTex, mat4 invViewProj, mat4 viewProj, out vec2 uv, out float diff, out vec3 surface) {
     vec4 c = viewProj * vec4(q, 1.0);
@@ -1481,7 +1494,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
     float last = t0, t = t0;
     vec2 uv = vec2(0.0);
     vec3 surface = vec3(0.0);
-    bool found = false;
+    bool found = false, steep = false;
     for (int i = 0; i <= STEPS && !found; i++) {
         t = mix(t0, t1, float(i) / float(STEPS));
         float diff;
@@ -1509,14 +1522,45 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         vec3 q = vec3(dot(b0, at), dot(b1, at), dot(b2, at));
         if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0) continue;
         vec4 clip = dstViewProj * vec4(dot(m0, at), dot(m1, at), dot(m2, at), 1.0);
-        // (Coming closer, a pixel of the source covers more than one here: that much farther off is still it.)
-        float toW = 1.0 / max((viewProjRot * at).w, 1.0e-4);
-        if (clip.w <= 1.0e-4 || length(((clip.xy / clip.w) * 0.5 + 0.5 - uvDst) * Out.x / Params2.zw) > clamp(1.0 / (toW * clip.w), 1.0, 4.0)) continue;
+        if (clip.w <= 1.0e-4) continue;
+        vec2 landed = (clip.xy / clip.w) * 0.5 + 0.5;
+        float err = length((landed - uvDst) * Out.x / Params2.zw);
+        // (Coming closer, that much farther off is still it.)
+        if (err > clamp((viewProjRot * at).w / clip.w, 1.0, 4.0)) {
+            if (err > 12.0) continue;
+            steep = true;
+        } else steep = false;
         if (!drawnByEntity(uv, texture(depthTex, uv).r, fromB) || nearLocked(mask, uv, flags)) continue;
         found = true;
         t = b;
     }
     if (!found) return false;
+    if (steep) {
+        // Coming closer, or turning towards the camera, a pixel of the source covers more than one here. It is still
+        // this one, when the ray meets the flat side it is on within that pixel.
+        vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+        vec3 sx = vec3(0.0), sy = vec3(0.0);
+        float bestX = 1.0e9, bestY = 1.0e9;
+        for (int k = 0; k < 4; k++) {
+            float way = (k & 1) == 0 ? 1.0 : -1.0;
+            vec3 there;
+            if (!surfaceAt(uv + (k < 2 ? vec2(way * px.x, 0.0) : vec2(0.0, way * px.y)), depthTex, invViewProj, there)) continue;
+            vec4 a1 = vec4(there, 1.0);
+            if (max(max(abs(dot(b0, a1)), abs(dot(b1, a1))), abs(dot(b2, a1))) > 1.0) continue;
+            vec3 to = (there - surface) * way;
+            float size = dot(to, to);
+            if (k < 2 && size < bestX) { bestX = size; sx = to; }
+            if (k >= 2 && size < bestY) { bestY = size; sy = to; }
+        }
+        vec3 n = cross(sx, sy);
+        float slope = dot(n, v);
+        if (bestX > 1.0e8 || bestY > 1.0e8 || abs(slope) < 1.0e-12) return false;
+        float hit = dot(n, surface - e) / slope;
+        vec4 there = viewProjRot * vec4(e + v * hit, 1.0);
+        if (there.w <= 1.0e-4) return false;
+        vec2 from = ((there.xy / there.w) * 0.5 + 0.5 - uv) / px;
+        if (max(abs(from.x), abs(from.y)) > 1.6) return false;
+    }
     far = boxFar * t;
     vec4 still = viewProjRot * vec4(mix(eye, boxPoint, t), 1.0);
     if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.02) return false;
