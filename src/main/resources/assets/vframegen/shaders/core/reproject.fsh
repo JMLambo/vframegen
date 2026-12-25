@@ -123,7 +123,14 @@ uniform sampler2D PicB;
 uniform sampler2D Upscaled;
 #endif
 
+#ifdef MOB
+layout(location = 0) in vec3 boxPoint;     // on the box of a mob's part, where it is in the output (mobparts.vsh)
+layout(location = 1) flat in vec3 eye;     // the output camera; both relative to the source's camera
+layout(location = 2) flat in int boxPart;  // the part, 256 and up: of B
+layout(location = 3) flat in vec3 otherEye; // the output camera, relative to the other source's
+#else
 layout(location = 0) in vec2 texCoord;
+#endif
 layout(location = 0) out vec4 fragColor;
 
 const int R_GUI = 1, R_HAND = 2, R_LOCKED = 3, R_HIT = 4, R_FILL = 5, R_PAST_HAND = 6, R_ROTATION = 7, R_OFFSCREEN = 8;
@@ -176,47 +183,52 @@ bool onPart = false;
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     onPart = false;
     int n = int(fromB ? EntCount.y : EntCount.x);
+    int body = -1, whole = -1, best = -1;
+    float bestDepth = 1.0;
+    vec4 p1 = vec4(p, 1.0);
     for (int i = 0; i < n; i++) {
         if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 5.0) continue; // a lyric line: GUI, see lyricAt
         vec3 lo = fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz;
         vec3 hi = fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz;
-        if (all(greaterThanEqual(p, lo)) && all(lessThanEqual(p, hi))) {
-            vec4 m = fromB ? EntB[i * 5 + 2] : EntA[i * 5 + 2];
-            vec4 pv = fromB ? EntB[i * 5 + 4] : EntA[i * 5 + 4];
-            vec3 pivot = pv.xyz;
-            // The model part this point is on (a leg, the head...): it moves with that part, which swings
-            // about its own joint. Where padded parts overlap (a leg at the hip), the one the point is
-            // deepest in. Not on any part (between them, or a model drawn some other way): the whole
-            // body's motion below.
-            if (pv.w > 0.5) {
-                int first = int(pv.w) / 256, count = int(pv.w) - first * 256;
-                vec4 p1 = vec4(p, 1.0);
-                int best = -1;
-                float bestDepth = 1.0;
-                for (int pk = first; pk < first + count; pk++) {
-                    vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
-                    float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
-                    if (depth <= bestDepth) {
-                        best = pk;
-                        bestDepth = depth;
-                    }
-                }
-                if (best >= 0) {
-                    vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
-                    onPart = true;
-                    // k scales the step linearly here (only the flow check uses k != 1).
-                    return (moved - p) * k;
-                }
-            }
-            vec2 r = p.xz - pivot.xz;
-            // k scales the step (1: to the output frame; 1 / frac: the whole step to the other
-            // frame), the angle as well as the translation (a turn is not linear in its angle).
-            float c = cos(m.w * k), s = sin(m.w * k);
-            vec2 turned = vec2(r.x * c - r.y * s, r.x * s + r.y * c);
-            return m.xyz * k + vec3(turned.x - r.x, 0.0, turned.y - r.y);
+        if (any(lessThan(p, lo)) || any(greaterThan(p, hi))) continue;
+        // The model part this point is on (a leg, the head...): it moves with that part, which swings
+        // about its own joint. Where padded parts overlap (a leg at the hip, two mobs side by side), the one the
+        // point is deepest in. Not on any part (between them, or a model drawn some other way): the whole
+        // body's motion below.
+        float pw = fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w;
+        if (pw < 0.5) {
+            if (whole < 0) whole = i;
+            continue;
         }
+        if (body < 0) body = i;
+        int first = int(pw) / 256, count = int(pw) - first * 256;
+        for (int pk = first; pk < first + count; pk++) {
+            vec3 q = vec3(dot(partRow(fromB, pk, 0), p1), dot(partRow(fromB, pk, 1), p1), dot(partRow(fromB, pk, 2), p1));
+            float depth = max(max(abs(q.x), abs(q.y)), abs(q.z));
+            if (depth <= bestDepth) {
+                best = pk;
+                bestDepth = depth;
+            }
+        }
+        if (bestDepth < 0.97) break; // well inside this mob: no need to ask the others
     }
-    return vec3(0.0);
+    if (best >= 0) {
+        vec3 moved = vec3(dot(partRow(fromB, best, 3), p1), dot(partRow(fromB, best, 4), p1), dot(partRow(fromB, best, 5), p1));
+        onPart = true;
+        // k scales the step linearly here (only the flow check uses k != 1).
+        return (moved - p) * k;
+    }
+    // On none of a mob's parts, but in the box of something without any (a dropped item next to it): that.
+    if (whole >= 0) body = whole;
+    if (body < 0) return vec3(0.0);
+    vec4 m = fromB ? EntB[body * 5 + 2] : EntA[body * 5 + 2];
+    vec3 pivot = fromB ? EntB[body * 5 + 4].xyz : EntA[body * 5 + 4].xyz;
+    vec2 r = p.xz - pivot.xz;
+    // k scales the step (1: to the output frame; 1 / frac: the whole step to the other
+    // frame), the angle as well as the translation (a turn is not linear in its angle).
+    float c = cos(m.w * k), s = sin(m.w * k);
+    vec2 turned = vec2(r.x * c - r.y * s, r.x * s + r.y * c);
+    return m.xyz * k + vec3(turned.x - r.x, 0.0, turned.y - r.y);
 }
 
 // Whether an entity drew this source pixel: the depth there changed when entities were drawn
@@ -292,18 +304,33 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
 }
 #endif
 
+// Set by landingSpot: what moved the pixel, besides the camera.
+bool byMotion = false, byPart = false, byFlow = false; // an entity's own motion, one of its parts, optical flow
+
+// Whether an entity drew the pixel a search would start from.
+bool seedOn(sampler2D depthTex, vec2 uv, bool fromB) {
+    uv = clamp(uv, 0.0, 1.0);
+    return drawnByEntity(uv, texture(depthTex, uv).r, fromB);
+}
+
 // Where a source pixel lands in the output. z is 0 when it lands behind the output camera (or the
 // depth unprojects to nothing): never a match.
-vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
+vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, bool byEntity, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
     float ndcZ = Params2.y > 0.5 ? depth : depth * 2.0 - 1.0;
     vec4 p = invViewProj * vec4(uvSrc * 2.0 - 1.0, ndcZ, 1.0);
     if (abs(p.w) < 1.0e-12) return vec3(-1.0, -1.0, 0.0);
     vec3 pos = p.xyz / p.w;
-    bool byEntity = drawnByEntity(uvSrc, depth, fromB);
+    byMotion = byPart = byFlow = false;
 #ifdef INTERPOLATE
     vec2 residual = flowResidual(depthTex, uvSrc, pos, byEntity, fromB);
+    byFlow = residual != vec2(0.0);
 #endif
-    if (byEntity) pos += entityMotion(pos, fromB, 1.0);
+    if (byEntity) {
+        vec3 motion = entityMotion(pos, fromB, 1.0);
+        byMotion = any(notEqual(motion, vec3(0.0)));
+        byPart = byMotion && onPart;
+        pos += motion;
+    }
     vec4 clip = dstViewProj * vec4(pos, 1.0);
     if (clip.w <= 1.0e-6) return vec3(-1.0, -1.0, 0.0);
     vec2 landed = (clip.xy / clip.w) * 0.5 + 0.5;
@@ -312,6 +339,36 @@ vec3 landingSpot(sampler2D depthTex, vec2 uvSrc, float depth, mat4 invViewProj, 
 #endif
     return vec3(landed, 1.0);
 }
+
+#ifdef MOBS
+float terrainDepth(vec2 uv, bool fromB) {
+#ifdef INTERPOLATE
+    if (fromB) return texture(TerrainB, uv).r;
+#endif
+    return texture(TerrainA, uv).r;
+}
+
+// Whether the point a source pixel shows is on a part of a mob.
+bool mobAt(vec2 uv, float d, mat4 invViewProj, bool fromB) {
+    // (The depth is that of the middle of its pixel: on a surface seen edge-on, a point beside it is off the part.)
+#ifdef INTERPOLATE
+    vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+#else
+    vec2 size = vec2(textureSize(DepthA, 0));
+#endif
+    uv = (floor(uv * size) + 0.5) / size;
+    vec4 p = invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (abs(p.w) < 1.0e-12) return false;
+    entityMotion(p.xyz / p.w, fromB, 1.0);
+    return onPart;
+}
+
+// Whether this source pixel is on a mob that is drawn anew (MOB): the rest of the picture is built without it, from
+// what is behind it.
+bool onMob(vec2 uv, float d, mat4 invViewProj, bool fromB) {
+    return !isSky(d) && drawnByEntity(uv, d, fromB) && mobAt(uv, d, invViewProj, fromB);
+}
+#endif
 
 // Held item, from the mask built once per real frame (lockmask.fsh).
 bool nearLocked(sampler2D mask, vec2 uv, vec4 flags) {
@@ -825,15 +882,36 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // Extra starting points: where a moving entity whose output rectangle covers this pixel
         // came from. Without them, an entity that moved farther than its own width is never found
         // (both other searches start on the background it left).
+#ifdef MOBS
+        uint seeds = 0u; // a bit an entity (an array of places took a tenth of the whole pass)
+        int seedOf = -1;
+#else
         vec2 seeds[8];
+#endif
         int seedCount = 0;
+        bool nearMob = false; // where a mob is in the output, or was in this source
         int ents = int(fromB ? EntCount.y : EntCount.x);
         for (int e = 0; e < ents && seedCount < 8; e++) {
-            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
             vec4 rect = fromB ? EntB[e * 5 + 3] : EntA[e * 5 + 3];
-            if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
+#ifdef MOBS
             vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+            vec2 past = max(rect.xy - uvDst, uvDst - rect.zw);
+            if (any(greaterThan(past, abs(motion) * 1.5 + 6.0 * Params2.zw))) continue;
+            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
+            nearMob = true;
+            if (max(past.x, past.y) > 0.0) continue;
+#else
+            if (uvDst.x < rect.x || uvDst.y < rect.y || uvDst.x > rect.z || uvDst.y > rect.w) continue;
+            if ((fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w) > 5.0) continue; // a lyric line
+            vec2 motion = vec2(fromB ? EntB[e * 5].w : EntA[e * 5].w, fromB ? EntB[e * 5 + 1].w : EntA[e * 5 + 1].w);
+#endif
+#ifdef MOBS
+            seeds |= 1u << uint(e);
+            seedCount++;
+#else
             seeds[seedCount++] = uvDst - motion;
+#endif
+#ifndef MOBS
             // A limb that swung away from the body: also from where each part whose moved rectangle covers
             // this pixel came from, when it moved differently from the body (by more than a pixel).
             float pw = fromB ? EntB[e * 5 + 4].w : EntA[e * 5 + 4].w;
@@ -846,21 +924,47 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     if (any(greaterThan(abs((pm - motion) / Params2.zw), vec2(1.0)))) seeds[seedCount++] = uvDst - pm;
                 }
             }
+#endif
         }
         for (int chain = skyBehind ? 1 : 0; chain < 2 + seedCount; chain++) {
+#ifdef MOBS
+            // (An entity's seed is of use on that entity, or while nothing was found.)
+            vec2 uv = chain == 0 ? skyUv : uvDst;
+            if (chain > 1) {
+                do seedOf++; while (seedOf < 31 && (seeds & (1u << uint(seedOf))) == 0u);
+                uv = uvDst - vec2(fromB ? EntB[seedOf * 5].w : EntA[seedOf * 5].w, fromB ? EntB[seedOf * 5 + 1].w : EntA[seedOf * 5 + 1].w);
+                if (haveHit && !seedOn(depthTex, uv, fromB)) continue;
+            }
+#else
             vec2 uv = chain == 0 ? skyUv : chain == 1 ? uvDst : seeds[chain - 2];
+#endif
             for (int i = 0; i < 6; i++) {
                 vec2 uvc = clamp(uv, 0.0, 1.0);
                 float d = texture(depthTex, uvc).r;
+#ifdef MOBS
+                // Behind a mob: the search goes on over the ground there, but its colour is not in this source.
+                float ground = terrainDepth(uvc, fromB);
+                bool drawn = abs(ground - d) > 1.0e-7;
+                bool mob = drawn && !isSky(d) && mobAt(uvc, d, invViewProj, fromB);
+                if (mob) {
+                    d = ground;
+                    drawn = false;
+                }
+#else
+                const bool mob = false;
+                bool drawn = drawnByEntity(uvc, d, fromB);
+#endif
                 bool sky = isSky(d);
-                vec3 spot = sky ? vec3(uvDst + (uvc - skyUv), 1.0) : landingSpot(depthTex, uvc, d, invViewProj, dstViewProj, fromB);
+                vec3 spot = sky ? vec3(uvDst + (uvc - skyUv), 1.0) : landingSpot(depthTex, uvc, d, drawn, invViewProj, dstViewProj, fromB);
                 if (spot.z < 0.5) break; // behind the output camera: this chain can't go on
                 vec2 landed = spot.xy;
                 float errPx = length((landed - uvDst) * screen);
                 float near = sky ? -1.0 : nearness(d);
                 vec2 cand = sky ? skyUv : uvc;
                 if (sky && skyBehind) break; // not a usable sample
-                if (errPx < 1.0) {
+                if (mob) {
+                    // (No match, and nothing to fill from.)
+                } else if (errPx < 1.0) {
                     // Matches at different depths: an edge, whatever order they were found in.
                     minHitNear = min(minHitNear, near);
                     maxHitNear = max(maxHitNear, near);
@@ -868,6 +972,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         bestHit = cand;
                         bestHitNear = near;
                         haveHit = true;
+                        w.flowed = !sky && byFlow;
+                        w.entity = !sky && byMotion;
+                        w.part = !sky && byPart;
                     }
                 } else if (!haveMiss || near < bestMissNear) {
                     bestMiss = cand;
@@ -881,23 +988,30 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             }
         }
         uvSrc = haveHit ? bestHit : bestMiss;
-        if (haveHit) {
-            float d = texture(depthTex, clamp(uvSrc, 0.0, 1.0)).r;
-            if (!isSky(d)) {
-                float ndcZ = Params2.y > 0.5 ? d : d * 2.0 - 1.0;
-                vec4 p = invViewProj * vec4(uvSrc * 2.0 - 1.0, ndcZ, 1.0);
-#ifdef INTERPOLATE
-                w.flowed = abs(p.w) > 1.0e-12 && flowResidual(depthTex, clamp(uvSrc, 0.0, 1.0), p.xyz / p.w,
-                        drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB), fromB) != vec2(0.0);
-#endif
-                onPart = false;
-                w.entity = abs(p.w) > 1.0e-12 && drawnByEntity(clamp(uvSrc, 0.0, 1.0), d, fromB) && any(notEqual(entityMotion(p.xyz / p.w, fromB, 1.0), vec3(0.0)));
-                w.part = w.entity && onPart;
-            }
-        }
         w.near = haveHit ? bestHitNear : bestMissNear;
         contested = !haveHit || maxHitNear - minHitNear > 1.0e-4;
+#ifdef MOBS
+        // Next to a mob, what is behind it has some of the mob's colour (smoothed edges, and a filtered read): an outline
+        // of the mob stayed on the ground where it had been. The other frame is better there, if it has the spot.
+        // (Not for an entity without parts, a dropped item: next to it is itself.)
+        if (haveHit && nearMob && abs(texture(depthTex, clamp(uvSrc, 0.0, 1.0)).r - terrainDepth(clamp(uvSrc, 0.0, 1.0), fromB)) <= 1.0e-7) {
+            vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+            for (int k = 0; k < 4 && w.hit; k++) {
+                vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -px.x : px.x, k < 2 ? -px.y : px.y), 0.0, 1.0);
+                if (abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7) w.hit = false;
+            }
+            vec2 half1 = 0.5 / vec2(textureSize(depthTex, 0));
+            for (int k = 0; k < 4 && !w.hit && !contested; k++) {
+                vec2 at = clamp(uvSrc + vec2((k & 1) == 0 ? -half1.x : half1.x, k < 2 ? -half1.y : half1.y), 0.0, 1.0);
+                contested = abs(texture(depthTex, at).r - terrainDepth(at, fromB)) > 1.0e-7;
+            }
+        }
+#endif
+#ifdef MOBS
+        w.hit = w.hit && haveHit;
+#else
         w.hit = haveHit;
+#endif
         w.reason = haveHit ? R_HIT : R_FILL;
     }
     if ((offscreen(skyUv) && offscreen(uvSrc)) || (skyBehind && w.reason == R_ROTATION)) {
@@ -1255,7 +1369,262 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
 #endif
 #endif
 
-#ifdef LAYER
+#ifdef MOB
+// A mob's part, drawn anew: its box where the part is in the output (mobparts.vsh). The view ray through the box, taken
+// back to where the part was in the source, meets the mob's own surface there, found in the source's depth: that pixel is
+// the one to show. Light, armour and shader packs come along, and a leg is whole however it swings.
+//
+// The point a source pixel shows. False: sky, or off the screen.
+bool surfaceAt(vec2 uv, sampler2D depthTex, mat4 invViewProj, out vec3 point) {
+    point = vec3(0.0);
+    if (offscreen(uv)) return false;
+    float d = texture(depthTex, uv).r;
+    if (isSky(d)) return false;
+    vec2 size = vec2(textureSize(depthTex, 0));
+    vec4 p = invViewProj * vec4((floor(uv * size) + 0.5) / size * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w <= 1.0e-9) return false;
+    point = p.xyz / p.w;
+    return true;
+}
+
+// How far a point is behind (above 0) or in front of what the source shows there.
+bool behind(vec3 q, sampler2D depthTex, mat4 invViewProj, mat4 viewProj, out vec2 uv, out float diff, out vec3 surface) {
+    vec4 c = viewProj * vec4(q, 1.0);
+    if (c.w <= 1.0e-4) return false;
+    uv = (c.xy / c.w) * 0.5 + 0.5;
+    if (offscreen(uv)) return false;
+    float d = texture(depthTex, uv).r;
+    diff = -1.0e6;
+    surface = vec3(1.0e6);
+    if (isSky(d)) return true;
+    vec2 size = vec2(textureSize(depthTex, 0));
+    vec4 p = invViewProj * vec4((floor(uv * size) + 0.5) / size * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w <= 1.0e-9) return true;
+    surface = p.xyz / p.w;
+    diff = c.w - 1.0 / p.w;
+    return true;
+}
+
+// How far away what is not a mob is at output pixel uvDst, as far as this source knows (a post the mob walks behind).
+// uv: where to start looking, the place in the source of a still point as far away as the mob.
+float sceneryAt(vec2 uvDst, vec2 uv, sampler2D depthTex, mat4 invViewProj, mat4 dstViewProj, bool fromB) {
+    float nearest = 1.0e6;
+    for (int i = 0; i < 3; i++) {
+        vec2 uvc = clamp(uv, 0.0, 1.0);
+        float d = texture(depthTex, uvc).r;
+        if (onMob(uvc, d, invViewProj, fromB)) d = terrainDepth(uvc, fromB);
+        if (isSky(d)) break;
+        vec4 p = invViewProj * vec4(uvc * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        if (p.w <= 1.0e-9) break;
+        vec3 pos = p.xyz / p.w;
+        if (drawnByEntity(uvc, d, fromB)) pos += entityMotion(pos, fromB, 1.0);
+        vec4 clip = dstViewProj * vec4(pos, 1.0);
+        if (clip.w <= 1.0e-4) break;
+        vec2 landed = (clip.xy / clip.w) * 0.5 + 0.5;
+        float err = length((landed - uvDst) * Out.x / Params2.zw);
+        if (err < 1.0) nearest = min(nearest, clip.w);
+        if (err < 0.5) break;
+        uv += uvDst - landed;
+    }
+    return nearest;
+}
+
+// Whether a point of a part (where it is in the output, relative to the camera of the source with that part) was hidden in
+// this source, or off its screen. Where it was in plain sight, this source knows better whether the part is there: both
+// frames' outlines together made mobs a pixel wider.
+bool hiddenIn(vec3 q, float margin, int pk, sampler2D depthTex, sampler2D mask, mat4 invViewProj, mat4 viewProj, vec4 flags, bool fromB) {
+    vec4 m0 = partRow(fromB, pk, 3), m1 = partRow(fromB, pk, 4), m2 = partRow(fromB, pk, 5);
+    q -= vec3(m0.w, m1.w, m2.w);
+    vec2 uv;
+    float diff;
+    vec3 surface;
+    if (!behind(q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz, depthTex, invViewProj, viewProj, uv, diff, surface)) return true;
+    if (diff > margin || nearLocked(mask, uv, flags)) return true;
+    // Right at the edge of what hid it, or of the screen, neither frame was sure, and a thin gap stayed open: hidden there as well.
+    vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+    if (offscreen(uv - px) || offscreen(uv + px)) return true;
+    for (int k = 0; k < 4; k++) {
+        vec2 at = clamp(uv + vec2((k & 1) == 0 ? -px.x : px.x, k < 2 ? -px.y : px.y), 0.0, 1.0);
+        float d = texture(depthTex, at).r;
+        if (isSky(d)) continue;
+        vec4 p = invViewProj * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        vec4 here = viewProj * vec4(q.x * m0.xyz + q.y * m1.xyz + q.z * m2.xyz, 1.0);
+        if (p.w > 1.0e-9 && here.w - 1.0 / p.w > max(margin, 0.0) + 0.1) return true;
+    }
+    return false;
+}
+
+// The ray through this pixel in the source, the part's motion (a turn and a step) undone: from e along v (1: this point of
+// the box), in the box from t0 to t1. False: not to be drawn from this side of the box.
+bool boxRay(bool fromB, int pk, out vec3 e, out vec3 v, out float t0, out float t1) {
+    vec4 b0 = partRow(fromB, pk, 0), b1 = partRow(fromB, pk, 1), b2 = partRow(fromB, pk, 2);
+    vec4 m0 = partRow(fromB, pk, 3), m1 = partRow(fromB, pk, 4), m2 = partRow(fromB, pk, 5);
+    e = eye - vec3(m0.w, m1.w, m2.w);
+    v = boxPoint - eye;
+    e = e.x * m0.xyz + e.y * m1.xyz + e.z * m2.xyz;
+    v = v.x * m0.xyz + v.y * m1.xyz + v.z * m2.xyz;
+    vec3 o = vec3(dot(b0.xyz, e) + b0.w, dot(b1.xyz, e) + b1.w, dot(b2.xyz, e) + b2.w);
+    vec3 s = vec3(dot(b0.xyz, v), dot(b1.xyz, v), dot(b2.xyz, v));
+    s = mix(s, vec3(1.0e-7), lessThan(abs(s), vec3(1.0e-7)));
+    vec3 ta = (-1.0 - o) / s, tb = (1.0 - o) / s;
+    vec3 lo = min(ta, tb), hi = max(ta, tb);
+    t0 = max(max(max(lo.x, lo.y), lo.z), 1.0e-3);
+    t1 = min(min(hi.x, hi.y), hi.z);
+    // Each pixel once: from the far side of the box (the near one is missing with the camera inside it).
+    return t1 > t0 && t0 + t1 <= 2.0;
+}
+
+bool hiddenInMain(bool useB, int twin, vec3 q, float margin) {
+    return useB ? hiddenIn(q, margin, twin, DepthB, MaskB, BInvViewProj, BViewProjRot, BFlags, true)
+                : hiddenIn(q, margin, twin, DepthA, MaskA, AInvViewProj, AViewProjRot, AFlags, false);
+}
+
+// The part at this output pixel, from the source it was recorded in. far: its distance. False: not seen there.
+bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand,
+             mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB, out vec3 color, out float far) {
+    color = vec3(0.0);
+    far = 0.0;
+    vec4 b0 = partRow(fromB, pk, 0), b1 = partRow(fromB, pk, 1), b2 = partRow(fromB, pk, 2);
+    vec4 m0 = partRow(fromB, pk, 3), m1 = partRow(fromB, pk, 4), m2 = partRow(fromB, pk, 5);
+    vec3 e, v;
+    float t0, t1;
+    if (!boxRay(fromB, pk, e, v, t0, t1)) return false;
+    const int STEPS = 3;
+    bool before = false;
+    float last = t0, t = t0;
+    vec2 uv = vec2(0.0);
+    vec3 surface = vec3(0.0);
+    bool found = false, steep = false;
+    for (int i = 0; i <= STEPS && !found; i++) {
+        t = mix(t0, t1, float(i) / float(STEPS));
+        float diff;
+        if (!behind(e + v * t, depthTex, invViewProj, viewProjRot, uv, diff, surface)) {
+            before = false;
+            continue;
+        }
+        if (diff < 0.0) {
+            before = true;
+            last = t;
+            continue;
+        }
+        if (!before) continue; // still behind something nearer
+        before = false;
+        float a = last, b = t;
+        for (int j = 0; j < 4; j++) {
+            float mid = (a + b) * 0.5;
+            if (behind(e + v * mid, depthTex, invViewProj, viewProjRot, uv, diff, surface) && diff >= 0.0) b = mid;
+            else a = mid;
+        }
+        if (!behind(e + v * b, depthTex, invViewProj, viewProjRot, uv, diff, surface)) continue;
+        // What is there has to be this part (in its box), and to come out at this pixel. (Passing behind the edge of a
+        // nearer leg is a crossing as well, but not of a surface.)
+        vec4 at = vec4(surface, 1.0);
+        vec3 q = vec3(dot(b0, at), dot(b1, at), dot(b2, at));
+        if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0) continue;
+        vec4 clip = dstViewProj * vec4(dot(m0, at), dot(m1, at), dot(m2, at), 1.0);
+        if (clip.w <= 1.0e-4) continue;
+        vec2 landed = (clip.xy / clip.w) * 0.5 + 0.5;
+        float err = length((landed - uvDst) * Out.x / Params2.zw);
+        // (Coming closer, that much farther off is still it.)
+        if (err > clamp((viewProjRot * at).w / clip.w, 1.0, 4.0)) {
+            if (err > 12.0) continue;
+            steep = true;
+        } else steep = false;
+        if (!drawnByEntity(uv, texture(depthTex, uv).r, fromB) || nearLocked(mask, uv, flags)) continue;
+        found = true;
+        t = b;
+    }
+    if (!found) return false;
+    if (steep) {
+        // Coming closer, or turning towards the camera, a pixel of the source covers more than one here. It is still
+        // this one, when the ray meets the flat side it is on within that pixel.
+        vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+        vec3 sx = vec3(0.0), sy = vec3(0.0);
+        float bestX = 1.0e9, bestY = 1.0e9;
+        for (int k = 0; k < 4; k++) {
+            float way = (k & 1) == 0 ? 1.0 : -1.0;
+            vec3 there;
+            if (!surfaceAt(uv + (k < 2 ? vec2(way * px.x, 0.0) : vec2(0.0, way * px.y)), depthTex, invViewProj, there)) continue;
+            vec4 a1 = vec4(there, 1.0);
+            if (max(max(abs(dot(b0, a1)), abs(dot(b1, a1))), abs(dot(b2, a1))) > 1.0) continue;
+            vec3 to = (there - surface) * way;
+            float size = dot(to, to);
+            if (k < 2 && size < bestX) { bestX = size; sx = to; }
+            if (k >= 2 && size < bestY) { bestY = size; sy = to; }
+        }
+        vec3 n = cross(sx, sy);
+        float slope = dot(n, v);
+        if (bestX > 1.0e8 || bestY > 1.0e8 || abs(slope) < 1.0e-12) return false;
+        float hit = dot(n, surface - e) / slope;
+        vec4 there = viewProjRot * vec4(e + v * hit, 1.0);
+        if (there.w <= 1.0e-4) return false;
+        vec2 from = ((there.xy / there.w) * 0.5 + 0.5 - uv) / px;
+        if (max(abs(from.x), abs(from.y)) > 1.6) return false;
+    }
+    far = boxFar * t;
+    vec4 still = viewProjRot * vec4(mix(eye, boxPoint, t), 1.0);
+    if (still.w > 1.0e-4 && sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, depthTex, invViewProj, dstViewProj, fromB) < far - 0.02) return false;
+
+    // Filtered only where all of it is this part: at its edge, what is behind it would come along.
+    vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+    for (int k = 0; k < 4; k++) {
+        vec2 near = uv + vec2((k & 1) == 0 ? -0.5 : 0.5, k < 2 ? -0.5 : 0.5) * px;
+        float d = texture(depthTex, clamp(near, 0.0, 1.0)).r;
+        vec4 p = invViewProj * vec4(near * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        if (isSky(d) || p.w <= 1.0e-9 || distance(p.xyz / p.w, surface) > 0.15 || !drawnByEntity(near, d, fromB)) {
+            uv = (floor(uv / px) + 0.5) * px;
+            break;
+        }
+    }
+    color = sceneColor(world, noHand, mask, uv, flags);
+    if (Params.z > 0.0) {
+        vec3 blur = sceneColor(world, noHand, mask, uv + vec2(px.x, 0.0), flags)
+                  + sceneColor(world, noHand, mask, uv - vec2(px.x, 0.0), flags)
+                  + sceneColor(world, noHand, mask, uv + vec2(0.0, px.y), flags)
+                  + sceneColor(world, noHand, mask, uv - vec2(0.0, px.y), flags);
+        color = colourClamp(color + (color - blur * 0.25) * Params.z);
+    }
+    color = moveDarkening(color, uv, uvDst);
+    return true;
+}
+
+void main() {
+    bool fromB = boxPart >= 256;
+    int pk = boxPart & 255;
+    vec4 clip = (fromB ? BDstViewProj : ADstViewProj) * vec4(boxPoint, 1.0);
+    vec2 uvDst = (clip.xy / clip.w) * 0.5 + 0.5;
+    // The other frame only adds what the one nearer in time could not see.
+    bool useB = Mix.x >= 0.5;
+    int twin = fromB == useB ? -1 : int(partRow(fromB, pk, 7).z) - 1; // the same part there
+    if (twin >= 0) {
+        // In plain sight there right from where the ray enters the box: no need to look for the surface.
+        vec3 e, v;
+        float t0, t1;
+        if (!boxRay(fromB, pk, e, v, t0, t1) || !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * t0, -0.1)) discard;
+    }
+    vec3 color;
+    float far;
+    bool seen = fromB
+            ? mobFrom(pk, uvDst, clip.w, WorldB, DepthB, MaskB, NoHandB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, color, far)
+            : mobFrom(pk, uvDst, clip.w, WorldA, DepthA, MaskA, NoHandA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, color, far);
+    if (!seen) discard;
+    if (twin >= 0 && !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * (far / clip.w), 0.03)) discard;
+    if (twin >= 0) {
+        // What is in front of it, the main frame may know better: this one had the mob there.
+        vec4 still = (useB ? BViewProjRot : AViewProjRot) * vec4(otherEye + (boxPoint - eye) * (far / clip.w), 1.0);
+        if (still.w > 1.0e-4 && (useB ? sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, DepthB, BInvViewProj, BDstViewProj, true)
+                                      : sceneryAt(uvDst, (still.xy / still.w) * 0.5 + 0.5, DepthA, AInvViewProj, ADstViewProj, false)) < far - 0.02) discard;
+    }
+    // The GUI and the held item stay, from the frame that decides those.
+    if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
+    if (Params.w > 0.5) color = debugColor(color, fromB ? R_FLOW : R_MEMORY);
+    else if (Params.y > 0.5) color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
+    fragColor = vec4(color, 1.0);
+    // The nearest part shows. The same spot from both frames: the one nearer in time.
+    // (0.7 and up: in front of the world, see worldtriangle.vsh.)
+    gl_FragDepth = 0.7 + 0.3 / (1.0 + far + (fromB == useB ? 0.0 : 0.04));
+}
+#elif defined(LAYER)
 // The translucent blocks of a real frame (splitlayers.fsh), bound in place of the world without the held item, and
 // the depth with them in it, in place of the opaque world's. Drawn over the finished generated frame.
 //
@@ -1361,7 +1730,10 @@ void main() {
 void main() {
     vec2 uvDst = texCoord;
 #ifdef FIRST
+#ifndef MOBS
     gl_FragDepth = 0.0; // done; 1: marked
+#endif
+    // (MOBS: the depth is the triangle's own where done, so that what is under a mob is skipped; marked: left as it was.)
 #endif
 #ifdef COMPOSITE
     // GUI or held item in the frame that decides those (the one nearer in time): from it, at full
@@ -1445,9 +1817,13 @@ void main() {
     float oe = 0.0;
 #ifdef FIRST
     if (e > 0.0 || (fixedSpot && !pFixed && !pClean)) {
+#ifdef MOBS
+        discard;
+#else
         gl_FragDepth = 1.0;
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
+#endif
     }
 #else
     if (e > 0.0) {
