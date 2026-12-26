@@ -1137,6 +1137,15 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 besideMob -= way;
                 mobSpot = at + way * 0.5 * px;
             }
+            // Where the mob did not shift against the scenery, that colour is where it belongs.
+            if (besideMob != vec2(0.0)) {
+                vec3 landed = landingSpot(depthTex, clamp(mobSpot, 0.0, 1.0), texture(depthTex, clamp(mobSpot, 0.0, 1.0)).r, true, invViewProj, dstViewProj, fromB);
+                vec2 apart = (landed.xy - clamp(mobSpot, 0.0, 1.0) - uvDst + uvSrc) / px;
+                if (landed.z > 0.5 && dot(apart, apart) < 0.5) {
+                    besideMob = vec2(0.0);
+                    touching = false;
+                }
+            }
             if (besideMob != vec2(0.0)
 #ifdef FIRST
                 && !touching
@@ -1155,6 +1164,15 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     vec3 added = plainWorld(fromB, clamp(uvSrc, 0.0, 1.0)) - plainWorld(fromB, to);
                     if (plainSky) added = abs(added);
                     if (max(max(added.r, added.g), added.b) < 0.03) besideMob = vec2(0.0);
+                    // Scenery with detail of its own (a roof, a village far off) is not the mob's colour: that lies between
+                    // the mob's and the scenery's, and further out it is the same scenery still. (The first is not asked for on the sky: a
+                    // shader pack's coloured fringe is neither.)
+                    vec2 to2 = to + normalize(besideMob + vec2(1.0e-6)) * 3.0 * px;
+                    vec3 behind = plainWorld(fromB, to), here = plainWorld(fromB, clamp(uvSrc, 0.0, 1.0)) - behind;
+                    vec3 mob = plainWorld(fromB, clamp(mobSpot, 0.0, 1.0)) - behind;
+                    float much = dot(here, mob) / max(dot(mob, mob), 1.0e-4);
+                    if ((!plainSky && length(here - mob * much) > 0.6 * length(here)) || (!offscreen(to2) && partAt(to2, fromB) == 0
+                            && distance(plainWorld(fromB, to2), behind) > (plainSky ? 0.8 : 0.5) * length(here))) besideMob = vec2(0.0);
                     break;
                 }
             }
