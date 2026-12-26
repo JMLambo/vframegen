@@ -160,6 +160,8 @@ struct Warp {
     bool flowed;   // optical flow moved the match (motion depth could not see)
     vec2 uv;       // where in the source it was found, before stepping past the held item (may be off screen)
     bool tainted;  // read from next to the held item, moved: a shader pack's blur of the item came along
+    bool hasBg;    // hidden behind a near surface that moved over it: the background where that surface ends...
+    vec3 bg;       // ...and its colour (main() uses it when the other frame has nothing better)
 };
 
 bool isSky(float d) {
@@ -905,6 +907,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.part = false;
     w.flowed = false;
     w.tainted = false;
+    w.hasBg = false;
+    w.bg = vec3(0.0);
     w.uv = uvDst;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
@@ -954,6 +958,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec2 pastAt = vec2(-1.0); // ...and the nearest spot clear of its smoothed edge
     bool plainSky = false; // that spot is sky: smooth, so the clear one just takes its place
     vec2 besideMob = vec2(0.0); // right next to a mob in this source: the way from it
+    vec2 bgUv = vec2(-1.0); // where the background behind a near surface that moved over this spot is
     w.reason = R_ROTATION;
     if (flags.w > 0.5) {
         // Two searches: from the rotation-only answer and from "nothing moved". Every step is a
@@ -967,6 +972,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         vec2 bestMiss = skyBehind ? uvDst : skyUv;
         float bestMissNear = 0.0;
         bool haveMiss = false;
+        vec2 firstMiss = vec2(0.0); // the way the first near surface that missed has to move to land here
         // Extra starting points: where a moving entity whose output rectangle covers this pixel
         // came from. Without them, an entity that moved farther than its own width is never found
         // (both other searches start on the background it left).
@@ -1071,6 +1077,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         w.part = !sky && byPart;
                     }
                 } else if (!haveMiss || near < bestMissNear) {
+                    if (!sky && firstMiss == vec2(0.0)) firstMiss = uvDst - landed;
                     bestMiss = cand;
                     bestMissNear = near;
                     haveMiss = true;
@@ -1113,6 +1120,38 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             }
         }
 #endif
+#endif
+#ifndef FIRST
+        // Hidden behind a near surface here (a block that moved over it), and the search did not come out on the
+        // other side: the background is where that surface ends, the way it has to move to land here. Its
+        // colour, not the block's, is what is revealed. (Not found within a few dozen pixels: no edge, a slope.)
+        if (!haveHit && firstMiss != vec2(0.0) && length(firstMiss / (1.0 / vec2(textureSize(depthTex, 0)))) < 32.0) {
+            vec2 q = clamp(uvSrc, 0.0, 1.0);
+            float dq = texture(depthTex, q).r;
+            if (!isSky(dq)) {
+                float nq = nearness(dq);
+                vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+                vec2 way = normalize(firstMiss / px);
+                // (As far as the surface moved over it, and no more.)
+                float reach = length(firstMiss / px) + 2.0;
+                for (int k = 1; k <= 24; k++) {
+                    vec2 to = q + way * float(k * 2) * px;
+                    if (float(k * 2) > reach) break;
+                    if (offscreen(to)) break;
+                    float d = texture(depthTex, to).r;
+#ifdef MOBS
+                    if (abs(d - terrainDepth(to, fromB)) > 1.0e-7 && mobAt(to, fromB)) break;
+#endif
+                    if (isSky(d) || nearness(d) < nq * 0.5) {
+                        // A few pixels out, past the blurred edge (and clear of the block's other side).
+                        vec2 out2 = to + way * 6.0 * px;
+                        float d2 = texture(depthTex, clamp(out2, 0.0, 1.0)).r;
+                        if (!offscreen(out2) && (isSky(d2) || nearness(d2) < nq * 0.5)) bgUv = out2;
+                        break;
+                    }
+                }
+            }
+        }
 #endif
         contested = !haveHit || maxHitNear - minHitNear > 1.0e-4;
 #ifdef MOBS
@@ -1252,6 +1291,56 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         vec2 size = 1.0 / Params2.zw;
         uv = (floor(uv * size) + 0.5) / size;
     }
+    // Sky next to a block edge carries some of the block's colour (a filtered or blurred edge). The sky rotates
+    // with the camera, the block does not, so that colour landed in a thin line a few pixels away from where the
+    // block really is. Take the sky from a little further out, where it is clean.
+    if (matched && isSky(texture(depthTex, uv).r)) {
+        vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
+        vec2 push = vec2(0.0);
+        vec2 edgeAt = uv;
+        int edgeR = 9;
+        for (int k = 0; k < 8; k++) {
+            float turn = 0.7854 * float(k);
+            vec2 way = vec2(cos(turn), sin(turn));
+            for (int r = 1; r <= 3; r++) {
+                vec2 at = clamp(uv + way * float(r * 2) * px, 0.0, 1.0);
+                if (!isSky(texture(depthTex, at).r)) {
+                    push -= way * (4.0 - float(r));
+                    if (r < edgeR) {
+                        edgeR = r;
+                        edgeAt = at;
+                    }
+                    break;
+                }
+            }
+        }
+        // Only when the block moved against the sky (it is nearer, so it shifts differently): next to its own
+        // edge, where the sky does not shift against it, the block's colour is right.
+        if (push != vec2(0.0)) {
+            vec3 landed = landingSpot(depthTex, edgeAt, texture(depthTex, edgeAt).r, false, invViewProj, dstViewProj, fromB);
+            if (landed.z > 0.5 && length((landed.xy - uvDst - (edgeAt - uv)) * (Out.x / Params2.zw)) < 10.0) push = vec2(0.0);
+        }
+        if (push != vec2(0.0)) {
+            vec2 way = normalize(push);
+            for (int k = 2; k <= 5; k++) {
+                vec2 to = uv + way * float(k * 2) * px;
+                if (offscreen(to)) break;
+                bool clean = true;
+                for (int j = 0; j < 4 && clean; j++) {
+                    vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
+                    side = j < 2 ? side : side.yx;
+                    clean = isSky(texture(depthTex, clamp(to + side * 5.0 * px, 0.0, 1.0)).r);
+                }
+                if (clean) {
+                    // (Only when the edge colour shows: otherwise the sky was right where it is.)
+                    vec3 edgeColour = sceneColor(world, noHand, mask, uv, flags), skyColour = sceneColor(world, noHand, mask, to, flags);
+                    vec3 off = abs(edgeColour - skyColour);
+                    if (max(off.r, max(off.g, off.b)) > 0.12) uv = to;
+                    break;
+                }
+            }
+        }
+    }
     vec3 c = sceneColor(world, noHand, mask, uv, flags);
     if (Params.z > 0.0) {
         vec2 px = Params2.zw;
@@ -1285,6 +1374,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
 #endif
     w.color = c;
+    if (bgUv.x >= 0.0) {
+        w.hasBg = true;
+        w.bg = moveDarkening(sceneColor(world, noHand, mask, bgUv, flags), bgUv, uvDst);
+    }
     return w;
 }
 
@@ -2378,6 +2471,7 @@ void main() {
     float e = fixedSpot ? 0.0 : pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
     bool wantMemory = fixedSpot && !pFixed && !pClean && !p.rim && p.rest < 1.0;
     bool missing = false, oOk = false, have = false, oKeep = false;
+    bool oSeesNear = false; // the other frame has a near surface at the spot it found for this pixel (not sky, not off screen)
     vec3 made = color, other = color;
     int madeReason = reason, otherReason = reason;
     float oe = 0.0;
@@ -2394,6 +2488,7 @@ void main() {
 #else
     if (e > 0.0) {
         Warp o = useB ? warpA(uvDst) : warpB(uvDst);
+        oSeesNear = !offscreen(o.uv) && !isSky(texture(useB ? DepthA : DepthB, clamp(o.uv, 0.0, 1.0)).r);
         other = made = o.color;
         otherReason = madeReason = o.reason;
         // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
@@ -2477,7 +2572,9 @@ void main() {
             } else {
                 // Neither: fill from the main frame. Next to the held item (the search stepped past
                 // it) the unwarped world is steadier than the fill.
-                color = p.reason == R_PAST_HAND ? p.still : p.color;
+                // (The background behind a surface that moved over it, unless the other frame has a surface there: then
+                // the surface goes on, and this frame's own guess is the better one.)
+                color = p.reason == R_PAST_HAND ? p.still : p.hasBg && !oSeesNear ? p.bg : p.color;
             }
             under = color;
             if (pClean || oe > 0.0) madeUp = reason;
