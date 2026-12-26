@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fewer thin lines next to block edges**: when you moved or turned fast, a block's edge could leave a thin, slightly coloured line in the sky a few steps away from it. The sky now ignores the block's edge colour.
+- **Less block colour where the background shows**: when a block moved over a spot, the extra frames could fill the gap with the block's colour instead of what was really behind it. They now use the background.
 - **No more "shield" around mobs far away**: with something detailed behind a mob, like the houses of a village, the extra frames could show a flickering, see-through ring around it. The background next to mobs now stays as it is.
 
 ## 1.0.0-beta.17.1
