@@ -3079,7 +3079,7 @@ public final class FrameGenerator {
         CommandEncoder encoder = device.createCommandEncoder();
         float reach = shaderPack && nearLock ? Math.max(4f, height * PACK_REACH) : 0f;
         int tile = Math.max(MASK_TILE, 2 * (int) Math.ceil(reach));
-        boolean tiles = nearLock || ownBodyLock(c);
+        boolean tiles = handBuffer || nearLock || ownBodyLock(c);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer data = Std140Builder.onStack(stack, MASK_UBO_SIZE)
                     .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, depthAt(c.proj, LOCKED_DISTANCE, zeroToOne), ownBodyLock(c) ? 1f : 0f)

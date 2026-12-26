@@ -531,7 +531,7 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     return texture(noHand, uv).rgb;
 #endif
     bool behindHand = false;
-    if (flags.x > 0.5) {
+    if (flags.x > 0.5 && texture(mask, uv).g > 0.1) { // (0.25 and up within 2 px of the hand, see lockmask.fsh)
         // Within a pixel of the hand too (the whole 3x3 around uv): a filtered World read there
         // would pick up its edge. Two pixels with the Catmull-Rom read below (Out.z), which
         // reaches that far.
@@ -901,6 +901,9 @@ void guiPixel(vec2 uvDst, bool fromB, sampler2D finalTex, out vec2 guiUv, out ve
 #endif
 }
 
+// Set by main(): what is hidden need not be guessed, the other frame has it.
+bool noGuess = false;
+
 Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand, sampler2D finalTex,
           mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB) {
     Warp w;
@@ -1194,7 +1197,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // Hidden behind a near surface here (a block that moved over it), and the search did not come out on the
         // other side: the background is where that surface ends, the way it has to move to land here. Its
         // colour, not the block's, is what is revealed. (Not found within as far as it moved: no edge, a slope.)
-        if (!haveHit && firstMiss != vec2(0.0) && length(firstMiss / (1.0 / vec2(textureSize(depthTex, 0)))) < 400.0) {
+        if (!haveHit && !noGuess && firstMiss != vec2(0.0) && length(firstMiss / (1.0 / vec2(textureSize(depthTex, 0)))) < 400.0) {
             vec2 q = clamp(uvSrc, 0.0, 1.0);
             float dq = texture(depthTex, q).r;
             if (!isSky(dq)) {
@@ -2537,10 +2540,43 @@ void main() {
     // use it): a fill where the main frame found nothing.
     float t = Mix.x;
     bool useB = t >= 0.5;
-    Warp p = useB ? warpB(uvDst) : warpA(uvDst);
-    bool pFixed = isFixed(p.reason);
+#if defined(SMOOTHEDGES) && defined(FIRST)
+    // (Not asked here: it only matters for a spot that is left to the second pass, which asks.)
+    const bool oFixed = false;
+#else
     bool oFixed = useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)
                        : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true);
+#endif
+#if defined(SMOOTHEDGES) && !defined(FIRST)
+    // Most of what is left for this pass is not in the main frame at all (past its side of the screen). So the other
+    // frame first: where what it found is outside the main frame, that one need not be searched again.
+    Warp o, p;
+    bool outside = false;
+    if (!oFixed) {
+        o = useB ? warpA(uvDst) : warpB(uvDst);
+        noGuess = o.hit && !o.tainted && !o.entity;
+        if (noGuess && !(useB ? nearLocked(MaskB, uvDst, BFlags) : nearLocked(MaskA, uvDst, AFlags))) {
+            vec2 at = clamp(o.uv, 0.0, 1.0);
+            float d = useB ? texture(DepthA, at).r : texture(DepthB, at).r;
+            if (isSky(d)) outside = offscreen(turnedTo(uvDst, useB));
+            else {
+                vec4 clip = (useB ? AInvViewProj : BInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+                clip = (useB ? AToB : BToA) * vec4(clip.xyz / clip.w, 1.0);
+                outside = clip.w <= 1.0e-6 || offscreen((clip.xy / clip.w) * 0.5 + 0.5);
+            }
+        }
+    }
+    if (outside) {
+        p = o;
+        p.uv = vec2(-1.0);
+        p.hit = p.rim = p.entity = p.part = p.flowed = p.tainted = p.hasBg = false;
+        p.reason = R_OFFSCREEN;
+        p.rest = p.smear = 0.0;
+    } else p = useB ? warpB(uvDst) : warpA(uvDst);
+#else
+    Warp p = useB ? warpB(uvDst) : warpA(uvDst);
+#endif
+    bool pFixed = isFixed(p.reason);
     bool pClean = p.hit && !p.tainted;
     color = p.color;
     reason = p.reason;
@@ -2557,7 +2593,7 @@ void main() {
     int madeReason = reason, otherReason = reason;
     float oe = 0.0;
 #ifdef FIRST
-    if (e > 0.0 || (fixedSpot && !pFixed && !pClean)) {
+    if (e > 0.0) {
 #ifdef MOBS
         discard;
 #else
@@ -2568,7 +2604,6 @@ void main() {
     }
 #else
     if (e > 0.0) {
-        Warp o = useB ? warpA(uvDst) : warpB(uvDst);
         oSeesNear = !offscreen(o.uv) && !isSky(useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r);
         oHidden = o.hasBg;
         other = made = o.color;
