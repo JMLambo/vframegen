@@ -58,6 +58,8 @@ final class FrameSlot {
     final float[] entityVel = new float[MAX_ENTITIES * 3];
     /** Body rotation (yaw, degrees) the model is drawn with. */
     final float[] entityYaw = new float[MAX_ENTITIES];
+    /** Whether it is a mob or a player (a dropped item turns and floats where it lies). */
+    final boolean[] entityLiving = new boolean[MAX_ENTITIES];
     /**
      * The parts of each entity's model as drawn in this frame (EntityParts): entity i has parts
      * partStart[i] .. partStart[i] + partCount[i] - 1 (0 when none were recorded). Per part its pose
