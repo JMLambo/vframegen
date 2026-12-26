@@ -165,6 +165,7 @@ struct Warp {
     vec2 uv;       // where in the source it was found, before stepping past the held item (may be off screen)
     bool tainted;  // read from next to the held item, moved: a shader pack's blur of the item came along
     bool hasBg;    // hidden behind a near surface that moved over it: the background where that surface ends...
+    bool bgOff;    // ...or that is off the screen
     vec3 bg;       // ...and its colour (main() uses it when the other frame has nothing better)
 };
 
@@ -914,7 +915,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.part = false;
     w.flowed = false;
     w.tainted = false;
-    w.hasBg = false;
+    w.hasBg = w.bgOff = false;
     w.bg = vec3(0.0);
     w.uv = uvDst;
 
@@ -1210,7 +1211,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 for (int k = 1; k <= 24; k++) {
                     vec2 to = q + way * float(k) * stride * px;
                     if (float(k) * stride > reach + 0.5) break;
-                    if (offscreen(to)) break;
+                    if (offscreen(to)) {
+                        w.bgOff = true;
+                        break;
+                    }
                     float d = texture(depthTex, to).r;
 #ifdef MOBS
                     if (abs(d - terrainDepth(to, fromB)) > 1.0e-7 && mobAt(to, fromB)) break;
@@ -2569,7 +2573,7 @@ void main() {
     if (outside) {
         p = o;
         p.uv = vec2(-1.0);
-        p.hit = p.rim = p.entity = p.part = p.flowed = p.tainted = p.hasBg = false;
+        p.hit = p.rim = p.entity = p.part = p.flowed = p.tainted = p.hasBg = p.bgOff = false;
         p.reason = R_OFFSCREEN;
         p.rest = p.smear = 0.0;
     } else p = useB ? warpB(uvDst) : warpA(uvDst);
@@ -2587,6 +2591,7 @@ void main() {
     float e = fixedSpot ? 0.0 : pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
     bool wantMemory = fixedSpot && !pFixed && !pClean && !p.rim && p.rest < 1.0;
     bool missing = false, oOk = false, have = false, oKeep = false;
+    bool oFar = false; // the other frame's guess is something much farther away than this one's
     bool oHidden = false; // ...and it is hidden there as well, behind something that moved over it
     bool oSeesNear = false; // the other frame has a near surface at the spot it found for this pixel (not sky, not off screen)
     vec3 made = color, other = color;
@@ -2604,8 +2609,11 @@ void main() {
     }
 #else
     if (e > 0.0) {
-        oSeesNear = !offscreen(o.uv) && !isSky(useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r);
+        float od = useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r;
+        oSeesNear = !offscreen(o.uv) && !isSky(od);
         oHidden = o.hasBg;
+        // Neither has the spot. Something right beside the camera hid it here, and what the other frame has is far behind that.
+        oFar = o.reason == R_FILL && !o.entity && !offscreen(o.uv) && nearness(od) < 0.4 * p.near;
         other = made = o.color;
         otherReason = madeReason = o.reason;
         // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
@@ -2691,7 +2699,9 @@ void main() {
                 // it) the unwarped world is steadier than the fill.
                 // (The background behind a surface that moved over it, unless the other frame has a surface there: then
                 // the surface goes on, and this frame's own guess is the better one.)
-                color = p.reason == R_PAST_HAND ? p.still : p.hasBg && (!oSeesNear || oHidden) ? p.bg : p.color;
+                // (Where that surface goes on past the side of the screen there is no background to take: the other frame's guess.)
+                color = p.reason == R_PAST_HAND ? p.still : p.hasBg && (!oSeesNear || oHidden) ? p.bg
+                      : oFar && (p.bgOff || p.hasBg) ? other : p.color;
             }
             under = color;
             if (pClean || oe > 0.0) madeUp = reason;
