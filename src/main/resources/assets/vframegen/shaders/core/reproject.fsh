@@ -2492,7 +2492,7 @@ void main() {
 #else
     if (e > 0.0) {
         Warp o = useB ? warpA(uvDst) : warpB(uvDst);
-        oSeesNear = !offscreen(o.uv) && !isSky(texture(useB ? DepthA : DepthB, clamp(o.uv, 0.0, 1.0)).r);
+        oSeesNear = !offscreen(o.uv) && !isSky(useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r);
         other = made = o.color;
         otherReason = madeReason = o.reason;
         // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
