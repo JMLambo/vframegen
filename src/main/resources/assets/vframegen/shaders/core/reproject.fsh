@@ -2100,7 +2100,8 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             break;
         }
     }
-    bool outline = inward != vec2(0.0) && next == 0 && exact;
+    // (Found by the search as well: from further in, those pixels were a row of dark dots along the soft edge.)
+    bool outline = inward != vec2(0.0) && next == 0 && (exact || (own && centre.x >= 0.0));
     if (outline) {
         // Next to scenery: just as the source has it, smooth or blurred. What it is mixed with next to the mob comes along
         // (MOBEDGE), and so do the pixels whose middle is beside the part.
