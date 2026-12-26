@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.17.1
 
 This small update cleans up how mobs look while you walk around them. You can see it with and without a shader pack.
 
@@ -9,6 +9,8 @@ This small update cleans up how mobs look while you walk around them. You can se
 - **Background blur stays with the mob**: shader packs with depth of field leave a soft, slightly coloured edge around mobs. In the extra frames that edge could slide off the mob when you moved the camera. It now moves along with the mob.
 - **No more faint outline against the sky**: dark mobs could leave a thin shadow of themselves on the sky next to them. That's gone.
 - **Waypoint names and lyrics move smoothly near mobs again**: in beta.17, names from Xaero's Minimap and lines from Kangetsu Lyrics could go back to jumping between real frames whenever a moving mob was nearby.
+
+Good to know: drawing mobs this cleanly takes a little more graphics power than in beta.17 when mobs are near. If you'd rather have the extra speed, you can turn off "Follow mobs turning" in the settings.
 
 ## 1.0.0-beta.17
 
