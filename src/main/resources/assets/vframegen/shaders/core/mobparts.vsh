@@ -125,4 +125,8 @@ void main() {
     boxMiddle = inverse(toBox) * -vec3(b0.w, b1.w, b2.w);
     boxSize = 1.0 - 0.02 * vec3(length(b0.xyz), length(b1.xyz), length(b2.xyz));
     gl_Position = toClip * vec4(boxPoint, 1.0);
+#ifdef MOBEDGE
+    // Only from the frame nearer in time, unless it does not have the part.
+    if (fromB != (Mix.x >= 0.5) && partRow(fromB, pk, 7).z > 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
 }

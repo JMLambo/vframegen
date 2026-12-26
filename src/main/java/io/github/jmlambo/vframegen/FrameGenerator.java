@@ -2076,11 +2076,9 @@ public final class FrameGenerator {
         int n = 0;
         Matrix4f srcViewProj = entSrcViewProj;
         Matrix4f dstViewProj = entDstViewProj;
-        if (ub != null) {
-            srcViewProj.set(src.proj).mul(src.viewRot);
-            dstViewProj.set(dstViewProjRot).translate(
-                    (float) (src.pos.x - dstPos.x), (float) (src.pos.y - dstPos.y), (float) (src.pos.z - dstPos.z));
-        }
+        srcViewProj.set(src.proj).mul(src.viewRot);
+        dstViewProj.set(dstViewProjRot).translate(
+                (float) (src.pos.x - dstPos.x), (float) (src.pos.y - dstPos.y), (float) (src.pos.z - dstPos.z));
         if (other != null) {
             // Those without model parts first: the shader has to know of a dropped item before the leg it lies against.
             // Then mobs that move, then mobs that stand still, and last the lines of lyrics and waypoint labels (lyricAt
@@ -2115,6 +2113,9 @@ public final class FrameGenerator {
                 boolean rests = still && (mob || !besideMob(src, i));
                 if ((rests && round != 2) || moved2 > 64.0) continue; // still, or teleported
                 if (!lyric && rests != (round == 2)) continue;
+                // All of it behind the camera, then and now: not in the picture. (With no rectangle on the screen, the shader
+                // took every pixel to be next to it.)
+                if (!lyric && allBehind(src, i, dx, dy, dz, srcViewProj, dstViewProj)) continue;
                 if (round == 2 && !(mob && redrawnAtRest(src, other, i))) {
                     // Known to stand still: optical flow has nothing to add, and its small errors left holes in the mob.
                     if (ub != null) putResting(ub, src, i);
@@ -2254,6 +2255,22 @@ public final class FrameGenerator {
             }
         }
         return n;
+    }
+
+    /** Whether an entity is behind the camera with all of its model, both in its own real frame and in the generated one. */
+    private boolean allBehind(FrameSlot src, int i, double dx, double dy, double dz, Matrix4f srcViewProj, Matrix4f dstViewProj) {
+        float x = (float) (src.entityPos[i * 3] - src.pos.x), y = (float) (src.entityPos[i * 3 + 1] - src.pos.y), z = (float) (src.entityPos[i * 3 + 2] - src.pos.z);
+        // As far as it reaches from its position, whichever way it is turned, and its whole step (and some more).
+        float[] box = src.entityBox, parts = src.partBounds;
+        float rx = Math.max(Math.abs(box[i * 6]), Math.abs(box[i * 6 + 3])), ry = Math.max(Math.abs(box[i * 6 + 1]), Math.abs(box[i * 6 + 4]));
+        float rz = Math.max(Math.abs(box[i * 6 + 2]), Math.abs(box[i * 6 + 5]));
+        if (src.partCount[i] > 0) {
+            rx = Math.max(rx, Math.max(Math.abs(parts[i * 6] - x), Math.abs(parts[i * 6 + 3] - x)));
+            ry = Math.max(ry, Math.max(Math.abs(parts[i * 6 + 1] - y), Math.abs(parts[i * 6 + 4] - y)));
+            rz = Math.max(rz, Math.max(Math.abs(parts[i * 6 + 2] - z), Math.abs(parts[i * 6 + 5] - z)));
+        }
+        float reach = (float) (Math.sqrt(rx * rx + ry * ry + rz * rz) + Math.sqrt(dx * dx + dy * dy + dz * dz)) + 0.5f;
+        return srcViewProj.transform(entCs.set(x, y, z, 1f)).w < -reach && dstViewProj.transform(entCd.set(x, y, z, 1f)).w < -reach;
     }
 
     /**
