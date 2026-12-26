@@ -414,7 +414,16 @@ int partAt(vec2 uv, bool fromB) {
 }
 
 bool mobAt(vec2 uv, bool fromB) {
-    return partAt(uv, fromB) > 0;
+    // (Marks are 1 to 120, and 129 to 248 on the held item: 0 and 255 are the mask's own.)
+#ifdef INTERPOLATE
+    vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    uv = (floor(uv * size) + 0.5) / size;
+    float m = fromB ? textureLod(MaskB, uv, 0.0).r : textureLod(MaskA, uv, 0.0).r;
+#else
+    vec2 size = vec2(textureSize(DepthA, 0));
+    float m = textureLod(MaskA, (floor(uv * size) + 0.5) / size, 0.0).r;
+#endif
+    return m > 0.002 && m < 0.998;
 }
 
 // Whether this source pixel is on a mob that is drawn anew (MOB): the rest of the picture is built without it, from
@@ -1119,7 +1128,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 vec2 way = k < 4 ? vec2((k & 1) == 0 ? -1.0 : 1.0, (k & 2) == 0 ? -1.0 : 1.0)
                                  : (k & 2) == 0 ? vec2((k & 1) == 0 ? -4.0 : 4.0, 0.0) : vec2(0.0, (k & 1) == 0 ? -4.0 : 4.0);
                 vec2 at = clamp(uvSrc + way * px, 0.0, 1.0);
-                if (abs(texture(depthTex, at).r - terrainDepth(at, fromB)) <= 1.0e-7) continue;
+                // (Further off, the marks do: one read, not two.)
+                if (k < 4 ? abs(texture(depthTex, at).r - terrainDepth(at, fromB)) <= 1.0e-7 : partAt(at, fromB) == 0) continue;
                 if (k < 4) touching = true;
 #ifdef FIRST
                 if (touching) break; // (left to the second pass)
@@ -1867,6 +1877,8 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         if (front != 0 && front != id && surfaceAt(at, depthTex, invViewProj, surface) && length(surface) < length(e + v * into)) {
             vec3 q = vec3(dot(b0, vec4(surface, 1.0)), dot(b1, vec4(surface, 1.0)), dot(b2, vec4(surface, 1.0)));
             if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0) {
+                // (The frame nearer in time did this already, for a part it has.)
+                if (fromB != (Mix.x >= 0.5) && partRow(fromB, pk, 7).z > 0.5) return false;
                 c = viewProjRot * vec4(boxMiddle, 1.0);
                 vec2 way = (c.xy / c.w) * 0.5 + 0.5 - at, in2 = normalize(way / px + 1.0e-4) * 2.0 * px;
                 for (int k = 1; k <= 8 && c.w > 1.0e-4; k++) {
@@ -2124,6 +2136,11 @@ void main() {
         vec3 e, v;
         float t0, t1;
         if (!boxRay(fromB, pk, e, v, t0, t1) || !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * t0, -0.1)) discard;
+        // Nor where the box as the model has it is met right on the part, as that frame shows it: that is most of them.
+        vec3 s = mix(boxDir, vec3(1.0e-7), lessThan(abs(boxDir), vec3(1.0e-7)));
+        vec3 lo = min((-boxSize - boxEye) / s, (boxSize - boxEye) / s), hi = max((-boxSize - boxEye) / s, (boxSize - boxEye) / s);
+        float into = max(max(lo.x, lo.y), lo.z);
+        if (into > 0.0 && into <= min(min(hi.x, hi.y), hi.z) && !hiddenInMain(useB, twin, otherEye + (boxPoint - eye) * into, 0.03)) discard;
     }
     int cover = covered(rayX, rayY, middle);
     vec3 toward = cover > 0 && cover < 8 ? rayX * middle.x + rayY * middle.y : vec3(0.0);
