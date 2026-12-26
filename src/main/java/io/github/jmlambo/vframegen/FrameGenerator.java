@@ -1602,6 +1602,8 @@ public final class FrameGenerator {
     private static final int MOB_STEP = 4;
     /** Before that, once for every two real frames: mark the pixels of those mobs in them (markMobs). */
     private static final int MARK_STEP = 5;
+    /** After the world: the mobs' edges, smooth, over what is behind them (MOBEDGE). */
+    private static final int EDGE_STEP = 6;
     /** Off with -Dvframegen.mobs=false, to compare. */
     static boolean MOBS = !"false".equals(System.getProperty("vframegen.mobs"));
     private boolean mobsDrawn;
@@ -1676,6 +1678,7 @@ public final class FrameGenerator {
         if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
+        if (mobsDrawn) reprojectPass(encoder, target, variant, EDGE_STEP, a, b, linear, nearest);
         // Translucent blocks, over the world behind them.
         if (layersOf(a, b) && !debugView) reprojectPass(encoder, target, variant, LAYER_STEP, a, b, linear, nearest);
     }
@@ -1684,9 +1687,9 @@ public final class FrameGenerator {
     private void reprojectPass(CommandEncoder encoder, GpuTextureView target, int variant, int step, FrameSlot a, FrameSlot b,
                                GpuSampler linear, GpuSampler nearest) {
         java.util.function.Supplier<String> name = () -> variant == 1 ? "VFrameGen (render scale)" : variant == 2 ? "VFrameGen (full-resolution GUI)" : "VFrameGen";
-        boolean layer = step == LAYER_STEP, mob = step == MOB_STEP;
+        boolean layer = step == LAYER_STEP, edge = step == EDGE_STEP, mob = step == MOB_STEP || edge;
         try (RenderPass pass = step == 0 ? encoder.createRenderPass(name, target, Optional.empty())
-                : encoder.createRenderPass(name, target, Optional.empty(), leftView, layer || mob ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
+                : encoder.createRenderPass(name, target, Optional.empty(), leftView, layer || (mob && !edge) ? OptionalDouble.of(0.0) : OptionalDouble.empty())) {
             if (layer) markLayer(pass, a, b, nearest);
             // The flow textures only where they are used: the full-resolution pass after a render-scale frame
             // never reads them, and without a flow they would only be placeholders (2 of the 12 slots
@@ -1984,9 +1987,11 @@ public final class FrameGenerator {
             encoder.writeToBuffer(ubo.slice(), data);
             // The parts (only the ones in use carry meaning; the rest are never read).
             for (int k = 0; k < 4; k++) {
+                int inBlock = Math.min((k < 2 ? mobPartsA : mobPartsB) - (k & 1) * PARTS_BLOCK_PARTS, PARTS_BLOCK_PARTS);
+                if (inBlock <= 0) continue;
                 partsData.clear();
-                partsData.asFloatBuffer().put(k < 2 ? partsA : partsB, (k & 1) * PARTS_BLOCK_PARTS * 32, PARTS_BLOCK_PARTS * 32);
-                encoder.writeToBuffer(partsUbo[k].slice(), partsData);
+                partsData.asFloatBuffer().put(k < 2 ? partsA : partsB, (k & 1) * PARTS_BLOCK_PARTS * 32, inBlock * 32);
+                encoder.writeToBuffer(partsUbo[k].slice(0, inBlock * 128L), partsData.limit(inBlock * 128));
             }
         }
 
@@ -2071,16 +2076,18 @@ public final class FrameGenerator {
         int n = 0;
         Matrix4f srcViewProj = entSrcViewProj;
         Matrix4f dstViewProj = entDstViewProj;
-        if (ub != null) {
-            srcViewProj.set(src.proj).mul(src.viewRot);
-            dstViewProj.set(dstViewProjRot).translate(
-                    (float) (src.pos.x - dstPos.x), (float) (src.pos.y - dstPos.y), (float) (src.pos.z - dstPos.z));
-        }
+        srcViewProj.set(src.proj).mul(src.viewRot);
+        dstViewProj.set(dstViewProjRot).translate(
+                (float) (src.pos.x - dstPos.x), (float) (src.pos.y - dstPos.y), (float) (src.pos.z - dstPos.z));
         if (other != null) {
             // Those without model parts first: the shader has to know of a dropped item before the leg it lies against.
-            for (int at = 0; at < src.entityCount * 2 && n < FrameSlot.MAX_ENTITIES; at++) {
-                int i = at % src.entityCount;
-                if ((src.partCount[i] > 0) != (at >= src.entityCount)) continue;
+            // Then mobs that move, then mobs that stand still, and last the lines of lyrics and waypoint labels (lyricAt
+            // looks at the last one to know whether there are any).
+            boolean restingMobs = VFrameGen.config().entityRotation && src.hasTerrainDepth;
+            for (int at = 0; at < src.entityCount * 4 && n < FrameSlot.MAX_ENTITIES; at++) {
+                int i = at % src.entityCount, round = at / src.entityCount;
+                boolean mob = src.partCount[i] > 0;
+                if (src.entityIds[i] < 0 ? round != 3 : round != (mob ? 1 : 0) && (round != 2 || !restingMobs || !src.entityLiving[i])) continue;
                 int j = indexOf(other, src.entityIds[i]);
                 if (j < 0) continue;
                 double dx = other.entityPos[j * 3] - src.entityPos[i * 3];
@@ -2102,7 +2109,19 @@ public final class FrameGenerator {
                 boolean still = !lyric && moved2 < 1.0e-8 && Math.abs(turn) < 1.0e-4f && partsStill(src, i, other, j);
                 // (Listed all the same next to a mob, or in front of one: without it, a dropped item in a mob's box moved with
                 // the mob, and the mob was drawn over a thin one.)
-                if ((still && !besideMob(src, i)) || moved2 > 64.0) continue; // still, or teleported
+                // (Also a mob whose parts are not known, drawn in some way of its own.)
+                boolean rests = still && (mob || !besideMob(src, i));
+                if ((rests && round != 2) || moved2 > 64.0) continue; // still, or teleported
+                if (!lyric && rests != (round == 2)) continue;
+                // All of it behind the camera, then and now: not in the picture. (With no rectangle on the screen, the shader
+                // took every pixel to be next to it.)
+                if (!lyric && allBehind(src, i, dx, dy, dz, srcViewProj, dstViewProj)) continue;
+                if (round == 2 && !(mob && redrawnAtRest(src, other, i))) {
+                    // Known to stand still: optical flow has nothing to add, and its small errors left holes in the mob.
+                    if (ub != null) putResting(ub, src, i);
+                    n++;
+                    continue;
+                }
                 if (label && (Float.isNaN(src.entityRect[i * 4]) || other.entityCount == 0)) continue; // not drawn: left as it is
                 if (ub != null) {
                     float ox = (float) (src.entityPos[i * 3] - src.pos.x);
@@ -2236,6 +2255,55 @@ public final class FrameGenerator {
             }
         }
         return n;
+    }
+
+    /** Whether an entity is behind the camera with all of its model, both in its own real frame and in the generated one. */
+    private boolean allBehind(FrameSlot src, int i, double dx, double dy, double dz, Matrix4f srcViewProj, Matrix4f dstViewProj) {
+        float x = (float) (src.entityPos[i * 3] - src.pos.x), y = (float) (src.entityPos[i * 3 + 1] - src.pos.y), z = (float) (src.entityPos[i * 3 + 2] - src.pos.z);
+        // As far as it reaches from its position, whichever way it is turned, and its whole step (and some more).
+        float[] box = src.entityBox, parts = src.partBounds;
+        float rx = Math.max(Math.abs(box[i * 6]), Math.abs(box[i * 6 + 3])), ry = Math.max(Math.abs(box[i * 6 + 1]), Math.abs(box[i * 6 + 4]));
+        float rz = Math.max(Math.abs(box[i * 6 + 2]), Math.abs(box[i * 6 + 5]));
+        if (src.partCount[i] > 0) {
+            rx = Math.max(rx, Math.max(Math.abs(parts[i * 6] - x), Math.abs(parts[i * 6 + 3] - x)));
+            ry = Math.max(ry, Math.max(Math.abs(parts[i * 6 + 1] - y), Math.abs(parts[i * 6 + 4] - y)));
+            rz = Math.max(rz, Math.max(Math.abs(parts[i * 6 + 2] - z), Math.abs(parts[i * 6 + 5] - z)));
+        }
+        float reach = (float) (Math.sqrt(rx * rx + ry * ry + rz * rz) + Math.sqrt(dx * dx + dy * dy + dz * dz)) + 0.5f;
+        return srcViewProj.transform(entCs.set(x, y, z, 1f)).w < -reach && dstViewProj.transform(entCd.set(x, y, z, 1f)).w < -reach;
+    }
+
+    /**
+     * Whether a mob that stands still is redrawn like one that moves: near, and while the camera moves. What a shader pack
+     * blurs around it (depth of field) stayed with the scenery otherwise, and came off the mob.
+     */
+    private static boolean redrawnAtRest(FrameSlot src, FrameSlot other, int i) {
+        // (From between both cameras: the same answer for both frames.)
+        double x = src.entityPos[i * 3] - (src.pos.x + other.pos.x) * 0.5;
+        double y = src.entityPos[i * 3 + 1] - (src.pos.y + other.pos.y) * 0.5;
+        double z = src.entityPos[i * 3 + 2] - (src.pos.z + other.pos.z) * 0.5;
+        double mx = src.pos.x - other.pos.x, my = src.pos.y - other.pos.y, mz = src.pos.z - other.pos.z;
+        return x * x + y * y + z * z < 16.0 * 16.0 && mx * mx + my * my + mz * mz > 1.0e-8;
+    }
+
+    /** A mob that stands still, for putEntities: only its box, with 4 in place of the turn. */
+    private static void putResting(Std140Builder ub, FrameSlot src, int i) {
+        float ox = (float) (src.entityPos[i * 3] - src.pos.x);
+        float oy = (float) (src.entityPos[i * 3 + 1] - src.pos.y);
+        float oz = (float) (src.entityPos[i * 3 + 2] - src.pos.z);
+        float[] box = src.entityBox, parts = src.partBounds;
+        float x0 = ox + box[i * 6], y0 = oy + box[i * 6 + 1], z0 = oz + box[i * 6 + 2];
+        float x1 = ox + box[i * 6 + 3], y1 = oy + box[i * 6 + 4], z1 = oz + box[i * 6 + 5];
+        if (src.partCount[i] > 0) { // (else there are no bounds of its parts)
+            x0 = Math.min(x0, parts[i * 6]);
+            y0 = Math.min(y0, parts[i * 6 + 1]);
+            z0 = Math.min(z0, parts[i * 6 + 2]);
+            x1 = Math.max(x1, parts[i * 6 + 3]);
+            y1 = Math.max(y1, parts[i * 6 + 4]);
+            z1 = Math.max(z1, parts[i * 6 + 5]);
+        }
+        ub.putVec4(x0, y0, z0, 0f).putVec4(x1, y1, z1, 0f);
+        ub.putVec4(0f, 0f, 0f, 4f).putVec4(2f, 2f, -1f, -1f).putVec4(0f, 0f, 0f, 0f);
     }
 
     /** Whether entity i of src, one without model parts (a dropped item), is at one that has them, or in front of it. */
@@ -2395,8 +2463,12 @@ public final class FrameGenerator {
                         .rotate(pRot).translate(-pPivot.x, -pPivot.y, -pPivot.z);
             }
             float[] b = src.partBox;
-            float pad = 0.02f; // (more of it, and a leg takes along what touches it)
-            float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad, hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad, hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad;
+            // (More of it, and a leg takes along what touches it. In blocks, whatever size the mob is drawn at, a baby or a
+            // slime: the shader takes it off again to know where the part's own sides are.)
+            float pad = 0.02f;
+            float hx = (b[ps * 6 + 3] - b[ps * 6]) * 0.5f + pad / Math.max(pSrc.getColumn(0, pRow).length(), 1.0e-6f);
+            float hy = (b[ps * 6 + 4] - b[ps * 6 + 1]) * 0.5f + pad / Math.max(pSrc.getColumn(1, pRow).length(), 1.0e-6f);
+            float hz = (b[ps * 6 + 5] - b[ps * 6 + 2]) * 0.5f + pad / Math.max(pSrc.getColumn(2, pRow).length(), 1.0e-6f);
             float mx = (b[ps * 6 + 3] + b[ps * 6]) * 0.5f, my = (b[ps * 6 + 4] + b[ps * 6 + 1]) * 0.5f, mz = (b[ps * 6 + 5] + b[ps * 6 + 2]) * 0.5f;
             pInv.translateLocal(-mx, -my, -mz).scaleLocal(1f / hx, 1f / hy, 1f / hz);
             int slot = first + written++, o = slot * 32;
@@ -2775,6 +2847,7 @@ public final class FrameGenerator {
             c.entityVel[i * 3] = (float) ((e.getX() - e.xo) * tps);
             c.entityVel[i * 3 + 1] = (float) ((e.getY() - e.yo) * tps);
             c.entityVel[i * 3 + 2] = (float) ((e.getZ() - e.zo) * tps);
+            c.entityLiving[i] = e instanceof net.minecraft.world.entity.LivingEntity;
             // The body's rotation as drawn (living entities turn their body; others their whole model).
             c.entityYaw[i] = e instanceof net.minecraft.world.entity.LivingEntity le
                     ? net.minecraft.util.Mth.rotLerp(pt, le.yBodyRotO, le.yBodyRot)
@@ -3266,7 +3339,7 @@ public final class FrameGenerator {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
         boolean mobs = mobsDrawn && step != LAYER_STEP && variant != 2;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == MARK_STEP ? "_mobmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3290,11 +3363,15 @@ public final class FrameGenerator {
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(step == LAYER_STEP || step == MARK_STEP
+                    .withColorTargetState(step == LAYER_STEP || step == EDGE_STEP
                             ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), format, ColorTargetState.WRITE_COLOR)
-                            : new ColorTargetState(Optional.empty(), format, ColorTargetState.WRITE_ALL))
+                            // (The marks go where the mask has the held item; the rest of it stays.)
+                            : new ColorTargetState(Optional.empty(), format, step == MARK_STEP ? ColorTargetState.WRITE_RED : ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
-            if (step == MOB_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
+            if (step == MOB_STEP || step == EDGE_STEP) {
+                builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
+                if (step == EDGE_STEP) builder.withShaderDefine("MOBEDGE");
+            }
             else if (step == MARK_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOBMARKS");
             else if (mobs && step != 0) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/worldtriangle"));
             else builder.withVertexShader("core/screenquad");
