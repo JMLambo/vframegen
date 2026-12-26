@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **No more "shield" around mobs far away**: with something detailed behind a mob, like the houses of a village, the extra frames could show a flickering, see-through ring around it. The background next to mobs now stays as it is.
+
 ## 1.0.0-beta.17.1
 
 This small update cleans up how mobs look while you walk around them. You can see it with and without a shader pack.
