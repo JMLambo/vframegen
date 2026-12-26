@@ -8,7 +8,6 @@ This small update cleans up how mobs look while you walk around them. You can se
 - **Mobs no longer break up with Polydium**: if you use Polydium, mobs without a custom model (from a pack like Fresh Animations) could show dots and torn edges in the extra frames. They now stay in one piece like all other mobs.
 - **Background blur stays with the mob**: shader packs with depth of field leave a soft, slightly coloured edge around mobs. In the extra frames that edge could slide off the mob when you moved the camera. It now moves along with the mob.
 - **No more faint outline against the sky**: dark mobs could leave a thin shadow of themselves on the sky next to them. That's gone.
-- **Following mobs costs less**: "Follow mobs turning" now needs less graphics power, so you should lose fewer frames with mobs around, most of all with a shader pack.
 - **Waypoint names and lyrics move smoothly near mobs again**: in beta.17, names from Xaero's Minimap and lines from Kangetsu Lyrics could go back to jumping between real frames whenever a moving mob was nearby.
 
 ## 1.0.0-beta.17
