@@ -2064,7 +2064,10 @@ void main() {
     if (offscreen(uv) || dot(way, way) < 1.0e-4) discard;
     way = normalize(way) * px;
     // Not next to another part, or where the part's edge was hidden.
-    if (partAt(uv, fromB) != 0 || (partAt(edgeUv - way, fromB) != id && partAt(edgeUv - way * 2.0, fromB) != id)) discard;
+    // (Right at the edge its marked pixels reach a bit over it: they are drawn here, the part itself left them out.)
+    int there = partAt(uv, fromB);
+    bool rim = there == id && beside < 1.5;
+    if (!rim && (there != 0 || (partAt(edgeUv - way, fromB) != id && partAt(edgeUv - way * 2.0, fromB) != id))) discard;
     vec4 flags = fromB ? BFlags : AFlags;
     if (fromB ? nearLocked(MaskB, uv, flags) : nearLocked(MaskA, uv, flags)) discard;
     vec3 color = fromB ? sceneColor(WorldB, NoHandB, MaskB, uv, flags) : sceneColor(WorldA, NoHandA, MaskA, uv, flags);
@@ -2089,6 +2092,7 @@ void main() {
             amount = max(amount, blur * even);
         }
     }
+    if (rim) amount = 1.0;
     amount *= 1.0 - smoothstep(0.7, 1.0, b);
     if (amount < 0.02) discard;
     vec4 clip = (fromB ? BDstViewProj : ADstViewProj) * vec4(boxPoint, 1.0);
