@@ -1128,7 +1128,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
                 vec2 way = normalize(firstMiss / px);
                 // (As far as the surface moved over it, and no more.)
-                float reach = length(firstMiss / px) * 1.2 + 3.0;
+                float reach = length(firstMiss / px) + 2.0;
                 for (int k = 1; k <= 24; k++) {
                     vec2 to = q + way * float(k * 2) * px;
                     if (float(k * 2) > reach) break;
@@ -1330,7 +1330,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     // (Only when the edge colour shows: otherwise the sky was right where it is.)
                     vec3 edgeColour = sceneColor(world, noHand, mask, uv, flags), skyColour = sceneColor(world, noHand, mask, to, flags);
                     vec3 off = abs(edgeColour - skyColour);
-                    if (max(off.r, max(off.g, off.b)) > 0.08) uv = to;
+                    if (max(off.r, max(off.g, off.b)) > 0.12) uv = to;
                     break;
                 }
             }
