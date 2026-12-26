@@ -6,6 +6,7 @@
 - **Less block colour where the background shows**: when a block moved over a spot, the extra frames could fill the gap with the block's colour instead of what was really behind it. They now use the background.
 - **No more holes in blocks right next to you**: when you moved fast past a tree or a pillar close by, the extra frames could show holes in it, with the world behind showing through. Blocks close to you now stay whole.
 - **No more dark dots around mobs**: up close, a mob's edge could show a row of tiny black dots in the extra frames. Those are gone.
+- **Extra frames are a little cheaper without a shader pack**: the mod now skips work it did not need, which more than makes up for the fixes above. With a shader pack the cost stays about the same.
 - **No more "shield" around mobs far away**: with something detailed behind a mob, like the houses of a village, the extra frames could show a flickering, see-through ring around it. The background next to mobs now stays as it is.
 - **A likely fix for the crash on RTX 50 cards**: with an NVIDIA RTX 50 card and Vulkan, the game could crash soon after you loaded a world with frame generation on. It looks like a problem in NVIDIA's driver, and VFrameGen now avoids the thing that seems to set it off.
 
