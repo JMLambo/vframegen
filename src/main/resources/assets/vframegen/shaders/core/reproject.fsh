@@ -1191,8 +1191,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 #ifndef FIRST
         // Hidden behind a near surface here (a block that moved over it), and the search did not come out on the
         // other side: the background is where that surface ends, the way it has to move to land here. Its
-        // colour, not the block's, is what is revealed. (Not found within a few dozen pixels: no edge, a slope.)
-        if (!haveHit && firstMiss != vec2(0.0) && length(firstMiss / (1.0 / vec2(textureSize(depthTex, 0)))) < 32.0) {
+        // colour, not the block's, is what is revealed. (Not found within as far as it moved: no edge, a slope.)
+        if (!haveHit && firstMiss != vec2(0.0) && length(firstMiss / (1.0 / vec2(textureSize(depthTex, 0)))) < 400.0) {
             vec2 q = clamp(uvSrc, 0.0, 1.0);
             float dq = texture(depthTex, q).r;
             if (!isSky(dq)) {
@@ -1201,9 +1201,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 vec2 way = normalize(firstMiss / px);
                 // (As far as the surface moved over it, and no more.)
                 float reach = length(firstMiss / px) + 2.0;
+                float stride = max(2.0, reach / 24.0);
                 for (int k = 1; k <= 24; k++) {
-                    vec2 to = q + way * float(k * 2) * px;
-                    if (float(k * 2) > reach) break;
+                    vec2 to = q + way * float(k) * stride * px;
+                    if (float(k) * stride > reach + 0.5) break;
                     if (offscreen(to)) break;
                     float d = texture(depthTex, to).r;
 #ifdef MOBS
@@ -2539,6 +2540,7 @@ void main() {
     float e = fixedSpot ? 0.0 : pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
     bool wantMemory = fixedSpot && !pFixed && !pClean && !p.rim && p.rest < 1.0;
     bool missing = false, oOk = false, have = false, oKeep = false;
+    bool oHidden = false; // ...and it is hidden there as well, behind something that moved over it
     bool oSeesNear = false; // the other frame has a near surface at the spot it found for this pixel (not sky, not off screen)
     vec3 made = color, other = color;
     int madeReason = reason, otherReason = reason;
@@ -2557,6 +2559,7 @@ void main() {
     if (e > 0.0) {
         Warp o = useB ? warpA(uvDst) : warpB(uvDst);
         oSeesNear = !offscreen(o.uv) && !isSky(useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r);
+        oHidden = o.hasBg;
         other = made = o.color;
         otherReason = madeReason = o.reason;
         // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
@@ -2642,7 +2645,7 @@ void main() {
                 // it) the unwarped world is steadier than the fill.
                 // (The background behind a surface that moved over it, unless the other frame has a surface there: then
                 // the surface goes on, and this frame's own guess is the better one.)
-                color = p.reason == R_PAST_HAND ? p.still : p.hasBg && !oSeesNear ? p.bg : p.color;
+                color = p.reason == R_PAST_HAND ? p.still : p.hasBg && (!oSeesNear || oHidden) ? p.bg : p.color;
             }
             under = color;
             if (pClean || oe > 0.0) madeUp = reason;
