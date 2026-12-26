@@ -1088,10 +1088,12 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     bestMissNear = near;
                     haveMiss = true;
                 }
+#ifndef FIRST
                 if (!sky && !mob && !drawn && errPx < closestErr) {
                     closest = uvc;
                     closestErr = errPx;
                 }
+#endif
                 if (sky) break;
                 // Converged: the next step would read (almost) the same spot again.
                 if (errPx < 0.05) break;
@@ -1367,7 +1369,11 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         vec2 push = vec2(0.0);
         vec2 edgeAt = uv;
         int edgeR = 9;
-        for (int k = 0; k < 8; k++) {
+        // (Most of the sky is nowhere near a block: a look at the corners around it first.)
+        bool open = true;
+        for (int k = 0; k < 4 && open; k++)
+            open = isSky(texture(depthTex, clamp(uv + vec2((k & 1) == 0 ? -6.0 : 6.0, k < 2 ? -6.0 : 6.0) * px, 0.0, 1.0)).r);
+        for (int k = 0; k < 8 && !open; k++) {
             float turn = 0.7854 * float(k);
             vec2 way = vec2(cos(turn), sin(turn));
             for (int r = 1; r <= 3; r++) {
