@@ -1382,11 +1382,16 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 }
             }
         }
-        // Only when the block moved against the sky (it is nearer, so it shifts differently): next to its own
-        // edge, where the sky does not shift against it, the block's colour is right.
+        // Only when the block is not next to this pixel any more (it is nearer than the sky, so it shifts differently):
+        // at its own edge the block's colour is right, and without it there was a pale line around the block.
         if (push != vec2(0.0)) {
             vec3 landed = landingSpot(depthTex, edgeAt, texture(depthTex, edgeAt).r, false, invViewProj, dstViewProj, fromB);
-            if (landed.z > 0.5 && length((landed.xy - uvDst - (edgeAt - uv)) * (Out.x / Params2.zw)) < 10.0) push = vec2(0.0);
+            if (landed.z > 0.5) {
+                // The spot of the block that is next to this pixel now: when that is still on it, it only slid along its edge.
+                vec2 next = edgeAt - (landed.xy - uvDst - (edgeAt - uv));
+                float d = texture(depthTex, clamp(next, 0.0, 1.0)).r;
+                if (!offscreen(next) && !isSky(d) && nearness(d) > 0.5 * nearness(texture(depthTex, edgeAt).r)) push = vec2(0.0);
+            }
         }
         if (push != vec2(0.0)) {
             vec2 way = normalize(push);
