@@ -160,6 +160,8 @@ struct Warp {
     bool flowed;   // optical flow moved the match (motion depth could not see)
     vec2 uv;       // where in the source it was found, before stepping past the held item (may be off screen)
     bool tainted;  // read from next to the held item, moved: a shader pack's blur of the item came along
+    bool hasBg;    // hidden behind a near surface that moved over it: the background where that surface ends...
+    vec3 bg;       // ...and its colour (main() uses it when the other frame has nothing better)
 };
 
 bool isSky(float d) {
@@ -905,6 +907,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.part = false;
     w.flowed = false;
     w.tainted = false;
+    w.hasBg = false;
+    w.bg = vec3(0.0);
     w.uv = uvDst;
 
     // GUI / HUD: wherever the GUI changed the image, this source shows the GUI as it was.
@@ -954,6 +958,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     vec2 pastAt = vec2(-1.0); // ...and the nearest spot clear of its smoothed edge
     bool plainSky = false; // that spot is sky: smooth, so the clear one just takes its place
     vec2 besideMob = vec2(0.0); // right next to a mob in this source: the way from it
+    vec2 bgUv = vec2(-1.0); // where the background behind a near surface that moved over this spot is
     w.reason = R_ROTATION;
     if (flags.w > 0.5) {
         // Two searches: from the rotation-only answer and from "nothing moved". Every step is a
@@ -1141,7 +1146,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         // A few pixels out, past the blurred edge (and clear of the block's other side).
                         vec2 out2 = to + way * 6.0 * px;
                         float d2 = texture(depthTex, clamp(out2, 0.0, 1.0)).r;
-                        if (!offscreen(out2) && (isSky(d2) || nearness(d2) < nq * 0.5)) uvSrc = out2;
+                        if (!offscreen(out2) && (isSky(d2) || nearness(d2) < nq * 0.5)) bgUv = out2;
                         break;
                     }
                 }
@@ -1369,6 +1374,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
 #endif
     w.color = c;
+    if (bgUv.x >= 0.0) {
+        w.hasBg = true;
+        w.bg = moveDarkening(sceneColor(world, noHand, mask, bgUv, flags), bgUv, uvDst);
+    }
     return w;
 }
 
@@ -2462,6 +2471,7 @@ void main() {
     float e = fixedSpot ? 0.0 : pClean ? edgeBand(p.uv, uvDst, p.entity ? turnedTo(uvDst, useB) : p.uv) : p.rest < 1.0 ? 1.0 : 0.0;
     bool wantMemory = fixedSpot && !pFixed && !pClean && !p.rim && p.rest < 1.0;
     bool missing = false, oOk = false, have = false, oKeep = false;
+    bool oSeesNear = false; // the other frame has a near surface at the spot it found for this pixel (not sky, not off screen)
     vec3 made = color, other = color;
     int madeReason = reason, otherReason = reason;
     float oe = 0.0;
@@ -2478,6 +2488,7 @@ void main() {
 #else
     if (e > 0.0) {
         Warp o = useB ? warpA(uvDst) : warpB(uvDst);
+        oSeesNear = !offscreen(o.uv) && !isSky(texture(useB ? DepthA : DepthB, clamp(o.uv, 0.0, 1.0)).r);
         other = made = o.color;
         otherReason = madeReason = o.reason;
         // Not a moving entity from the other frame, unless it is moved part by part: otherwise its
@@ -2561,7 +2572,9 @@ void main() {
             } else {
                 // Neither: fill from the main frame. Next to the held item (the search stepped past
                 // it) the unwarped world is steadier than the fill.
-                color = p.reason == R_PAST_HAND ? p.still : p.color;
+                // (The background behind a surface that moved over it, unless the other frame has a surface there: then
+                // the surface goes on, and this frame's own guess is the better one.)
+                color = p.reason == R_PAST_HAND ? p.still : p.hasBg && !oSeesNear ? p.bg : p.color;
             }
             under = color;
             if (pClean || oe > 0.0) madeUp = reason;
