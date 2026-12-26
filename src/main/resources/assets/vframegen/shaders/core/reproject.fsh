@@ -977,6 +977,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         float bestMissNear = 0.0;
         bool haveMiss = false;
         vec2 firstMiss = vec2(0.0); // the way the first near surface that missed has to move to land here
+        vec2 closest = vec2(-1.0); // the miss that came nearest to landing here
+        float closestErr = 1.0e9;
         // Extra starting points: where a moving entity whose output rectangle covers this pixel
         // came from. Without them, an entity that moved farther than its own width is never found
         // (both other searches start on the background it left).
@@ -1086,12 +1088,73 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     bestMissNear = near;
                     haveMiss = true;
                 }
+                if (!sky && !mob && !drawn && errPx < closestErr) {
+                    closest = uvc;
+                    closestErr = errPx;
+                }
                 if (sky) break;
                 // Converged: the next step would read (almost) the same spot again.
                 if (errPx < 0.05) break;
                 uv += uvDst - landed;
             }
         }
+#ifndef FIRST
+        // A surface close to the camera moves by a lot more or less from one pixel to the next, and stepping by how far off
+        // it landed went back and forth past the right spot: holes in a post right beside the camera. So for what was not
+        // found, steps by how the surface really moves around there.
+        if (!haveHit && closest.x >= 0.0) {
+            vec2 px = 1.0 / vec2(textureSize(depthTex, 0)), uv = closest;
+            for (int i = 0; i < 3; i++) {
+                if (offscreen(uv)) break;
+                uv = (floor(uv / px) + 0.5) * px;
+                float d = texture(depthTex, uv).r;
+                if (isSky(d) || drawnByEntity(uv, d, fromB)) break;
+                vec3 spot = landingSpot(depthTex, uv, d, false, invViewProj, dstViewProj, fromB);
+                if (spot.z < 0.5) break;
+                vec2 off = uvDst - spot.xy, across[2];
+                float near = nearness(d);
+                bool flatThere = true;
+                for (int k = 0; k < 2 && flatThere; k++) {
+                    vec2 by = k == 0 ? vec2(4.0 * px.x, 0.0) : vec2(0.0, 4.0 * px.y);
+                    vec3 there = vec3(0.0);
+                    flatThere = false;
+                    for (int side = 0; side < 2 && !flatThere; side++) {
+                        if (side == 1) by = -by;
+                        if (offscreen(uv + by)) continue;
+                        float e = texture(depthTex, uv + by).r;
+                        if (isSky(e) || abs(nearness(e) - near) > 0.1 * near) continue;
+                        there = landingSpot(depthTex, uv + by, e, false, invViewProj, dstViewProj, fromB);
+                        flatThere = there.z > 0.5;
+                    }
+                    across[k] = (there.xy - spot.xy) / (k == 0 ? by.x : by.y);
+                }
+                if (!flatThere) break;
+                float det = across[0].x * across[1].y - across[1].x * across[0].y;
+                if (abs(det) < 0.02) break;
+                vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
+                // (Within the pixel: this is it.)
+                if (max(abs(go.x / px.x), abs(go.y / px.y)) < 0.75) {
+                    float e = texture(depthTex, clamp(uv + go, 0.0, 1.0)).r;
+                    if (offscreen(uv + go) || isSky(e) || abs(nearness(e) - near) > 0.1 * near) break;
+                    // (Right beside something nearer it has some of that one's smoothed edge: the other frame may have it clean.)
+                    bool beside = false;
+                    for (int k = 0; k < 4 && !beside; k++) {
+                        float turn = 1.5708 * float(k);
+                        vec2 to = clamp(uv + go + vec2(cos(turn), sin(turn)) * 4.0 * px, 0.0, 1.0);
+                        float n = texture(depthTex, to).r;
+                        beside = !isSky(n) && nearness(n) > near * 1.25;
+                    }
+                    if (beside) break;
+                    haveHit = true;
+                    bestHit = uv + go;
+                    bestHitNear = minHitNear = maxHitNear = near;
+                    w.flowed = w.entity = w.part = false;
+                    break;
+                }
+                uv += go;
+            }
+        }
+#endif
         uvSrc = haveHit ? bestHit : bestMiss;
         w.near = haveHit ? bestHitNear : bestMissNear;
 #ifdef MOBS
