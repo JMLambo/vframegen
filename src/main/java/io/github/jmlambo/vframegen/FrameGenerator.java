@@ -1683,7 +1683,7 @@ public final class FrameGenerator {
     }
 
     private void markPass(RenderPass pass, int step, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
-        pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, false)));
+        pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, false, false)));
         bindSource(pass, "A", a, a.maskView, false, linear, nearest);
         bindSource(pass, "B", b, b.maskView, false, linear, nearest);
         pass.setUniform("FrameGen", ubo);
@@ -1702,6 +1702,7 @@ public final class FrameGenerator {
         }
         // Moving mobs first: the world, built without them, is then only worked out where none is in front of it.
         markSources(encoder, a, b, linear, nearest);
+        nearReady = markNear(encoder, a, b, nearest);
         if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
@@ -1725,8 +1726,10 @@ public final class FrameGenerator {
             boolean mapLayers = mapLayersFit(variant, a, b, flowTex);
             boolean memory = step != 1 && !layer && !mob && memoryReady && memoryFits(b != null, variant, flowTex, mapLayers);
             boolean smooth = variant != 2 && !layer && !mob;
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b))));
+            boolean near = smooth && nearReady && nearFits(b != null, flowTex, mapLayers);
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b), near)));
             if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
+            if (near) pass.setUniform("Near", nearView, nearest);
             boolean marks = marksReady && b != null;
             bindSource(pass, "A", a, marks ? markedView[0] : a.maskView, layer, linear, nearest);
             if (mapLayers) {
@@ -1769,6 +1772,89 @@ public final class FrameGenerator {
     private RenderPipeline memoryPipeline;
     private GpuBuffer memoryUbo;
 
+    // Where things close to the camera went (neartiles.vsh), for the search in reproject.fsh.
+    private GpuTexture nearTex, nearDepth;
+    private GpuTextureView nearView, nearDepthView;
+    private RenderPipeline nearPipeline;
+    private boolean nearReady, nearFailed, nearEmpty;
+    /** Whether the camera moved or turned between the last two real frames. */
+    private boolean cameraMoved;
+
+    /** One more texture, next to the memory's. */
+    private static boolean nearFits(boolean twoSources, boolean flowTex, boolean mapLayers) {
+        int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + (flowTex ? 2 : 0)
+                + (mapLayers ? twoSources ? 2 : 1 : 0) + 2;
+        int count = TextureSlots.room();
+        return count == Integer.MAX_VALUE || slots <= Math.min(count, 16);
+    }
+
+    /** Pixels of a real frame a tile is wide, as in neartiles.vsh. */
+    private static int nearTile(int height) {
+        return Math.max(8, (height + 134) / 135);
+    }
+
+    /**
+     * Draws where the things close to the camera in real frames a and b (null: only a) are in the generated frame. The
+     * camera only turning, or still, there is nothing to draw: the search finds everything by itself. False: not to be used.
+     */
+    private boolean markNear(CommandEncoder encoder, FrameSlot a, FrameSlot b, GpuSampler nearest) {
+        if (nearFailed) return false;
+        int w = a.terrainDepth.getWidth(0), h = a.terrainDepth.getHeight(0), tile = nearTile(h);
+        int across = (w + tile - 1) / tile, up = (h + tile - 1) / tile;
+        boolean still = a.pos.distanceSquared(genPos) < 1.0e-6 && (b == null || b.pos.distanceSquared(genPos) < 1.0e-6);
+        try {
+            if (nearTex == null || nearTex.getWidth(0) != 2 * across || nearTex.getHeight(0) != up) {
+                closeNear();
+                GpuDevice device = RenderSystem.getDevice();
+                nearTex = device.createTexture("VFrameGen near things", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
+                        GpuFormat.RGBA16_FLOAT, 2 * across, up, 1, 1);
+                nearView = device.createTextureView(nearTex);
+                nearDepth = device.createTexture("VFrameGen near things depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, 2 * across, up, 1, 1);
+                nearDepthView = device.createTextureView(nearDepth);
+            }
+            if (still && nearEmpty) return true;
+            if (nearPipeline == null) {
+                nearPipeline = RenderPipeline.builder()
+                        .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/neartiles"))
+                        .withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/neartiles"))
+                        .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/neartiles"))
+                        .withBindGroupLayout(BindGroupLayout.builder().withUniform("TerrainA", UniformType.COMBINED_IMAGE_SAMPLER)
+                                .withUniform("TerrainB", UniformType.COMBINED_IMAGE_SAMPLER).withUniform("FrameGen", UniformType.UNIFORM_BUFFER).build())
+                        .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA16_FLOAT, ColorTargetState.WRITE_ALL))
+                        .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true))
+                        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                        .withCull(false)
+                        .build();
+            }
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen near things", nearView,
+                    Optional.of(new org.joml.Vector4f(0f)), nearDepthView, OptionalDouble.of(0.0))) {
+                if (!still) {
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(nearPipeline));
+                    // (Without the depth from before the mobs, the whole picture's.)
+                    FrameSlot second = b != null ? b : a;
+                    pass.setUniform("TerrainA", a.hasTerrainDepth ? a.terrainDepthView : a.depthView, nearest);
+                    pass.setUniform("TerrainB", second.hasTerrainDepth ? second.terrainDepthView : second.depthView, nearest);
+                    pass.setUniform("FrameGen", ubo);
+                    pass.draw(6 * across * up * (b != null ? 2 : 1), 1, 0, 0);
+                }
+            }
+            nearEmpty = still;
+            return true;
+        } catch (RuntimeException | LinkageError e) {
+            nearFailed = true;
+            VFrameGen.LOGGER.warn("Could not find out where things close to the camera went; thin ones can break up in fast motion", e);
+            return false;
+        }
+    }
+
+    private void closeNear() {
+        for (GpuTextureView v : new GpuTextureView[]{nearView, nearDepthView}) if (v != null) v.close();
+        for (GpuTexture t : new GpuTexture[]{nearTex, nearDepth}) if (t != null) t.close();
+        nearView = nearDepthView = null;
+        nearTex = nearDepth = null;
+        nearEmpty = false;
+    }
+
     /** The memory is one more texture: only where the draw has a slot left (OpenGL promises 16). */
     private static boolean memoryFits(boolean twoSources, int variant, boolean flowTex, boolean mapLayers) {
         if (variant == 2) return false; // the full-resolution pass only puts the GUI and the item back
@@ -1784,7 +1870,7 @@ public final class FrameGenerator {
      * what is behind them. False: none to use.
      */
     private boolean updateMemory(CommandEncoder encoder, FrameSlot a, boolean fromNoHand, float darkening, float darkeningKind) {
-        boolean mobs = MOBS && a.entityCount > 0 && a.hasTerrainDepth;
+        boolean mobs = MOBS && a.entityCount > 0 && a.hasTerrainDepth && (interpolated() || Compat.ownBodyDrawn() || !a.firstPerson);
         boolean wanted = !memoryFailed && (mobs || !(a.hasHand && !Compat.shaderPackActive())) && (a.firstPerson || ownBodyLock(a));
         if (!wanted) {
             memoryValid = false;
@@ -3415,14 +3501,14 @@ public final class FrameGenerator {
     private static OpticalFlow.Pair flowFor(FrameSlot a, FrameSlot b) {
         return useShaderFlow() ? ShaderFlow.forPair(a.noHand, b.noHand) : OpticalFlow.forPair(a.noHand, b.noHand);
     }
-    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory, boolean layers) {
+    private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory, boolean layers, boolean near) {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
         boolean autoHud = interpolate && step != MARK_STEP && step != LABEL_STEP && VFrameGen.config().autoHudMotion;
         // The same for lines of lyrics and waypoint labels: only with a mod that has them.
         boolean lines = interpolate && step != MARK_STEP && step != LABEL_STEP
                 && (KangetsuCompat.loaded() || XaeroWaypoints.loaded() || VFrameGenOverlays.hasThirdParty());
         boolean mobs = mobsDrawn && step != LAYER_STEP && step != LABEL_STEP && variant != 2;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (lines ? "_lines" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : step == LABEL_STEP ? "_labelmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (lines ? "_lines" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (near ? "_near" : "") + (step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : step == LABEL_STEP ? "_labelmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3440,6 +3526,7 @@ public final class FrameGenerator {
                 if (interpolate) layout.withUniform("PicB", UniformType.COMBINED_IMAGE_SAMPLER);
             }
             if (memory) layout.withUniform("Memory", UniformType.COMBINED_IMAGE_SAMPLER);
+            if (near) layout.withUniform("Near", UniformType.COMBINED_IMAGE_SAMPLER);
             layout.withUniform("FrameGen", UniformType.UNIFORM_BUFFER);
             for (String u : PARTS_UNIFORMS) layout.withUniform(u, UniformType.UNIFORM_BUFFER);
             RenderPipeline.Builder builder = RenderPipeline.builder()
@@ -3470,6 +3557,7 @@ public final class FrameGenerator {
             if (mapLayer) builder.withShaderDefine("MAPLAYER");
             if (smooth) builder.withShaderDefine("SMOOTHEDGES");
             if (memory) builder.withShaderDefine("MEMORY");
+            if (near) builder.withShaderDefine("NEARTILES");
             if (step == 1) builder.withShaderDefine("FIRST");
             // The triangle is drawn at the near end (0): in front of the marked pixels (1), not of the others (0).
             // (LAYER: marked by markLayer.)
@@ -3503,7 +3591,8 @@ public final class FrameGenerator {
      */
     public boolean wantsTerrainDepth() {
         // The own body (First-person Model) is found with it too, also in low latency mode.
-        return active() && (interpolated() || Compat.ownBodyDrawn()
+        // And there while the camera moves, to tell mobs from scenery past the edge of the picture (pastBorder in reproject.fsh).
+        return active() && (interpolated() || cameraMoved || Compat.ownBodyDrawn()
                 || !Minecraft.getInstance().options.getCameraType().isFirstPerson());
     }
 
@@ -3656,6 +3745,9 @@ public final class FrameGenerator {
         frameWorldCaptured = true;
 
         CameraRenderState cam = gr.gameRenderState().levelRenderState.cameraRenderState;
+        FrameSlot before = held != null && held != c ? held : shown != null && shown != c ? shown : null;
+        cameraMoved = before == null || before.pos.distanceSquared(cam.pos.x, cam.pos.y, cam.pos.z) > 1.0e-6
+                || !before.viewRot.equals(cam.viewRotationMatrix, 1.0e-3f);
         c.pos.set(cam.pos.x, cam.pos.y, cam.pos.z);
         c.viewRot.set(cam.viewRotationMatrix);
         c.camYaw = gr.mainCamera().yRot();

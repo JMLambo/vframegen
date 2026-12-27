@@ -15,8 +15,12 @@
 - **The world behind animals looks right**: when an animal walked past, the spot it left could show a wrong patch for a moment. The extra frames now remember what was there before.
 - **Dropped items next to animals**: an item lying by an animal's legs could be cut in two, disappear for a moment, or leave red scraps on the leg. It now stays whole.
 - **The world moves smoothly behind the chat box and other dark see-through overlays**: things behind them used to stand still in the extra frames, so you could see them twice at the edge of the overlay. Now they move like everything else. A big overlay costs a little more graphics power; without one, nothing changes.
-- **No more double block edges in Low latency mode**: when you moved fast, the edge of a close block could show up twice. That is mostly gone. At the very edge of the screen you can still see a small smear.
+- **No more double block edges in Low latency mode**: when you moved fast, the edge of a close block could show up twice. That is gone.
+- **No more smear at the edge of the screen in Low latency mode**: when you turned fast, the side of the screen you turned towards was a blurry smear in the extra frames. The ground, walls and sky now carry on there, nice and sharp.
 - **Waypoint names stay clean**: names from Xaero's Minimap could show up two or three times, or change size a little while you moved. There is now one of each, in its real size.
+- **Fences, chains and iron bars right in front of you stay whole**: when you rushed past thin things close by, they could split in two or lose pieces in the extra frames. Now they stay in one piece, in both modes.
+- **No more stripes at the screen edge**: turning very fast next to an animal could leave stretched stripes at the side of the screen. The scenery now carries on there instead.
+- **Fewer ghost outlines in the sky**: a post or chain could leave a faint outline of itself in the sky when you moved fast. There are fewer of those now, and they are fainter.
 - **Text on top of the minimap stays straight**: other text or boxes lying over Xaero's turning minimap could tilt along with the map. Only the map turns now.
 
 ## 1.0.0-beta.17.1
