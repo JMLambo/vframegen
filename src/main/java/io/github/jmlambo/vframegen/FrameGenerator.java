@@ -1774,16 +1774,18 @@ public final class FrameGenerator {
         if (variant == 2) return false; // the full-resolution pass only puts the GUI and the item back
         int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + (flowTex ? 2 : 0)
                 + (mapLayers ? twoSources ? 2 : 1 : 0) + 1;
-        int count = TextureSlots.count();
+        int count = TextureSlots.room();
         return count == Integer.MAX_VALUE || slots <= Math.min(count, 16);
     }
 
     /**
-     * Brings the memory up to real frame a, once per real frame. Only where the held item is part of the
-     * picture (a shader pack): without one the world behind it is known (FrameSlot.noHand). False: none to use.
+     * Brings the memory up to real frame a, once per real frame. Where the held item is part of the picture
+     * (a shader pack; without one the world behind it is known, FrameSlot.noHand), and with mobs around, for
+     * what is behind them. False: none to use.
      */
     private boolean updateMemory(CommandEncoder encoder, FrameSlot a, boolean fromNoHand, float darkening, float darkeningKind) {
-        boolean wanted = !memoryFailed && !(a.hasHand && !Compat.shaderPackActive()) && (a.firstPerson || ownBodyLock(a));
+        boolean mobs = MOBS && a.entityCount > 0 && a.hasTerrainDepth;
+        boolean wanted = !memoryFailed && (mobs || !(a.hasHand && !Compat.shaderPackActive())) && (a.firstPerson || ownBodyLock(a));
         if (!wanted) {
             memoryValid = false;
             return false;
@@ -2230,7 +2232,7 @@ public final class FrameGenerator {
                         }
                     }
                     // A waypoint label: its own rectangle from Xaero's draw (GUI units -> uv, y up) in the source, and
-                    // the same around the anchor's new place, scaled by the ratio of the two distances.
+                    // the same around the anchor's new place.
                     if (label && cs.w > 1.0e-4f && cd.w > 1.0e-4f) {
                         float scu = cs.x / cs.w * 0.5f + 0.5f, scv = cs.y / cs.w * 0.5f + 0.5f;
                         float dcu = cd.x / cd.w * 0.5f + 0.5f, dcv = cd.y / cd.w * 0.5f + 0.5f;
@@ -2247,7 +2249,13 @@ public final class FrameGenerator {
                         sx1 = er[i * 4 + 2] * gs / width;
                         sy0 = 1f - er[i * 4 + 3] * gs / height;
                         sy1 = 1f - er[i * 4 + 1] * gs / height;
-                        float k = cs.w / cd.w;
+                        // Xaero draws a label at its own size, however far the waypoint is: the size changes only as much as
+                        // it did between the two real frames (and not when it is another text, such as with the distance).
+                        float k = 1f;
+                        float[] eo = other.entityRect;
+                        float kw = (eo[j * 4 + 2] - eo[j * 4]) / (er[i * 4 + 2] - er[i * 4]);
+                        float kh = (eo[j * 4 + 3] - eo[j * 4 + 1]) / (er[i * 4 + 3] - er[i * 4 + 1]);
+                        if (kw > 0.8f && kw < 1.25f && Math.abs(kw - kh) < 0.03f) k = 1f + (kw - 1f) * f;
                         if (Math.abs(1f / k - 1f) < 0.04f) k = 1f; // the shader keeps the sampling scale at 1 here: the same rule
                         rx0 = dcu + (sx0 - scu) * k;
                         rx1 = dcu + (sx1 - scu) * k;
@@ -2263,10 +2271,10 @@ public final class FrameGenerator {
                     if (lyric) {
                         ub.putVec4(sx0, sy0, sx1, sy1);
                     } else {
-                        // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole.
+                        // w: its parts in partsOut (first * 256 + count), 0 when it moves as a whole (0.25: and is no mob).
                         int parts = partsOut != null ? putParts(partsOut, partsUsed, src, i, other, j, f,
                                 wholeMotion.translation(ox + mx, oy + my, oz + mz).rotateY(-rot).translate(-ox, -oy, -oz)) : 0;
-                        ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : 0f);
+                        ub.putVec4(ox, oy, oz, parts > 0 ? partsUsed * 256f + parts : src.entityLiving[i] ? 0f : 0.25f);
                         // Row 7 w: something without parts is next to it, or in front of it.
                         if (parts > 0 && besideItem(src, i)) {
                             for (int k = 0; k < parts; k++) partsOut[(partsUsed + k) * 32 + 31] = 1f;
@@ -3179,6 +3187,47 @@ public final class FrameGenerator {
         }
     }
 
+    private RenderPipeline dimPipeline;
+    private boolean dimFailed;
+
+    /**
+     * Adds to slot c's mask how much dark see-through parts of the GUI darken the world (guidim.fsh), so that in
+     * generated frames the world moves under them. Without it they stay still with what is behind them, as before.
+     */
+    private void markDimmed(FrameSlot c) {
+        if (dimFailed) return;
+        try {
+            if (dimPipeline == null) {
+                BindGroupLayout.Builder layout = BindGroupLayout.builder();
+                for (String tex : new String[]{"World", "Final", "PrevWorld", "PrevFinal"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
+                dimPipeline = RenderPipeline.builder()
+                        .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/guidim"))
+                        .withVertexShader("core/screenquad")
+                        .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/guidim"))
+                        .withBindGroupLayout(layout.build())
+                        .withColorTargetState(new ColorTargetState(Optional.of(BlendFunction.ADDITIVE), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_BLUE))
+                        .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                        .build();
+            }
+            // The real frame before this one, if it is still there.
+            FrameSlot before = held != null && held != c ? held : shown != null && shown != c ? shown : c;
+            if (!before.valid || !before.hasFinal) before = c;
+            GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(() -> "VFrameGen GUI darkening",
+                    c.maskView, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(dimPipeline));
+                pass.setUniform("World", c.worldView, nearest);
+                pass.setUniform("Final", c.finalView, nearest);
+                pass.setUniform("PrevWorld", before.worldView, nearest);
+                pass.setUniform("PrevFinal", before.finalView, nearest);
+                pass.draw(3, 1, 0, 0);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            dimFailed = true;
+            VFrameGen.LOGGER.warn("Could not find see-through parts of the GUI; what is behind them stays still in generated frames", e);
+        }
+    }
+
     private RenderPipeline fixedMaskPipeline;
     private GpuBuffer fixedMaskUbo;
 
@@ -3221,6 +3270,7 @@ public final class FrameGenerator {
                         .withBindGroupLayout(BindGroupLayout.builder()
                                 .withUniform("Pip", UniformType.COMBINED_IMAGE_SAMPLER)
                                 .withUniform("Final", UniformType.COMBINED_IMAGE_SAMPLER)
+                                .withUniform("World", UniformType.COMBINED_IMAGE_SAMPLER)
                                 .withUniform("LayerParams", UniformType.UNIFORM_BUFFER)
                                 .build())
                         .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
@@ -3232,6 +3282,7 @@ public final class FrameGenerator {
                 pass.setPipeline(RenderSystem.getCompiledPipeline(mapLayerPipeline));
                 pass.setUniform("Pip", pipView, nearest);
                 pass.setUniform("Final", c.finalView, nearest);
+                pass.setUniform("World", c.worldView, nearest);
                 pass.setUniform("LayerParams", mapLayerUbo);
                 pass.draw(3, 1, 0, 0);
             }
@@ -3337,14 +3388,14 @@ public final class FrameGenerator {
 
     /**
      * Whether this draw reads the minimap pictures of its sources (XaeroMinimapLayer): both have one, and the
-     * draw has the texture slots for them (the game's own OpenGL renderer has 12; Sodium and Iris, and Vulkan, more).
+     * draw has the texture slots for them (on OpenGL with those GlStateManagerMixin adds).
      * The LOWRES pass does not draw the GUI.
      */
     private static boolean mapLayersFit(int variant, FrameSlot a, FrameSlot b, boolean flowTex) {
         if (variant == 1 || !a.hasMapLayer || (b != null && !b.hasMapLayer)) return false;
         int slots = (b != null ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + (flowTex ? 2 : 0)
                 + (variant == 2 ? 1 : 0) + (b != null ? 2 : 1);
-        return TextureSlots.count() >= slots;
+        return TextureSlots.room() >= slots;
     }
 
     /** Position relative to s's camera -> clip space of other (optical flow: where depth puts a pixel there). */
@@ -4024,6 +4075,7 @@ public final class FrameGenerator {
             return null;
         }
         c.hasFinal = true;
+        markDimmed(c);
         // Each waypoint label's exact rectangle, as Xaero drew it this frame.
         for (int i = 0; i < c.entityCount; i++) {
             if (c.entityIds[i] >= -0x40000000) continue;
