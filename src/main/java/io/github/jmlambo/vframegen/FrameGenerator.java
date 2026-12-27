@@ -1600,10 +1600,12 @@ public final class FrameGenerator {
 
     /** reprojectPass: draw the parts of moving mobs anew, in their in-between pose ("Follow mobs turning"). */
     private static final int MOB_STEP = 4;
-    /** Before that, once for every two real frames: mark the pixels of those mobs in them (markMobs). */
+    /** Before that, once for every two real frames: mark the pixels of those mobs in them (markSources). */
     private static final int MARK_STEP = 5;
     /** After the world: the mobs' edges, smooth, over what is behind them (MOBEDGE). */
     private static final int EDGE_STEP = 6;
+    /** With MARK_STEP: mark the pixels of labels that move with the world ("Move any mod's world labels"). */
+    private static final int LABEL_STEP = 7;
     /** Off with -Dvframegen.mobs=false, to compare. */
     static boolean MOBS = !"false".equals(System.getProperty("vframegen.mobs"));
     private boolean mobsDrawn;
@@ -1613,6 +1615,9 @@ public final class FrameGenerator {
     private final GpuTexture[] marked = new GpuTexture[2];
     private final GpuTextureView[] markedView = new GpuTextureView[2];
     private long markedA = -1, markedB = -1;
+    private boolean markedMobs, markedLabels;
+    /** Whether the passes read those copies instead of the masks themselves. */
+    private boolean marksReady;
     private GpuTexture markDepth;
     private GpuTextureView markDepthView;
 
@@ -1630,37 +1635,59 @@ public final class FrameGenerator {
         markedA = markedB = -1;
     }
 
-    /** Marks the pixels on moving mobs in real frames a and b, for the passes that ask for them (reproject.fsh, MOBMARKS). */
-    private void markMobs(CommandEncoder encoder, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
+    /**
+     * Marks the pixels on moving mobs and on labels in real frames a and b, for the passes that ask for them
+     * (reproject.fsh, MOBMARKS and LABELMARKS). Once for the two, however many frames are generated between them.
+     */
+    private void markSources(CommandEncoder encoder, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
+        // (With the camera's direction the same in both, no label moved on screen with it.)
+        boolean labels = b != null && VFrameGen.config().autoHudMotion && !(a.viewRot.equals(b.viewRot, 1.0e-7f) && a.proj.equals(b.proj, 1.0e-7f));
+        marksReady = mobsDrawn || labels;
+        if (!marksReady) return;
         int w = a.mask.getWidth(0), h = a.mask.getHeight(0);
         if (marked[0] == null || marked[0].getWidth(0) != w || marked[0].getHeight(0) != h) {
             closeMarked();
             GpuDevice device = RenderSystem.getDevice();
             for (int k = 0; k < 2; k++) {
-                marked[k] = device.createTexture("VFrameGen mob mask " + k, GpuTexture.USAGE_RENDER_ATTACHMENT
+                marked[k] = device.createTexture("VFrameGen marked mask " + k, GpuTexture.USAGE_RENDER_ATTACHMENT
                         | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, GpuFormat.RGBA8_UNORM, w, h, 1, 1);
                 markedView[k] = device.createTextureView(marked[k]);
             }
+        }
+        if (mobsDrawn && markDepth == null) {
+            GpuDevice device = RenderSystem.getDevice();
             markDepth = device.createTexture("VFrameGen mob mask depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, w, h, 1, 1);
             markDepthView = device.createTextureView(markDepth);
         }
-        if (markedA == a.serial && markedB == b.serial) return;
+        if (markedA == a.serial && markedB == b.serial && markedMobs == mobsDrawn && markedLabels == labels) return;
         markedA = a.serial;
         markedB = b.serial;
+        markedMobs = mobsDrawn;
+        markedLabels = labels;
         for (int k = 0; k < 2; k++) {
             encoder.copyTextureToTexture((k == 0 ? a : b).mask, marked[k], 0, 0, 0, 0, 0, w, h);
-            int parts = k == 0 ? mobPartsA : mobPartsB;
+            if (labels) {
+                try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen labels", Passes.color(markedView[k]), markedView[k], Optional.empty())) {
+                    markPass(pass, LABEL_STEP, a, b, linear, nearest);
+                    pass.draw(3, 1, 3 * k, 0);
+                }
+            }
+            int parts = !mobsDrawn ? 0 : k == 0 ? mobPartsA : mobPartsB;
             if (parts == 0) continue;
             try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen mob mask", Passes.colorDepth(GpuFormat.RGBA8_UNORM),
                     markedView[k], Optional.empty(), markDepthView, OptionalDouble.of(0.0))) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, MARK_STEP, false, false, false, false, false), pass.activeSubpass()));
-                bindSource(pass, "A", a, a.maskView, false, linear, nearest);
-                bindSource(pass, "B", b, b.maskView, false, linear, nearest);
-                pass.setUniform("FrameGen", ubo);
-                for (int m = 0; m < 4; m++) pass.setUniform(PARTS_UNIFORMS[m], partsUbo[m]);
+                markPass(pass, MARK_STEP, a, b, linear, nearest);
                 pass.draw(36 * parts, 1, k == 0 ? 0 : 36 * FrameSlot.MAX_PARTS, 0);
             }
         }
+    }
+
+    private void markPass(RenderPass pass, int step, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
+        pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, false), pass.activeSubpass()));
+        bindSource(pass, "A", a, a.maskView, false, linear, nearest);
+        bindSource(pass, "B", b, b.maskView, false, linear, nearest);
+        pass.setUniform("FrameGen", ubo);
+        for (int m = 0; m < 4; m++) pass.setUniform(PARTS_UNIFORMS[m], partsUbo[m]);
     }
 
     /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass), in two draws. */
@@ -1674,7 +1701,7 @@ public final class FrameGenerator {
             leftView = device.createTextureView(leftTex);
         }
         // Moving mobs first: the world, built without them, is then only worked out where none is in front of it.
-        if (mobsDrawn) markMobs(encoder, a, b, linear, nearest);
+        markSources(encoder, a, b, linear, nearest);
         if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
@@ -1700,7 +1727,7 @@ public final class FrameGenerator {
             boolean smooth = variant != 2 && !layer && !mob;
             pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b)), pass.activeSubpass()));
             if (memory) pass.setUniform("Memory", memoryView[memoryAt], linear);
-            boolean marks = mobsDrawn && !layer && variant != 2;
+            boolean marks = marksReady && b != null;
             bindSource(pass, "A", a, marks ? markedView[0] : a.maskView, layer, linear, nearest);
             if (mapLayers) {
                 pass.setUniform("PicA", a.mapLayerView, nearest);
@@ -3339,9 +3366,12 @@ public final class FrameGenerator {
     }
     private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory, boolean layers) {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
-        boolean autoHud = interpolate && VFrameGen.config().autoHudMotion;
-        boolean mobs = mobsDrawn && step != LAYER_STEP && variant != 2;
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        boolean autoHud = interpolate && step != MARK_STEP && step != LABEL_STEP && VFrameGen.config().autoHudMotion;
+        // The same for lines of lyrics and waypoint labels: only with a mod that has them.
+        boolean lines = interpolate && step != MARK_STEP && step != LABEL_STEP
+                && (KangetsuCompat.loaded() || XaeroWaypoints.loaded() || VFrameGenOverlays.hasThirdParty());
+        boolean mobs = mobsDrawn && step != LAYER_STEP && step != LABEL_STEP && variant != 2;
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (lines ? "_lines" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : step == LABEL_STEP ? "_labelmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -3368,13 +3398,15 @@ public final class FrameGenerator {
                     .withColorTargetState(step == LAYER_STEP || step == EDGE_STEP
                             ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), ColorTargetState.WRITE_COLOR)
                             // (The marks go where the mask has the held item; the rest of it stays.)
-                            : new ColorTargetState(Optional.empty(), step == MARK_STEP ? ColorTargetState.WRITE_RED : ColorTargetState.WRITE_ALL))
+                            : new ColorTargetState(Optional.empty(), step == MARK_STEP ? ColorTargetState.WRITE_RED
+                                    : step == LABEL_STEP ? ColorTargetState.WRITE_ALPHA : ColorTargetState.WRITE_ALL))
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
             if (step == MOB_STEP || step == EDGE_STEP) {
                 builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOB");
                 if (step == EDGE_STEP) builder.withShaderDefine("MOBEDGE");
             }
             else if (step == MARK_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOBMARKS");
+            else if (step == LABEL_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/worldtriangle")).withShaderDefine("LABELMARKS");
             else if (mobs && step != 0) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/worldtriangle"));
             else builder.withVertexShader("core/screentriangle");
             if (mobs) builder.withShaderDefine("MOBS");
@@ -3382,6 +3414,7 @@ public final class FrameGenerator {
             else if (layers) builder.withShaderDefine("LAYERS");
             if (interpolate) builder.withShaderDefine("INTERPOLATE");
             if (autoHud) builder.withShaderDefine("AUTOHUD");
+            if (lines) builder.withShaderDefine("LINES");
             if (interpolate && flowTex) builder.withShaderDefine("FLOWTEX");
             if (mapLayer) builder.withShaderDefine("MAPLAYER");
             if (smooth) builder.withShaderDefine("SMOOTHEDGES");
@@ -3391,7 +3424,7 @@ public final class FrameGenerator {
             // (LAYER: marked by markLayer.)
             // With mobs drawn already it is at 0.25 instead, behind them and in front of the pixels not done yet (0).
             if (mobs && step != 0) builder.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, step != 2));
-            else if (step != 0) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
+            else if (step != 0 && step != LABEL_STEP) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1));
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
             // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
