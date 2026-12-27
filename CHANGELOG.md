@@ -11,7 +11,13 @@
 - **Cleaner spot where a near block meets something far away**: a wall far behind a pillar could look doubled or torn where the two meet, and with a shader pack a thin pale line could show between them. Both are gone.
 - **Extra frames are much cheaper**: finding other mods' labels in the world ("Move any mod's world labels", on by default) was slowing down every extra frame, even with no labels on screen. That work is now done in a much lighter way, so you should get more frames per second, with or without a shader pack. The labels themselves move just like before.
 - **No more "shield" around mobs far away**: with something detailed behind a mob, like the houses of a village, the extra frames could show a flickering, see-through ring around it. The background next to mobs now stays as it is.
-- **A likely fix for the crash on RTX 50 cards**: with an NVIDIA RTX 50 card and Vulkan, the game could crash soon after you loaded a world with frame generation on. It looks like a problem in NVIDIA's driver, and VFrameGen now avoids the thing that seems to set it off.
+- **Clean outlines around moving animals**: a thin line of the old background could stick to the outline of an animal while it walked. That line is gone, with and without a shader pack.
+- **The world behind animals looks right**: when an animal walked past, the spot it left could show a wrong patch for a moment. The extra frames now remember what was there before.
+- **Dropped items next to animals**: an item lying by an animal's legs could be cut in two, disappear for a moment, or leave red scraps on the leg. It now stays whole.
+- **The world moves smoothly behind the chat box and other dark see-through overlays**: things behind them used to stand still in the extra frames, so you could see them twice at the edge of the overlay. Now they move like everything else. A big overlay costs a little more graphics power; without one, nothing changes.
+- **No more double block edges in Low latency mode**: when you moved fast, the edge of a close block could show up twice. That is mostly gone. At the very edge of the screen you can still see a small smear.
+- **Waypoint names stay clean**: names from Xaero's Minimap could show up two or three times, or change size a little while you moved. There is now one of each, in its real size.
+- **Text on top of the minimap stays straight**: other text or boxes lying over Xaero's turning minimap could tilt along with the map. Only the map turns now.
 
 ## 1.0.0-beta.17.1
 
