@@ -1352,6 +1352,45 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         break;
                     }
                 }
+                // (That may be higher or lower than what is hidden, and a horizon jumped. From where the background would be
+                // here, the nearest side of the surface.)
+                {
+                    bool none = bgUv.x < 0.0;
+                    float d = none ? 0.0 : texture(depthTex, bgUv).r;
+                    vec2 from = skyUv;
+                    vec3 landed = vec3(uvDst, 1.0);
+                    if (!none && !isSky(d)) {
+                        landed = landingSpot(depthTex, bgUv, d, false, invViewProj, dstViewProj, fromB);
+                        from = bgUv + uvDst - landed.xy;
+                    }
+                    bool found = landed.z < 0.5 || offscreen(from);
+                    // (A wide surface has no side close by: a look at how far the search would go, first.)
+                    bvec4 open = bvec4(true);
+                    if (none && !found) {
+                        for (int j = 0; j < 4; j++) {
+                            vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
+                            float e = texture(depthTex, clamp(from + (j < 2 ? side : side.yx) * 5.0 * stride * px, 0.0, 1.0)).r;
+                            open[j] = isSky(e) || nearness(e) < nq * 0.5;
+                        }
+                        found = !any(open);
+                    }
+                    for (int k = 0; k <= (none ? 5 : 16) && !found; k++) {
+                        for (int j = 0; j < 4 && !found; j++) {
+                            if (!open[j]) continue;
+                            vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
+                            side = j < 2 ? side : side.yx;
+                            vec2 to = from + side * float(k) * stride * px, out2 = to + side * 6.0 * px;
+                            float e = texture(depthTex, to).r;
+                            if ((!isSky(e) && nearness(e) >= nq * 0.5) || offscreen(out2)) continue;
+                            float e2 = texture(depthTex, out2).r;
+                            found = isSky(e2) || nearness(e2) < nq * 0.5;
+#ifdef MOBS
+                            found = found && abs(e2 - terrainDepth(out2, fromB)) <= 1.0e-7;
+#endif
+                            if (found) bgUv = out2;
+                        }
+                    }
+                }
             }
         }
 #endif
@@ -1542,6 +1581,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     side = j < 2 ? side : side.yx;
                     clean = isSky(texture(depthTex, clamp(to + side * (k < 4 ? 5.0 : 3.0) * px, 0.0, 1.0)).r);
                 }
+                clean = clean || isSky(texture(depthTex, to).r);
                 if (clean) {
                     // (Only when the edge colour shows: otherwise the sky was right where it is.)
                     vec3 edgeColour = sceneColor(world, noHand, mask, uv, flags), skyColour = sceneColor(world, noHand, mask, to, flags);

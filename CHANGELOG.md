@@ -21,6 +21,7 @@
 - **Fences, chains and iron bars right in front of you stay whole**: when you rushed past thin things close by, they could split in two or lose pieces in the extra frames. Now they stay in one piece, in both modes.
 - **No more stripes at the screen edge**: turning very fast next to an animal could leave stretched stripes at the side of the screen. The scenery now carries on there instead.
 - **Fewer ghost outlines in the sky**: a post or chain could leave a faint outline of itself in the sky when you moved fast. There are fewer of those now, and they are fainter.
+- **Smoother background next to posts and chains**: when you moved fast, the wall or horizon right beside a post could jump up or down a little, or show a scrap of the post itself. It now lines up much better.
 - **Text on top of the minimap stays straight**: other text or boxes lying over Xaero's turning minimap could tilt along with the map. Only the map turns now.
 
 ## 1.0.0-beta.17.1
