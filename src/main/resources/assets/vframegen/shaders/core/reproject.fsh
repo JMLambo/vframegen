@@ -45,6 +45,10 @@ uniform sampler2D FlowB;
 uniform sampler2D Memory;
 #endif
 
+#ifdef NEARTILES
+uniform sampler2D Near; // neartiles.vsh: where things close to the camera went, for A in the left half and B in the right
+#endif
+
 layout(std140) uniform FrameGen {
     mat4 DstInvViewProjRot; // output NDC -> view direction (rotation only)
     mat4 AInvViewProj;      // A NDC -> position relative to A's camera
@@ -1136,17 +1140,33 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             }
 #endif
         }
-        for (int chain = skyBehind ? 1 : 0; chain < 2 + seedCount; chain++) {
+        // The last start: from something close to the camera that comes by here now. A thin post that moved by more than its
+        // own width was missed by the others.
+        int chains = 2 + seedCount, nearChain = -1;
+#ifdef NEARTILES
+        vec4 comesBy = texelFetch(Near, ivec2(vec2((min(uvDst.x, 0.99999) + (fromB ? 1.0 : 0.0)) * 0.5, uvDst.y) * vec2(textureSize(Near, 0))), 0);
+        if (comesBy.z > 0.5) nearChain = chains++;
+#endif
+        for (int chain = skyBehind ? 1 : 0; chain < chains; chain++) {
 #ifdef MOBS
             // (An entity's seed is of use on that entity, or while nothing was found.)
             vec2 uv = chain == 0 ? skyUv : uvDst;
+#ifdef NEARTILES
+            if (chain == nearChain) uv = uvDst + comesBy.xy;
+            else
+#endif
             if (chain > 1) {
                 do seedOf++; while (seedOf < 31 && (seeds & (1u << uint(seedOf))) == 0u);
                 uv = uvDst - vec2(fromB ? EntB[seedOf * 5].w : EntA[seedOf * 5].w, fromB ? EntB[seedOf * 5 + 1].w : EntA[seedOf * 5 + 1].w);
                 if (haveHit && !seedOn(depthTex, uv, fromB)) continue;
             }
 #else
-            vec2 uv = chain == 0 ? skyUv : chain == 1 ? uvDst : seeds[chain - 2];
+            vec2 uv = chain == 0 ? skyUv : uvDst;
+#ifdef NEARTILES
+            if (chain == nearChain) uv = uvDst + comesBy.xy;
+            else
+#endif
+            if (chain > 1) uv = seeds[chain - 2];
 #endif
             for (int i = 0; i < 6; i++) {
                 vec2 uvc = clamp(uv, 0.0, 1.0);
@@ -1174,7 +1194,8 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 if (sky && skyBehind) break; // not a usable sample
                 if (mob) {
                     // (No match, and nothing to fill from.)
-                } else if (errPx < 1.0) {
+                } else if (errPx < (chain == nearChain && haveHit ? 0.2 : 1.0)) {
+                    // (Over something already found, only what really is there: near misses made thin things a pixel wider.)
                     // Matches at different depths: an edge, whatever order they were found in.
                     minHitNear = min(minHitNear, near);
                     maxHitNear = max(maxHitNear, near);
@@ -1512,20 +1533,28 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         }
         if (push != vec2(0.0)) {
             vec2 way = normalize(push);
-            for (int k = 2; k <= 5; k++) {
+            for (int k = 2; k <= 7; k++) {
                 vec2 to = uv + way * float(k * 2) * px;
                 if (offscreen(to)) break;
                 bool clean = true;
                 for (int j = 0; j < 4 && clean; j++) {
                     vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
                     side = j < 2 ? side : side.yx;
-                    clean = isSky(texture(depthTex, clamp(to + side * 5.0 * px, 0.0, 1.0)).r);
+                    clean = isSky(texture(depthTex, clamp(to + side * (k < 4 ? 5.0 : 3.0) * px, 0.0, 1.0)).r);
                 }
                 if (clean) {
                     // (Only when the edge colour shows: otherwise the sky was right where it is.)
                     vec3 edgeColour = sceneColor(world, noHand, mask, uv, flags), skyColour = sceneColor(world, noHand, mask, to, flags);
                     vec3 off = abs(edgeColour - skyColour);
-                    if (max(off.r, max(off.g, off.b)) > 0.06) uv = to;
+                    float most = max(off.r, max(off.g, off.b));
+                    if (most > 0.06) uv = to;
+                    else if (most > 0.012) {
+                        // (A faint one: only if it is of the block's colour, not a cloud's or the sky's own.)
+                        vec3 block = sceneColor(world, noHand, mask, clamp(edgeAt - way * 2.0 * px, 0.0, 1.0), flags) - skyColour;
+                        off = edgeColour - skyColour;
+                        float share = dot(off, block) / max(dot(block, block), 1.0e-6);
+                        if (share > 0.01 && length(off - share * block) < 0.5 * length(off)) uv = to;
+                    }
                     break;
                 }
             }
@@ -1875,10 +1904,26 @@ bool besideItem(bool fromB, vec2 uv, vec2 uvDst, out vec3 color) {
     return true;
 }
 
-#ifndef INTERPOLATE
-// Past the side of the only real frame: its border, softer the farther out. The last pixels alone, stretched,
+#ifndef FIRST
+// The depth of the scenery, without the mobs in front of it (where the game's frame had it apart).
+float behindMobs(vec2 uv, bool fromB) {
+#ifdef INTERPOLATE
+    if (fromB) return EntCount.w > 0.5 ? texture(TerrainB, uv).r : texture(DepthB, uv).r;
+#endif
+    return EntCount.z > 0.5 ? texture(TerrainA, uv).r : texture(DepthA, uv).r;
+}
+
+#ifdef INTERPOLATE
+// Whether that frame has a mob at the border there: then what the search ends at is the scenery beside it, in stripes.
+bool mobAtBorder(bool fromB, vec2 uv) {
+    vec2 at = clamp(uv, 0.0, 1.0);
+    return abs(behindMobs(at, fromB) - (fromB ? texture(DepthB, at).r : texture(DepthA, at).r)) > 1.0e-7;
+}
+#endif
+
+// Past the side of a real frame: its border, softer the farther out. The last pixels alone, stretched,
 // were hard stripes. uv: the spot, outside the picture. False: nothing but the held item at the border there.
-bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
+bool pastBorder(bool fromB, vec2 uv, vec2 uvDst, out vec3 color) {
     color = vec3(0.0);
     vec2 border = clamp(uv, vec2(0.0), vec2(1.0));
     vec2 aspect = vec2(Params2.w / Params2.z, 1.0); // uv to screen heights
@@ -1886,14 +1931,39 @@ bool pastBorder(vec2 uv, vec2 uvDst, out vec3 color) {
     float far = length(beyond);
     if (far < 1.0e-6) return false;
     vec2 inward = -beyond / far, along = vec2(-inward.y, inward.x);
+    // How near the scenery along that line is (the one in the middle of five): a post or a chain is a lot nearer.
+    float along5[5];
+    for (int k = 0; k < 5; k++) {
+        vec2 to = clamp(border + inward * (0.03 + 0.08 * float(k)) / aspect, 0.0, 1.0);
+        float d = behindMobs(to, fromB), n = isSky(d) ? 0.0 : nearness(d);
+        int at = k;
+        for (; at > 0 && along5[at - 1] > n; at--) along5[at] = along5[at - 1];
+        along5[at] = n;
+    }
+    // (Nor nearer than what is right at the border: a log behind that is not the end of the wall.)
+    float atBorder = behindMobs(border, fromB), nearest = min(along5[2], isSky(atBorder) ? 0.0 : nearness(atBorder));
+    // As in a mirror at the border: grass, walls and the horizon go on. Not mobs and what stands in front, they would be
+    // there twice: the scenery beside those.
+    for (int k = 0; k < 6; k++) {
+        vec2 from = border + inward * (far + 0.06 * float(k)) / aspect;
+        if (offscreen(from)) break;
+#ifdef INTERPOLATE
+        float d = fromB ? texture(DepthB, from).r : texture(DepthA, from).r;
+#else
+        float d = texture(DepthA, from).r;
+#endif
+        if (!clean(fromB, from) || abs(d - behindMobs(from, fromB)) > 1.0e-7 || (!isSky(d) && nearness(d) > 1.15 * nearest + 1.0e-6)) continue;
+        color = moveDarkening(plainWorld(fromB, from), from, uvDst);
+        return true;
+    }
     float wide = min(far, 0.12), total = 0.0;
     for (int i = 0; i < 4; i++) {
         for (int j = -4; j <= 4; j++) {
             float s = (float(j) + float(i) * 0.25 - 0.375) * 0.25; // staggered: in line, they showed as stripes
             vec2 from = border + (inward * (0.003 + wide * (float(i) + 0.5) * 0.2) + along * wide * s * 0.7) / aspect;
-            if (offscreen(from) || !clean(false, from)) continue;
+            if (offscreen(from) || !clean(fromB, from)) continue;
             float weight = (1.15 - abs(s)) * (1.0 - float(i) * 0.1);
-            color += moveDarkening(plainWorld(false, from), from, uvDst) * weight;
+            color += moveDarkening(plainWorld(fromB, from), from, uvDst) * weight;
             total += weight;
         }
     }
@@ -2924,7 +2994,7 @@ void main() {
             bool have = memoryAt(uvDst, made);
             if (have) reason = R_MEMORY;
             else {
-                have = offscreen(at) ? pastBorder(at, uvDst, made) : besideItem(false, at, uvDst, made);
+                have = offscreen(at) ? pastBorder(false, at, uvDst, made) : besideItem(false, at, uvDst, made);
                 if (!have) have = besideItem(false, a.uv, uvDst, made);
             }
             if (!have && !a.hit && a.hasBg && a.reason != R_PAST_HAND) {
@@ -3170,6 +3240,13 @@ void main() {
                 // (Where that surface goes on past the side of the screen there is no background to take: the other frame's guess.)
                 color = p.reason == R_PAST_HAND ? p.still : p.hasBg && (!oSeesNear || oHidden) ? p.bg
                       : oFar ? other : p.color;
+#ifndef FIRST
+                // (That is past the side of its frame: only its last pixels, stretched into stripes.)
+                bool fromB = oFar != useB;
+                vec2 at = turnedTo(uvDst, fromB);
+                if (p.reason != R_PAST_HAND && !(p.hasBg && (!oSeesNear || oHidden)) && offscreen(at) && (offscreen(oFar ? o.uv : p.uv) || mobAtBorder(fromB, at))
+                        && pastBorder(fromB, at, uvDst, made)) color = made;
+#endif
             }
             under = color;
             if (pClean || oe > 0.0) madeUp = reason;
