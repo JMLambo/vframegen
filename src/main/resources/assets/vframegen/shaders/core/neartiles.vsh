@@ -91,11 +91,11 @@ void main() {
         }
     }
     if (high <= 1.0e-7) return; // sky
-    for (int k = 0; k < 8 && high < 1.3 * low; k++) {
+    for (int k = 0; k < 8 && high < 1.2 * low; k++) {
         float turn = 0.7854 * float(k);
         low = min(low, nearnessAt(best + ivec2(vec2(cos(turn), sin(turn)) * 6.0 * float(tile)), size, fromB));
     }
-    if (high < 1.3 * low) return; // all one surface: the search finds that
+    if (high < 1.2 * low) return; // all one surface: the search finds that
     vec2 uv = (vec2(best) + 0.5) / vec2(size);
     float d = Params2.x > 0.5 ? high : 1.0 - high;
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
