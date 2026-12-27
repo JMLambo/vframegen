@@ -2908,7 +2908,7 @@ void main() {
             }
         }
         // It may have missed something close by there too: the corner of a post that is past this frame's side of the screen.
-        else if (have && o.hit && !o.entity && !pClean && !p.rim && !fixedSpot) {
+        else if (have && o.hit && !o.entity && !p.entity && !p.rim && !fixedSpot) {
             float found = isSky(od) ? 0.0 : nearness(od);
             vec2 at;
             if (passesNear(uvDst, !useB, found) && trace(uvDst, !useB, at)) {
