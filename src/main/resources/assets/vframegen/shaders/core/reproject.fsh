@@ -115,7 +115,7 @@ vec4 partRow(bool fromB, int pk, int r) {
 }
 
 #ifdef MAPLAYER
-uniform sampler2D PicA; // rgb: the minimap's own picture, a: 0 as shown, 1 something drawn over it, 0.5 not the picture
+uniform sampler2D PicA; // rgb: the minimap's own picture, a: what is drawn over it (minimaplayer.fsh)
 #ifdef INTERPOLATE
 uniform sampler2D PicB;
 #endif
@@ -170,6 +170,9 @@ struct Warp {
     bool tainted;  // read from next to the held item, moved: a shader pack's blur of the item came along
     bool hasBg;    // hidden behind a near surface that moved over it: the background where that surface ends...
     bool bgOff;    // ...or that is off the screen
+#ifndef INTERPOLATE
+    vec2 bgAt;     // where that background is
+#endif
     vec3 bg;       // ...and its colour (main() uses it when the other frame has nothing better)
 };
 
@@ -209,11 +212,14 @@ bool onSide(vec3 p, vec4 b0, vec4 b1, vec4 b2) {
     return abs(max(max(off.x, off.y), off.z)) < 0.003 + 0.0008 * length(p);
 }
 
-// Whether a point is in the box of something without parts (a dropped item; they come first in the list).
-bool inItemBox(vec3 p, bool fromB) {
+// Whether a point is in the box of something without parts (a dropped item; they come first in the list). things: only of
+// what is no mob (0.25 there), and not one whose parts are not known.
+bool inItemBox(vec3 p, bool fromB, bool things) {
     int n = int(fromB ? EntCount.y : EntCount.x);
     for (int i = 0; i < n; i++) {
-        if ((fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w) > 0.5) return false;
+        float parts = fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w;
+        if (parts > 0.5) return false;
+        if (things && parts < 0.1) continue;
         if ((fromB ? EntB[i * 5 + 2].w : EntA[i * 5 + 2].w) > 3.0) continue; // a mob that stands still, a lyric line
         if (all(greaterThanEqual(p, fromB ? EntB[i * 5].xyz : EntA[i * 5].xyz)) && all(lessThanEqual(p, fromB ? EntB[i * 5 + 1].xyz : EntA[i * 5 + 1].xyz))) return true;
     }
@@ -558,6 +564,46 @@ vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4
     return Out.z > 0.5 ? catmullRom(world, uv) : texture(world, uv).rgb;
 }
 
+// How much of the world's colour a dark see-through part of the GUI leaves at the pixel being drawn (guidim.fsh); 1: all,
+// there is none. The world moves under it like anywhere else, and is darkened at the end.
+float dim = 1.0;
+
+// A label or a line of lyrics is drawn at the pixel: it brings what lies under it along.
+bool undimmed = false;
+
+// How much of the world's colour the mask's pixel says is taken away. (0.52 of its blue: near the held item.)
+float takenBy(vec4 m) {
+    return (m.b > 0.5 ? m.b - 0.52 : m.b) / 0.45;
+}
+
+// Whether the GUI at the pixel only darkens the world, in this source (m: its mask there) and in the other: what
+// only one of them has (a label passing, a box that comes or goes) stays part of that source's GUI. Between the two
+// the darkening changes evenly, such as that of a vignette that pulses.
+bool dims(vec4 m, vec2 uv, bool fromB) {
+    float taken = takenBy(m);
+    if (taken < 0.002) return false;
+#ifdef INTERPOLATE
+    vec4 n = fromB ? textureLod(MaskA, uv, 0.0) : textureLod(MaskB, uv, 0.0);
+    float other = takenBy(n);
+    // (Where a pulsing one begins, it can be too faint to see in one of the two.)
+    if ((other < 0.002 && taken > 0.12) || abs(other - taken) > 0.3 || abs(m.a - 0.5) < 0.4 || abs(n.a - 0.5) < 0.4) return false;
+    taken = mix(taken, max(other, 0.0), fromB ? 1.0 - Mix.x : Mix.x);
+#endif
+    if (!undimmed) dim = 1.0 - taken;
+    return true;
+}
+
+#ifdef LINES
+// Whether all the GUI does there in this source is darken the world: no text, and nothing that stays put either.
+bool onlyDark(vec2 uv, bool fromB) {
+#ifdef INTERPOLATE
+    return takenBy(fromB ? textureLod(MaskB, uv, 0.0) : textureLod(MaskA, uv, 0.0)) > 0.002;
+#else
+    return takenBy(textureLod(MaskA, uv, 0.0)) > 0.002;
+#endif
+}
+#endif
+
 // Kangetsu Lyrics draws its lyrics in the world as GUI (over the finished frame, at the place in the
 // world each line is). A generated frame takes the GUI from its source as it was, so the lines would
 // only move on real frames. They are handled as a layer of their own instead: inside a line's
@@ -574,12 +620,23 @@ bool guiIn(sampler2D finalTex, sampler2D world, vec2 uv) {
 // HUD that stays put (hotbar, minimap, Kangetsu's own lyric bar): GUI at this spot in both real
 // frames. Lyric lines move, so they are never moved over it, it is never cleared as an old line, and
 // it is never moved as a line.
+// The crosshair's own colour changes with what is behind it: it was moved along with a text or a label at it.
+bool inCrosshair(vec2 uv) {
+    vec2 mid = abs(uv - 0.5) / Params2.zw * Params2.w * 1080.0;
+    return min(mid.x, mid.y) < 3.0 && max(mid.x, mid.y) < 36.0;
+}
+
 bool staticHud(vec2 uv, bool strict) {
 #ifdef INTERPOLATE
     if (!guiIn(FinalA, WorldA, uv) || !guiIn(FinalB, WorldB, uv)) return false;
+    if (inCrosshair(uv)) return true;
     // strict: GUI in both is enough (a label that moved farther than its own size never covers its own
     // old spot, and a translucent HUD panel changes colour with the world behind it).
     if (strict) return true;
+#ifdef LINES
+    // (Under a vignette everything is GUI in both, and over the sky the same colour: text there was left out.)
+    if (onlyDark(uv, false) && onlyDark(uv, true)) return false;
+#endif
     // ...and the same there: a lyric that hardly moved also covers this spot in both, in another colour.
     vec3 d = abs(texture(FinalA, uv).rgb - texture(FinalB, uv).rgb);
     return max(d.r, max(d.g, d.b)) < 0.02;
@@ -792,6 +849,7 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
 #endif
     }
 #ifdef LINES
+    if (inCrosshair(uvDst) && staticHud(uvDst, false)) return false;
     for (int e = 0; e < n; e++) {
         float kind = fromB ? EntB[e * 5 + 2].w : EntA[e * 5 + 2].w;
         if (kind < 5.0) continue;
@@ -833,11 +891,27 @@ bool lyricAt(vec2 uvDst, sampler2D finalTex, sampler2D world, bool fromB, out ve
             // Off the source frame (a line coming in from the screen's edge): nothing was captured
             // there, and clamping would smear the edge pixels into a stripe of text.
             bool offSource = from.x < 0.0 || from.y < 0.0 || from.x > 1.0 || from.y > 1.0;
-            if (!offSource && guiIn(finalTex, world, from) && (label || !staticHud(from, false))) {
+            bool own = !offSource && guiIn(finalTex, world, from)
+                    && (label ? !(inCrosshair(from) && staticHud(from, false)) : !onlyDark(from, fromB) && !staticHud(from, false));
+#ifdef INTERPOLATE
+            // (Xaero's turning minimap is not the same in both either.)
+            if (!label && inMinimap(from, fromB)) own = false;
+#endif
+            // A waypoint label inside the line's box (they come after the lines) moves by itself: taken along with the
+            // line as well, it was drawn twice.
+            for (int k = n - 1; own && !label && k > e; k--) {
+                if ((fromB ? EntB[k * 5 + 2].w : EntA[k * 5 + 2].w) < 10.5) break;
+                vec4 q = fromB ? EntB[k * 5 + 4] : EntA[k * 5 + 4];
+                own = from.x < q.x || from.y < q.y || from.x > q.z || from.y > q.w;
+            }
+            if (own) {
                 lyricFrom = from;
                 return true;
             }
         }
+#ifdef INTERPOLATE
+        if (!label && inMinimap(uvDst, fromB)) continue;
+#endif
         if (inSrc) vacated = true;
     }
     return false;
@@ -905,11 +979,12 @@ void guiPixel(vec2 uvDst, bool fromB, sampler2D finalTex, out vec2 guiUv, out ve
                 vec4 over = textureLod(PicA, here, 0.0);
                 vec4 clean = textureLod(PicA, turned, 0.0);
 #endif
-                if (over.a > 0.75) {
+                if (over.a > 0.97) {
                     guiUv = uvDst;
                     px = texture(finalTex, uvDst).rgb;
-                } else if (clean.a < 0.25 || clean.a > 0.75) {
-                    px = clean.rgb;
+                } else {
+                    // A dark see-through overlay stays where it is too, over the turned map.
+                    px = clean.rgb * (1.0 - 2.0 * (over.a < 0.47 ? over.a : over.a - 0.5));
                 }
             }
         }
@@ -947,21 +1022,29 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 #endif
     w.rest = 0.0;
     w.smear = 0.0;
+    vec4 m = texture(mask, uvDst);
     bool lyric = false;
     vec2 lyricFrom = uvDst;
 #ifndef LOWRES // (the full-resolution pass after it keeps the GUI)
     bool vacated;
     lyric = lyricAt(uvDst, finalTex, world, fromB, lyricFrom, vacated);
+    if (lyric) {
+        undimmed = true;
+        dim = 1.0;
+    }
+#if defined(INTERPOLATE) && defined(LINES)
+    // The old spot of a text: what darkens the world there is seen in the other frame.
+    else if (vacated && !undimmed) dim = 1.0 - max(takenBy(fromB ? textureLod(MaskA, uvDst, 0.0) : textureLod(MaskB, uvDst, 0.0)), 0.0);
+#endif
     // The GUI against the world behind it at the same spot (the minimap's turned one).
     vec3 diff = abs(finalPx - texture(world, guiUv).rgb);
-    if (!lyric && !vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) {
+    if (!lyric && !vacated && max(diff.r, max(diff.g, diff.b)) > Params.x && (guiUv != uvDst || !dims(m, uvDst, fromB))) {
         w.color = finalPx;
         w.reason = R_GUI;
         return w;
     }
 #endif
     // Held item: it moves with the camera, so it is not reprojected.
-    vec4 m = texture(mask, uvDst);
     if ((flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.a > 0.5)) {
         w.color = worldPx;
 #ifndef LOWRES
@@ -1566,6 +1649,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     w.color = c;
     if (bgUv.x >= 0.0) {
         w.hasBg = true;
+#ifndef INTERPOLATE
+        w.bgAt = bgUv;
+#endif
         w.bg = moveDarkening(sceneColor(world, noHand, mask, bgUv, flags), bgUv, uvDst);
     }
     return w;
@@ -1593,6 +1679,7 @@ bool isFixed(int reason) {
 // Whether a source keeps this pixel as it is (GUI or held item): warp()'s first checks, without
 // its search.
 bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
+    vec4 m = texture(mask, uvDst);
 #ifndef LOWRES
     // The GUI where warp() reads it (the minimap turned with the camera).
     // A lyric line here: warp() lays it over the world (at full resolution, after a render scale).
@@ -1603,9 +1690,8 @@ bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, ve
     vec3 guiPx;
     guiPixel(uvDst, fromB, finalTex, guiUv, guiPx);
     vec3 diff = abs(guiPx - texture(world, guiUv).rgb);
-    if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x) return true;
+    if (!vacated && max(diff.r, max(diff.g, diff.b)) > Params.x && (guiUv != uvDst || !dims(m, uvDst, fromB))) return true;
 #endif
-    vec4 m = texture(mask, uvDst);
     return (flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.a > 0.5);
 }
 
@@ -2129,6 +2215,7 @@ bool onFace(vec2 uv, int id, int axis, vec3 size, vec4 b0, vec4 b1, vec4 b2, sam
 // The part at this output pixel, from the source it was recorded in. far: its distance. False: not seen there.
 bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand,
              mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB, int cover, vec3 toward, out vec3 color, out float far, out bool own, out int edge) {
+    bool byItem = partRow(fromB, pk, 7).w > 0.5; // a dropped item next to it
     color = vec3(0.0);
     own = false;
     far = 0.0;
@@ -2188,15 +2275,22 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         vec4 c = viewProjRot * vec4(e + v * into, 1.0);
         vec2 at = (c.xy / c.w) * 0.5 + 0.5;
         int front = c.w > 1.0e-4 && !offscreen(at) ? partAt(at, fromB) : 0;
-        if (front != 0 && front != id && surfaceAt(at, depthTex, invViewProj, surface) && length(surface) < length(e + v * into)) {
+        bool seen = front != id && (front != 0 || byItem) && c.w > 1.0e-4 && surfaceAt(at, depthTex, invViewProj, surface) && length(surface) < length(e + v * into);
+        bool item = seen && front == 0 && inItemBox(surface, fromB, false) && !onSide(surface, b0, b1, b2);
+        if (seen && (front != 0 || item)) {
             vec3 q = vec3(dot(b0, vec4(surface, 1.0)), dot(b1, vec4(surface, 1.0)), dot(b2, vec4(surface, 1.0)));
-            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0) {
+            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0 || item) {
                 // (The frame nearer in time did this already, for a part it has.)
                 if (fromB != (Mix.x >= 0.5) && partRow(fromB, pk, 7).z > 0.5) return false;
-                c = viewProjRot * vec4(boxMiddle, 1.0);
-                vec2 way = (c.xy / c.w) * 0.5 + 0.5 - at, in2 = normalize(way / px + 1.0e-4) * 2.0 * px;
-                for (int k = 1; k <= 8 && c.w > 1.0e-4; k++) {
-                    vec2 to = at + way * float(k * k) / 64.0 + in2;
+                // Towards its middle first. That can be hidden as well: then towards its two ends.
+                vec3 slim = vec3(dot(b0.xyz, b0.xyz), dot(b1.xyz, b1.xyz), dot(b2.xyz, b2.xyz));
+                vec3 along = 0.9 * (slim.y <= min(slim.x, slim.z) ? b1.xyz / slim.y : slim.x < slim.z ? b0.xyz / slim.x : b2.xyz / slim.z);
+                for (int k = 0; k < (item ? 24 : 8); k++) {
+                    c = viewProjRot * vec4(boxMiddle + along * (k < 8 ? 0.0 : k < 16 ? -1.0 : 1.0), 1.0);
+                    if (c.w <= 1.0e-4) continue;
+                    vec2 way = (c.xy / c.w) * 0.5 + 0.5 - at, in2 = normalize(way / px + 1.0e-4) * 2.0 * px;
+                    float n = float((k & 7) + 1);
+                    vec2 to = at + way * n * n / 64.0 + in2;
                     if (partAt(to, fromB) != id || partAt(to - in2, fromB) != id || nearLocked(mask, to, flags)) continue;
                     color = plainWorld(fromB, (floor(to / px) + 0.5) * px);
                     far = boxFar * into;
@@ -2242,8 +2336,8 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             if (err > 12.0) continue;
             steep = true;
         } else steep = false;
-        if (!drawnByEntity(uv, depthAt(depthTex, uv), fromB) || nearLocked(mask, uv, flags)) continue;
-        if (partRow(fromB, pk, 7).w > 0.5 && !onSide(surface, b0, b1, b2) && inItemBox(surface, fromB)) continue; // an item next to it
+        if (!drawnByEntity(uv, texture(depthTex, uv).r, fromB) || nearLocked(mask, uv, flags)) continue;
+        if (byItem && !onSide(surface, b0, b1, b2) && inItemBox(surface, fromB, false)) continue; // an item next to it
         found = true;
         t = b;
     }
@@ -2294,6 +2388,9 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             // (Wool right on a leg moves with it, and stays as it was drawn.)
             if (is == here || (is > 0 && surfaceAt(at, depthTex, invViewProj, there)
                     && distance(there, surface) < 0.04 + 0.003 * float(n) * length(surface) && sameMob(pk, is, fromB))) continue;
+            // (A dropped item against it: some of the item's colour is in the edge, and must not come along.)
+            if (is == 0 && byItem && surfaceAt(at, depthTex, invViewProj, there) && inItemBox(there, fromB, false)
+                    && drawnByEntity(at, texture(depthTex, at).r, fromB)) is = 128;
             inward -= way * float(3 - n);
             next = max(next, is);
             break;
@@ -2406,6 +2503,9 @@ void main() {
         vec3 mob = plainWorld(fromB, edgeUv - way * 2.0), scenery = plainWorld(fromB, past);
         vec3 between = mob - scenery;
         float all = dot(between, between);
+        // (Only what has some of the mob in it: the scenery right beside it, taken along, was a line around the mob in front of
+        // something else.)
+        if (all > 8.0e-3) amount *= smoothstep(0.2, 0.5, dot(color - scenery, between) / all);
         if (all > 8.0e-3 && beside > 1.2) {
             // It gets less and less further out. Something else there (a post, the end of a wall) does not, or it is not the
             // mob's colour, or the scenery is not the same all over.
@@ -2429,7 +2529,7 @@ void main() {
     if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
     color = moveDarkening(color, uv, uvDst);
     if (Params.w > 0.5) color = debugColor(color, fromB ? R_FLOW : R_MEMORY);
-    fragColor = vec4(color, 1.0) * amount;
+    fragColor = vec4(color * dim, 1.0) * amount;
     // In front of the world, behind every mob.
     gl_FragDepth = 0.251 + 0.008 * amount;
 }
@@ -2476,7 +2576,7 @@ void main() {
     if (useB ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
     if (Params.w > 0.5) color = debugColor(color, fromB ? R_FLOW : R_MEMORY);
     else if (Params.y > 0.5) color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
-    fragColor = vec4(color, 1.0);
+    fragColor = vec4(color * dim, 1.0);
     // The nearest part shows. The same spot from both frames: the one nearer in time.
     // (0.7 and up: in front of the world, see worldtriangle.vsh.)
     // What another part drew, in the box of this one as well, only where nothing else is known.
@@ -2587,7 +2687,7 @@ void main() {
     if (useB && fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true)) return;
 #endif
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
-    fragColor = c;
+    fragColor = vec4(c.rgb * dim, c.a);
 }
 #else
 #if defined(SMOOTHEDGES) && defined(INTERPOLATE)
@@ -2709,6 +2809,74 @@ bool trace(vec2 uvDst, bool fromB, out vec2 at) {
 }
 #endif
 
+#if defined(SMOOTHEDGES) && !defined(INTERPOLATE) && !defined(FIRST)
+// Something close by moved off this spot, and no real frame shows what is behind it: made up from the
+// scenery beside it (beside: some of that). Where the spot is in the frame, as far away as that, it is still behind the
+// thing. From there the shortest way out, so that a wall or the horizon goes on straight, and as far out again as it
+// was in, so that what is there goes on and is not one stripe. False: no way out found.
+bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
+    color = vec3(0.0);
+    vec2 px = 1.0 / vec2(textureSize(DepthA, 0)), at = beside;
+    float d = texture(DepthA, beside).r;
+    if (isSky(d)) at = turnedTo(uvDst, false);
+    else for (int i = 0; i < 3; i++) {
+        vec4 p = AInvViewProj * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        p = ADstViewProj * vec4(p.xyz / p.w, 1.0);
+        if (p.w <= 1.0e-6) return false;
+        at += uvDst - ((p.xy / p.w) * 0.5 + 0.5);
+    }
+    if (offscreen(at)) return false;
+    d = texture(DepthA, at).r;
+    if (isSky(d)) return false;
+    // (Its end is where it suddenly gets much farther away: right beside the camera one side of a block is several
+    // times as far as the other.)
+    float last[8], limit = 0.0, r = 2.0, in1 = 0.0;
+    for (int k = 0; k < 8; k++) last[k] = nearness(d);
+    vec2 way = vec2(0.0);
+    for (int i = 0; i < 24 && way == vec2(0.0); i++) {
+        float far = 1.0e9;
+        for (int k = 0; k < 8; k++) {
+            float turn = 0.7854 * float(k);
+            vec2 to = vec2(cos(turn), sin(turn)), q = at + to * r * px;
+            if (offscreen(q)) continue;
+            d = texture(DepthA, q).r;
+            float n = isSky(d) ? -1.0 : nearness(d);
+            if (n < 0.6 * last[k] && n < far) {
+                far = n;
+                way = to;
+                limit = 0.6 * last[k];
+            }
+            last[k] = n;
+        }
+        if (way == vec2(0.0)) {
+            in1 = r;
+            r *= 1.25;
+        }
+    }
+    if (way == vec2(0.0)) return false;
+    for (int i = 0; i < 6 && r - in1 > 1.0; i++) {
+        float mid = 0.5 * (in1 + r);
+        d = texture(DepthA, at + way * mid * px).r;
+        if (isSky(d) || nearness(d) < limit) r = mid; else in1 = mid;
+    }
+    // (Past its smoothed edge.)
+    vec2 from = at + way * (r + 5.0) * px;
+    if (offscreen(from)) return false;
+    at = from;
+    for (float more = r; more >= 1.0; more *= 0.5) {
+        vec2 q = from + way * more * px;
+        if (offscreen(q)) continue;
+        d = texture(DepthA, q).r;
+        if (!isSky(d) && nearness(d) >= limit) continue;
+        at = q;
+        break;
+    }
+    if (nearLocked(MaskA, at, AFlags)) return false;
+    color = moveDarkening(sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
+    return true;
+}
+#endif
+
 void main() {
     vec2 uvDst = texCoord;
 #ifdef FIRST
@@ -2728,7 +2896,7 @@ void main() {
     bool fixedHere = fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false);
 #endif
     if (!fixedHere) {
-        fragColor = vec4(texture(Upscaled, uvDst).rgb, 1.0);
+        fragColor = vec4(texture(Upscaled, uvDst).rgb * dim, 1.0);
         return;
     }
 #ifdef INTERPOLATE
@@ -2758,6 +2926,12 @@ void main() {
             else {
                 have = offscreen(at) ? pastBorder(at, uvDst, made) : besideItem(false, at, uvDst, made);
                 if (!have) have = besideItem(false, a.uv, uvDst, made);
+            }
+            if (!have && !a.hit && a.hasBg && a.reason != R_PAST_HAND) {
+                have = revealed(a.bgAt, uvDst, made);
+                if (!have) made = a.bg;
+                have = true;
+                reason = R_FILL;
             }
             if (have) color = a.hit ? mix(a.color, made, a.smear) : made;
 #endif
@@ -2885,7 +3059,13 @@ void main() {
         // main frame could not see of it, a mob coming in from the screen edge or a leg it hid.
         // Where the main frame's picture ends there is no mob of its own to double, and leaving the other's
         // out stretched the last pixels into stripes: a limb a fraction of a step off is right by comparison.
-        oOk = (o.hit || o.rim) && (!o.entity || o.part || pClean || offscreen(p.uv));
+        // (A dropped item has no limbs.)
+        bool item = false;
+        if (o.hit && o.entity && !o.part && !pClean && !isSky(od)) {
+            vec4 at = (useB ? AInvViewProj : BInvViewProj) * vec4(clamp(o.uv, 0.0, 1.0) * 2.0 - 1.0, Params2.y > 0.5 ? od : od * 2.0 - 1.0, 1.0);
+            item = inItemBox(at.xyz / at.w, !useB, true);
+        }
+        oOk = (o.hit || o.rim) && (!o.entity || o.part || pClean || item || offscreen(p.uv));
         oKeep = p.hit && o.tainted;
         have = oOk && !o.tainted;
         // Near a mob: this frame's own colour, without what the mob's smoothed edge added to it, a line of light around where
@@ -3062,6 +3242,6 @@ void main() {
     } else if (Params.y > 0.5) {
         color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
     }
-    fragColor = vec4(color, 1.0);
+    fragColor = vec4(color * dim, 1.0);
 }
 #endif

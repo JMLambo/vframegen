@@ -9,6 +9,7 @@
     "GameRendererAccessor",
     "GameRendererMixin",
     "GlSamplerMixin",
+    "GlStateManagerMixin",
     "GlTransientMemoryMixin",
     "HudMixin",
     "IrisPipelineMixin",

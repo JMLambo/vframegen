@@ -9,7 +9,8 @@
 //    A quarter: r is within 2 px (reproject.fsh sceneColor only looks for it there).
 // With a shader pack (OwnExtra.y > 0) also:
 // b: within the pack's reach of the held item. Blur and chromatic aberration smear the item's colour that
-//    far into the world next to it, so a pixel there must not be moved elsewhere in a generated frame.
+//    far into the world next to it, so a pixel there must not be moved elsewhere in a generated frame. (0.52, not 1:
+//    guidim.fsh adds its own on top.)
 // a: the held item itself: what a generated frame keeps still (b keeps the rest clean, so
 //    it need not freeze the 3 px of g). Without a shader pack, a = g.
 
@@ -191,7 +192,7 @@ void main() {
     float reach = 0.0;
     float tight = locked;
     if (OwnExtra.y > 0.0) {
-        reach = locked > 0.5 || (itemNear && itemWithin(uv, OwnExtra.y)) ? 1.0 : 0.0;
+        reach = locked > 0.5 || (itemNear && itemWithin(uv, OwnExtra.y)) ? 0.52 : 0.0;
         // Only the item's own pixels stay still: a pixel beside it, copied unmoved, shows that frame's
         // background there, a dark or light outline around the item when the scenery changes.
         if (Flags.w <= 0.5 && locked > 0.5) tight = nearAt(uv) ? 1.0 : 0.0;
