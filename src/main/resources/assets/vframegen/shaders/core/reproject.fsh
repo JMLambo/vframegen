@@ -1448,11 +1448,40 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     // other frame has a wall behind that edge instead, they were a pale line between the two. Take them from further in.
     else if (matched && !w.entity) {
         vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
-        vec2 way = vec2(0.0);
+        vec2 way = vec2(0.0), close = vec2(0.0);
+        float mine = nearness(texture(depthTex, uv).r);
         for (int k = 0; k < 4; k++) {
             vec2 side = vec2((k & 1) == 0 ? 1.0 : -1.0, 0.0);
             side = k < 2 ? side : side.yx;
-            if (isSky(texture(depthTex, clamp(uv + side * 5.0 * px, 0.0, 1.0)).r)) way += side;
+            float d = texture(depthTex, clamp(uv + side * 5.0 * px, 0.0, 1.0)).r;
+            if (isSky(d)) way += side;
+            else if (nearness(d) > 1.3 * mine) close += side;
+        }
+        // And the edge of a nearer block has coloured the last pixels of what is behind it, as it does with the sky: a thin
+        // line of its own once the block is somewhere else. Those from a little further out.
+        if (close != vec2(0.0)) {
+            vec2 to = normalize(close) * px;
+            for (int k = 1; k <= 3; k++) {
+                vec2 at = clamp(uv + to * float(k), 0.0, 1.0);
+                float d = texture(depthTex, at).r;
+                if (isSky(d) || nearness(d) <= 1.3 * mine) continue;
+#ifdef MOBS
+                if (abs(d - terrainDepth(at, fromB)) > 1.0e-7) break; // (a mob: besideMob)
+#endif
+                // (Where that edge still is next to this pixel, its colour is right.)
+                vec3 landed = landingSpot(depthTex, at, d, false, invViewProj, dstViewProj, fromB);
+                if (landed.z < 0.5 || length((landed.xy - uvDst - (at - uv)) / px) < 5.0) break;
+                vec2 out2 = uv - to * (6.0 - float(k));
+                float own = texture(depthTex, clamp(out2, 0.0, 1.0)).r;
+                if (offscreen(out2) || isSky(own) || abs(nearness(own) / mine - 1.0) > 0.15) break;
+                // (Only what lies between the two colours, on a part of the background that is even: not its own pattern.)
+                vec3 clean = sceneColor(world, noHand, mask, out2, flags), off = sceneColor(world, noHand, mask, uv, flags) - clean;
+                vec3 block = sceneColor(world, noHand, mask, clamp(at + to * 2.0, 0.0, 1.0), flags) - clean;
+                float share = dot(off, block) / max(dot(block, block), 1.0e-6);
+                if (length(off) > 0.08 && share > 0.15 && length(off - share * block) < 0.4 * length(off)
+                        && length(sceneColor(world, noHand, mask, clamp(uv - to * (9.0 - float(k)), 0.0, 1.0), flags) - clean) < 0.4 * length(off)) uv = out2;
+                break;
+            }
         }
         if (way != vec2(0.0)) {
             way = normalize(way);
@@ -2943,10 +2972,15 @@ void main() {
         if (pClean && !p.entity && !nearer) {
             vec2 at = clamp(p.uv, 0.0, 1.0);
             float pd = useB ? texture(DepthB, at).r : texture(DepthA, at).r, found = isSky(pd) ? 0.0 : nearness(pd);
-            if (passesNear(uvDst, useB, found) && trace(uvDst, useB, at)) {
-                float d = useB ? texture(DepthB, at).r : texture(DepthA, at).r;
-                if (!isSky(d) && nearness(d) > 1.5 * found)
-                    color = moveDarkening(useB ? sceneColor(WorldB, NoHandB, MaskB, at, BFlags) : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
+            // (Then in the other frame, where its search found nothing: a far wall this one has sky in front of.)
+            bool shown = false;
+            for (int k = 0; k < 2 && !shown; k++) {
+                bool fromB = (k == 0) == useB;
+                if (k == 0 ? !passesNear(uvDst, useB, found) : found > 0.0 || o.hit || oFixed) continue;
+                if (!trace(uvDst, fromB, at)) continue;
+                float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
+                shown = !isSky(d) && nearness(d) > 1.5 * found;
+                if (shown) color = moveDarkening(fromB ? sceneColor(WorldB, NoHandB, MaskB, at, BFlags) : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
             }
         }
 #endif
