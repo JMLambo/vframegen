@@ -154,6 +154,7 @@ const int R_FLOW = 9, R_MEMORY = 10;
 const float HALO = 12.0; // the same in mobparts.vsh
 
 struct Warp {
+    float err;      // without a match: how far off, in pixels, what stands in for it lands (0: not known)
     bool rim;     // near a mob, where its smoothed edge can have added to the colour
     vec3 color;
     float near;    // bigger = nearer, comparable between A and B
@@ -923,6 +924,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
           mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB) {
     Warp w;
     w.near = -1.0;
+    w.err = 0.0;
     w.rim = false;
     w.hit = true;
     w.entity = false;
@@ -994,6 +996,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         vec2 bestMiss = skyBehind ? uvDst : skyUv;
         float bestMissNear = 0.0;
         bool haveMiss = false;
+        float bestMissErr = 0.0;
         vec2 firstMiss = vec2(0.0); // the way the first near surface that missed has to move to land here
         vec2 closest = vec2(-1.0); // the miss that came nearest to landing here
         float closestErr = 1.0e9, closestNear = 0.0;
@@ -1105,6 +1108,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     bestMiss = cand;
                     bestMissNear = near;
                     haveMiss = true;
+                    bestMissErr = errPx;
                 }
 #ifndef FIRST
                 if (!sky && !mob && !drawn && errPx < closestErr) {
@@ -1179,6 +1183,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 #endif
         uvSrc = haveHit ? bestHit : bestMiss;
         w.near = haveHit ? bestHitNear : bestMissNear;
+        w.err = haveHit ? 0.0 : bestMissErr;
 #ifdef MOBS
         // Behind a mob here, and all the search came by was that mob: from the scenery nearest to it, the farthest of
         // what is around. (Its own colour was left there.)
@@ -2621,6 +2626,16 @@ bool passesNear(vec2 uvDst, bool fromB, float found) {
     }
     return false;
 }
+
+// Whether a spot of the sky is right beside scenery. Ground seen at a very flat angle changes so fast from one pixel to the
+// next that the search went past it and took the sky: slits of sky in the grass along its edge.
+bool skyBeside(vec2 at, bool fromB) {
+    for (int k = 0; k < 4; k++) {
+        vec2 to = at + vec2((k & 1) == 0 ? -12.0 : 12.0, k < 2 ? -12.0 : 12.0) * Params2.zw;
+        if (!offscreen(to) && !isSky(sceneryDepth(to, fromB))) return true;
+    }
+    return false;
+}
 #endif
 
 #if defined(SMOOTHEDGES) && defined(INTERPOLATE) && !defined(FIRST)
@@ -2831,7 +2846,7 @@ void main() {
         }
         float d = useB ? texture(DepthB, clamp(p.uv, 0.0, 1.0)).r : texture(DepthA, clamp(p.uv, 0.0, 1.0)).r;
         float found = isSky(d) ? 0.0 : nearness(d);
-        ask = there > 2.0 * found || passesNear(uvDst, useB, found);
+        ask = there > 2.0 * found || (found == 0.0 && skyBeside(p.uv, useB)) || passesNear(uvDst, useB, found);
     }
     if (e > 0.0 || ask) {
 #ifdef MOBS
@@ -2845,7 +2860,17 @@ void main() {
 #else
     if (e > 0.0) {
         float od = useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r;
+        // (Only when that is about here: a guess that goes far away from this pixel says nothing about it. Unless the
+        // spot is past that one's side of the screen, with scenery there and not a mob: then it is the best there is.)
         oSeesNear = !offscreen(o.uv) && !isSky(od);
+        if (oSeesNear && o.err >= 48.0) {
+            vec2 at = turnedTo(uvDst, !useB), side = clamp(at, 0.0, 1.0);
+            oSeesNear = offscreen(at)
+#ifdef MOBS
+                && abs(sceneryDepth(side, !useB) - (useB ? texture(DepthA, side).r : texture(DepthB, side).r)) <= 1.0e-7
+#endif
+                ;
+        }
         oHidden = o.hasBg;
         // Neither has the spot. Something right beside the camera hid it here, and what the other frame has is far behind that.
         // (What this one's guess is of: the surface it would show.)
@@ -2880,6 +2905,19 @@ void main() {
                                                    : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
                 madeReason = otherReason = R_ROTATION;
                 have = oOk = true;
+            }
+        }
+        // It may have missed something close by there too: the corner of a post that is past this frame's side of the screen.
+        else if (have && o.hit && !o.entity && !pClean && !p.rim && !fixedSpot) {
+            float found = isSky(od) ? 0.0 : nearness(od);
+            vec2 at;
+            if (passesNear(uvDst, !useB, found) && trace(uvDst, !useB, at)) {
+                float d = useB ? texture(DepthA, at).r : texture(DepthB, at).r;
+                if (!isSky(d) && nearness(d) > 1.5 * found) {
+                    made = other = moveDarkening(useB ? sceneColor(WorldA, NoHandA, MaskA, at, AFlags)
+                                                      : sceneColor(WorldB, NoHandB, MaskB, at, BFlags), at, uvDst);
+                    o.uv = at;
+                }
             }
         }
         // The other frame's picture ends as well, and past that neither has the spot: the same fade there.
@@ -2976,7 +3014,7 @@ void main() {
             bool shown = false;
             for (int k = 0; k < 2 && !shown; k++) {
                 bool fromB = (k == 0) == useB;
-                if (k == 0 ? !passesNear(uvDst, useB, found) : found > 0.0 || o.hit || oFixed) continue;
+                if (k == 0 ? !(found == 0.0 && skyBeside(p.uv, useB)) && !passesNear(uvDst, useB, found) : found > 0.0 || o.hit || oFixed) continue;
                 if (!trace(uvDst, fromB, at)) continue;
                 float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
                 shown = !isSky(d) && nearness(d) > 1.5 * found;

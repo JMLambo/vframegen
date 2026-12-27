@@ -7,6 +7,7 @@
 - **No more holes in blocks right next to you**: when you moved fast past a tree or a pillar close by, the extra frames could show holes in it, with the world behind showing through. Blocks close to you now stay whole.
 - **No more dark dots around mobs**: up close, a mob's edge could show a row of tiny black dots in the extra frames. Those are gone.
 - **Close blocks keep their shape when you rush past them**: moving fast right next to a tree or a pillar could cut a piece out of its top or side in the extra frames. The whole block is there now.
+- **Cleaner edges against the sky**: when you moved fast, the grass at the edge of a hill could leave loose lines or slits of sky next to it, and a post close to you could lose its top corner. Those are fixed.
 - **Cleaner spot where a near block meets something far away**: a wall far behind a pillar could look doubled or torn where the two meet, and with a shader pack a thin pale line could show between them. Both are gone.
 - **Extra frames are much cheaper**: finding other mods' labels in the world ("Move any mod's world labels", on by default) was slowing down every extra frame, even with no labels on screen. That work is now done in a much lighter way, so you should get more frames per second, with or without a shader pack. The labels themselves move just like before.
 - **No more "shield" around mobs far away**: with something detailed behind a mob, like the houses of a village, the extra frames could show a flickering, see-through ring around it. The background next to mobs now stays as it is.
