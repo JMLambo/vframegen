@@ -6,7 +6,9 @@
 - **Less block colour where the background shows**: when a block moved over a spot, the extra frames could fill the gap with the block's colour instead of what was really behind it. They now use the background.
 - **No more holes in blocks right next to you**: when you moved fast past a tree or a pillar close by, the extra frames could show holes in it, with the world behind showing through. Blocks close to you now stay whole.
 - **No more dark dots around mobs**: up close, a mob's edge could show a row of tiny black dots in the extra frames. Those are gone.
-- **Extra frames are a little cheaper without a shader pack**: the mod now skips work it did not need, which more than makes up for the fixes above. With a shader pack the cost stays about the same.
+- **Close blocks keep their shape when you rush past them**: moving fast right next to a tree or a pillar could cut a piece out of its top or side in the extra frames. The whole block is there now.
+- **Cleaner spot where a near block meets something far away**: a wall far behind a pillar could look doubled or torn where the two meet, and with a shader pack a thin pale line could show between them. Both are gone.
+- **Extra frames are much cheaper**: finding other mods' labels in the world ("Move any mod's world labels", on by default) was slowing down every extra frame, even with no labels on screen. That work is now done in a much lighter way, so you should get more frames per second, with or without a shader pack. The labels themselves move just like before.
 - **No more "shield" around mobs far away**: with something detailed behind a mob, like the houses of a village, the extra frames could show a flickering, see-through ring around it. The background next to mobs now stays as it is.
 - **A likely fix for the crash on RTX 50 cards**: with an NVIDIA RTX 50 card and Vulkan, the game could crash soon after you loaded a world with frame generation on. It looks like a problem in NVIDIA's driver, and VFrameGen now avoids the thing that seems to set it off.
 
