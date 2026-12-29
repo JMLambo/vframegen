@@ -23,6 +23,8 @@
 - **Fewer ghost outlines in the sky**: a post or chain could leave a faint outline of itself in the sky when you moved fast. There are fewer of those now, and they are fainter.
 - **Smoother background next to posts and chains**: when you moved fast, the wall or horizon right beside a post could jump up or down a little, or show a scrap of the post itself. It now lines up much better.
 - **Text on top of the minimap stays straight**: other text or boxes lying over Xaero's turning minimap could tilt along with the map. Only the map turns now.
+- **No more outline of your held item on ice, glass and water**: with a shader pack, turning or walking over ice could show the shape of whatever you were holding next to it, in both modes. The ice now simply carries on there.
+- **Cleaner ice and glass with a shader pack**: ice could show thin lines where the ground below it changes, the top edge of a glass pane close to you could go missing, and the sky behind glass could cut pieces out of the wall next to it. All three are fixed.
 
 ## 1.0.0-beta.17.1
 

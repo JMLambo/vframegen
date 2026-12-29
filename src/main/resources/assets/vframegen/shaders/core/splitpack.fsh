@@ -151,6 +151,14 @@ vec3 scene(sampler2D tex, ivec2 p) {
     return mix(vec3(0.0), min(c, vec3(1.0e4)), greaterThan(c, vec3(0.0)));
 }
 
+float nearness(float d) {
+#ifdef REVERSED
+    return d;
+#else
+    return 1.0 - d;
+#endif
+}
+
 vec3 tone(vec3 x) {
     return pow(x / (1.0 + x), vec3(1.0 / 2.2));
 }
@@ -195,9 +203,35 @@ void main() {
     float cov = both / n - sum.x * sum.y / (n * n);
     // The part of the detail that is the world behind's; the rest is the block's own (a frame, a wave).
     float known = clamp(cov * cov / max(var.x * var.y, 1.0e-10), 0.0, 1.0);
-    // Little to tell it by (a plain wall behind, a busy block): towards halfway.
-    float unsure = 1.0e-4 + var.y * (1.0 - known);
-    float through = clamp((cov + 0.5 * unsure) / (var.x + unsure), 0.0, 1.0);
+    // Little to tell it by (a plain wall behind, a busy block): as in a wider part of the same surface around it, and
+    // where that does not tell either, towards halfway. (Always halfway was far off on plain ground below ice, and right
+    // where the ground has an edge: that showed as lines in the ice.)
+    float unsure = 1.0e-4 + var.y * (1.0 - known), usual = 0.5;
+    if (unsure > 0.25 * var.x) {
+        vec2 total = sum, square = squares;
+        float cross = both, m = float(count);
+        float mine = nearness(texelFetch(Surface, inside(at), 0).r);
+        for (int i = 0; i < 10; i++) {
+            float turn = 2.3999632 * float(i), r = 4.0 + 64.0 * sqrt((float(i) + 0.5) / float(10));
+            ivec2 p = inside(at + ivec2(vec2(cos(turn), sin(turn)) * r));
+            if (!layerAt(p)) continue;
+            float near = nearness(texelFetch(Surface, p, 0).r);
+            if (mine > 0.0 && abs(near / mine - 1.0) > 0.3) continue;
+            vec2 v = pow(vec2(dot(scene(Before, p), luma), dot(scene(After, p), luma)), power.xy) * bright;
+            v = pow(v / (1.0 + v), vec2(1.0 / 2.2));
+            total += v;
+            square += v * v;
+            cross += v.x * v.y;
+            m += 1.0;
+        }
+        m = max(m, 1.0);
+        vec2 vary = max(square / m - total * total / (m * m), vec2(0.0));
+        float with = cross / m - total.x * total.y / (m * m);
+        float told = clamp(with * with / max(vary.x * vary.y, 1.0e-10), 0.0, 1.0);
+        float doubt = 1.0e-4 + 1.0 * vary.y * (1.0 - told);
+        usual = clamp((with + 0.5 * doubt) / (vary.x + doubt), 0.0, 1.0);
+    }
+    float through = clamp((cov + usual * unsure) / (var.x + unsure), 0.0, 1.0);
     // Both in one channel: known in 16 steps, and the fraction is through.
     // (Within what a half float can hold.)
     fragColor = vec4(min(exposure, vec3(6.0e4)), floor(known * 15.0 + 0.5) + through * 0.99);
