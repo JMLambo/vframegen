@@ -575,9 +575,10 @@ float dim = 1.0;
 // A label or a line of lyrics is drawn at the pixel: it brings what lies under it along.
 bool undimmed = false;
 
-// How much of the world's colour the mask's pixel says is taken away. (0.52 of its blue: near the held item.)
+// How much of the world's colour the mask's pixel says is taken away. (0.52 of its blue: near the held item. The mask
+// has 8 bits: that is stored as 133 of 255, and the rest of 0.52 looked like a faint darkening, so the GUI was left out there.)
 float takenBy(vec4 m) {
-    return (m.b > 0.5 ? m.b - 0.52 : m.b) / 0.45;
+    return (m.b > 0.5 ? m.b - 133.0 / 255.0 : m.b) / 0.45;
 }
 
 // Whether the GUI at the pixel only darkens the world, in this source (m: its mask there) and in the other: what
@@ -1716,7 +1717,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
 #endif
     w.color = c;
-    if (bgUv.x >= 0.0) {
+    if (bgUv.x >= 0.0 && !taintedAt(mask, bgUv, uvDst, flags)) {
         w.hasBg = true;
 #ifndef INTERPOLATE
         w.bgAt = bgUv;
@@ -2703,14 +2704,17 @@ void main() {
 //
 // Which spot of the source's layer is at output pixel uvDst: the search of warp(), by the surfaces' own depth.
 // found: false where the source does not have the spot (hidden behind something nearer, or off its screen).
+// under: the spot of the source that belongs here, where it is the held item that hides it (x below 0: none).
+// smear: how much of a shader pack's smear of the held item came along with it (as in warp(): slow, it is not seen).
 vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, mat4 invViewProj, mat4 dstViewProj,
-             mat4 viewProjRot, vec4 flags, bool fromB, out bool found) {
+             mat4 viewProjRot, vec4 flags, bool fromB, out bool found, out float smear, out vec2 under) {
     bool useDepth = flags.w > 0.5;
     ivec2 size = textureSize(layer, 0);
     vec2 screen = Out.x / Params2.zw;
     vec3 sky = projectDirection(uvDst, viewProjRot);
     bool skyBehind = sky.z < 0.5;
     found = false;
+    under = vec2(-1.0);
     vec2 hit = uvDst, miss = skyBehind ? uvDst : sky.xy;
     float hitNear = -2.0, missNear = 2.0;
     bool hitBlock = !useDepth;
@@ -2718,8 +2722,31 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
         found = !skyBehind;
         hit = sky.xy;
     }
-    for (int chain = skyBehind ? 1 : 0; chain < 2 && useDepth; chain++) {
+    for (int chain = skyBehind ? 1 : 0; chain < 3 && useDepth; chain++) {
         vec2 uv = chain == 0 ? sky.xy : uvDst;
+        if (chain == 2) {
+            // No block found. The edge of a pane close by moves far, and both of those are past it (it lost its frame
+            // against the sky): from the block around here that comes nearest to this pixel.
+            if (found && hitBlock) break;
+            float close = 1.0e9;
+            for (int k = 7; k >= 0; k--) {
+                if (k == 3 && close > 1.0e8) break;
+                float turn = 1.5708 * float(k & 3) + (k < 4 ? 0.0 : 0.7854);
+                vec2 to = (skyBehind ? uvDst : sky.xy) + vec2(cos(turn), sin(turn)) * (k < 4 ? 14.0 : 48.0) * Params2.zw;
+                if (offscreen(to) || texelFetch(layer, clamp(ivec2(to * vec2(size)), ivec2(0), size - 1), 0).a <= 0.0) continue;
+                float d = texture(depthTex, to).r;
+                if (isSky(d)) continue;
+                vec4 p = invViewProj * vec4(to * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+                p = dstViewProj * vec4(p.xyz / p.w, 1.0);
+                if (p.w <= 1.0e-6) continue;
+                vec2 off = uvDst - (p.xy / p.w) * 0.5 - 0.5;
+                float away = length(off * screen);
+                if (away >= close) continue;
+                close = away;
+                uv = to + off;
+            }
+            if (close > 1.0e8) break;
+        }
         for (int i = 0; i < 6; i++) {
             vec2 uvc = clamp(uv, 0.0, 1.0);
             float d = depthAt(depthTex, uvc);
@@ -2752,9 +2779,13 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                     hitBlock = block;
                     found = true;
                 }
-            } else if (err >= 1.0 && near < missNear) {
-                missNear = near;
-                miss = uvc;
+            } else {
+                if (err >= 1.0 && near < missNear) {
+                    missNear = near;
+                    miss = uvc;
+                }
+                // (The search ends on the item: its own depth is in the way, and it does not move.)
+                if (!block && uvc == uv && nearLocked(mask, uvc, flags)) under = uvc;
             }
             if (far || err < 0.05) break;
             uv += uvDst - landed;
@@ -2764,39 +2795,140 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
     if (offscreen(at)) found = false;
     at = clamp(at, 0.0, 1.0);
     // Filtered on a block, so that its edges are smooth. What is no block has no layer, whatever is next to it.
-    vec4 c = found && hitBlock ? textureLod(layer, at, 0.0)
-                               : texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
+    smear = found && taintedAt(mask, at, uvDst, flags)
+            ? smoothstep(4.0, 14.0, length((at - uvDst) / Params2.zw) * 1080.0 * Params2.w) : 0.0;
+    // The item's own smooth edge is in the few pixels right beside it: carried along, a dark line around the item.
+    if (found && flags.y > 0.5 && textureLod(mask, at, 0.0).g > 0.2) smear = max(smear, smoothstep(0.5, 2.0, length((at - uvDst) / Params2.zw)));
+    // (Not filtered right beside the held item either: the layer is empty below it, and that made a dark line.)
+    bool beside = flags.y > 0.5 && textureLod(mask, at, 0.0).a > 0.0;
+    vec4 c = found && hitBlock && !beside ? textureLod(layer, at, 0.0)
+                                          : texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
+    if (beside && hitBlock && c.a <= 0.0) found = false;
+    if (found) under = at;
     return vec4(moveDarkening(c.rgb, at, uvDst), c.a);
 }
 
-vec4 layerFrom(bool fromB, vec2 uvDst, out bool found) {
+// Whether that source has the world there, and nothing of the held item in it.
+bool layerClean(bool fromB, vec2 uv) {
 #ifdef INTERPOLATE
-    if (fromB) return layerAt(uvDst, NoHandB, DepthB, MaskB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, found);
+    if (fromB) return !(BFlags.y > 0.5 && max(textureLod(MaskB, uv, 0.0).g, textureLod(MaskB, uv, 0.0).b) > 0.5);
 #endif
-    return layerAt(uvDst, NoHandA, DepthA, MaskA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, found);
+    return !(AFlags.y > 0.5 && max(textureLod(MaskA, uv, 0.0).g, textureLod(MaskA, uv, 0.0).b) > 0.5);
+}
+
+#ifdef INTERPOLATE
+const int SOURCES = 2;
+#else
+const int SOURCES = 1;
+#endif
+
+// Behind the held item in every source: the layer from around the item, the nearest most (as besideItem does for the
+// world behind it). Without it there was a hole in the ice or the glass, an outline of the item with the dark ground
+// below. False: it is not the item that hides it.
+bool layerBeside(bool fromB, vec2 uvDst, vec2 under, out vec4 color) {
+    color = vec4(0.0);
+    vec3 sky = projectDirection(uvDst, AViewProjRot);
+#ifdef INTERPOLATE
+    if (fromB) sky = projectDirection(uvDst, BViewProjRot);
+#endif
+    bool turned = sky.z > 0.5 && !offscreen(sky.xy) && !layerClean(fromB, sky.xy);
+    // Where the item hides it: by the turn alone, or where the search ended on it, or straight below the pixel.
+    // (Between two frames the turn is most of it. Low latency looks further ahead: the search first.)
+#ifdef INTERPOLATE
+    if (turned) under = sky.xy;
+    else if (under.x < 0.0 || layerClean(fromB, under)) under = uvDst;
+#else
+    if (under.x < 0.0 || layerClean(fromB, under)) under = turned ? sky.xy : uvDst;
+#endif
+    if (layerClean(fromB, under)) return false;
+    float total = 0.0, blocks = 0.0;
+    for (int k = 0; k < 8; k++) {
+        float angle = float(k) * 0.78539816, hidden = 0.0, d = 0.004;
+        vec2 dir = vec2(cos(angle) * Params2.z / Params2.w, sin(angle)); // one screen height long
+        for (int i = 0; i < 12; i++) {
+            if (offscreen(under + dir * d)) break;
+            if (!layerClean(fromB, under + dir * d)) {
+                hidden = d;
+                d *= 1.5;
+                continue;
+            }
+            for (int j = 0; j < 5; j++) {
+                float mid = (hidden + d) * 0.5;
+                if (layerClean(fromB, under + dir * mid)) d = mid; else hidden = mid;
+            }
+            vec2 side = vec2(-sin(angle) * Params2.z / Params2.w, cos(angle)) * d * 0.35;
+            float weight = 1.0 / (d * d);
+            for (int j = 0; j < 4; j++) {
+                float s = float(j) * 0.6666667 - 1.0;
+                vec2 from = under + dir * (d + min(d, 0.015) * (1.0 + 1.5 * abs(s))) + side * s;
+                if (offscreen(from) || !layerClean(fromB, from)) continue;
+                vec4 c = vec4(0.0);
+#ifdef INTERPOLATE
+                c = fromB ? textureLod(NoHandB, from, 0.0) : textureLod(NoHandA, from, 0.0);
+#else
+                c = textureLod(NoHandA, from, 0.0);
+#endif
+                total += weight;
+                if (c.a <= 0.0) continue;
+                color += vec4(moveDarkening(c.rgb, from, uvDst), c.a) * weight;
+                blocks += weight;
+            }
+            break;
+        }
+    }
+    if (total <= 0.0) return false;
+    // (The edge of the ice behind the item, or none there: not half a pane.)
+    color = blocks > 0.2 * total ? color / blocks : vec4(0.0);
+    return true;
+}
+
+vec4 layerFrom(bool fromB, vec2 uvDst, out bool found, out float smear, out vec2 under) {
+#ifdef INTERPOLATE
+    if (fromB) return layerAt(uvDst, NoHandB, DepthB, MaskB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, found, smear, under);
+#endif
+    return layerAt(uvDst, NoHandA, DepthA, MaskA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, found, smear, under);
 }
 
 void main() {
     fragColor = vec4(0.0);
     bool found;
+    float smear;
+    vec2 under[2];
+    under[0] = under[1] = vec2(-1.0);
 #ifdef INTERPOLATE
     // The same frame decides as for the world behind: the one nearer in time, the other only for what it lacks.
     bool useB = Mix.x >= 0.5;
-    vec4 c = layerFrom(useB, texCoord, found);
-    if (!found) {
-        vec4 other = layerFrom(!useB, texCoord, found);
-        if (found) c = other;
+    // (On the held item there is nothing to look for.)
+    vec4 m = useB ? textureLod(MaskB, texCoord, 0.0) : textureLod(MaskA, texCoord, 0.0);
+    if (useB ? (BFlags.x > 0.5 && m.r > 0.5) || (BFlags.y > 0.5 && m.a > 0.5) : (AFlags.x > 0.5 && m.r > 0.5) || (AFlags.y > 0.5 && m.a > 0.5)) return;
+    vec4 c = layerFrom(useB, texCoord, found, smear, under[0]);
+    float most = found ? smear : 1.0; // how much of something else to show
+    if (most > 0.0) {
+        vec4 other = layerFrom(!useB, texCoord, found, smear, under[1]);
+        if (found && smear < most) {
+            c = mix(c, other, most);
+            most = most * smear;
+        }
     }
 #else
     const bool useB = false;
-    vec4 c = layerFrom(false, texCoord, found);
+    vec4 c = layerFrom(false, texCoord, found, smear, under[0]);
+    float most = found ? smear : 1.0;
 #endif
     // Last: most pixels have no block, and need no answer.
-    if (c == vec4(0.0)) return;
+    if (most <= 0.0 && c == vec4(0.0)) return;
 #ifdef INTERPOLATE
     if (useB && fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true)) return;
 #endif
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+    if (most > 0.0) {
+        // (One call in the code: a second copy of it slowed every pixel.)
+        vec4 made;
+        bool have = false;
+        for (int k = 0; k < SOURCES && !have; k++) have = layerBeside((k == 0) == useB, texCoord, under[k], made);
+        if (have) c = mix(c, made, most);
+        if (c == vec4(0.0)) return;
+    }
     fragColor = vec4(c.rgb * dim, c.a);
 }
 #else
@@ -2812,11 +2944,23 @@ void sightLine(vec2 uvDst, bool fromB, out vec4 c0, out vec4 c1) {
     c1 = (fromB ? BViewProjRot : AViewProjRot) * vec4(normalize(dir), 0.0);
 }
 
+// Whether that is the depth of the held item: with a shader pack it is in the picture, and in the world's depth.
+bool heldDepth(float d, bool fromB) {
+#ifdef INTERPOLATE
+    vec4 flags = fromB ? BFlags : AFlags;
+#else
+    vec4 flags = AFlags;
+#endif
+    return flags.y > 0.5 && (Params2.x > 0.5 ? d > flags.z : d < flags.z);
+}
+
+// (The held item is no scenery: taken for a block close by, pieces of it were drawn next to it.)
 float sceneryDepth(vec2 uv, bool fromB) {
 #ifdef MOBS
     return terrainDepth(uv, fromB);
 #else
-    return fromB ? texture(DepthB, uv).r : texture(DepthA, uv).r;
+    float d = fromB ? texture(DepthB, uv).r : texture(DepthA, uv).r;
+    return heldDepth(d, fromB) ? (Params2.x > 0.5 ? 0.0 : 1.0) : d;
 #endif
 }
 
@@ -2879,6 +3023,7 @@ bool trace(vec2 uvDst, bool fromB, out vec2 at) {
                 else known = false; // (a dropped item: where it was is not where it is)
             }
 #endif
+            if (heldDepth(d, fromB)) known = false; // (the scenery there is behind the held item)
             if (known && !isSky(d)) {
                 off = now - c.w * (inv * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w;
                 hidden = off < 0.0;
@@ -2896,10 +3041,8 @@ bool trace(vec2 uvDst, bool fromB, out vec2 at) {
                     float d = fromB ? texture(DepthB, to).r : texture(DepthA, to).r;
                     if (abs(terrainDepth(to, fromB) - d) > 1.0e-7) return false;
                 }
-                return true;
-#else
-                return true;
 #endif
+                return clean(fromB, uv); // (nor what a shader pack smeared of the held item)
             }
             if (hidden) lo = now; else hi = now;
             if (++halving > 6) return false;

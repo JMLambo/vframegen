@@ -4137,6 +4137,9 @@ public final class FrameGenerator {
     /** Iris' textures can't be copied from, only sampled: draw the depth in with vanilla's depth blit. */
     private void drawDepth(GpuTexture src, FrameSlot c) {
         if (!irisDepthView(src, c)) return;
+        // (That leaves out the sky: the depth of a pane in front of it stayed there, and the sky behind glass moved like
+        // the glass, over the edge of whatever stands next to it.)
+        RenderSystem.getDevice().createCommandEncoder().clearDepthTexture(c.depth, 0.0);
         var descriptor = com.mojang.renderpearl.api.commands.RenderPassDescriptor.builder(() -> "VFrameGen depth before translucents")
                 .withDepthAttachment(c.depthView, java.util.OptionalDouble.empty()).build();
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(descriptor)) {
