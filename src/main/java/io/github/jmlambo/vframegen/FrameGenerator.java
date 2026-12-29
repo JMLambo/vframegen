@@ -3894,8 +3894,10 @@ public final class FrameGenerator {
     }
 
     // With a shader pack: its scene before and after translucent blocks.
-    private GpuTexture packBefore, packAfter, packCurve, packSamples, packStats;
-    private GpuTextureView packBeforeView, packAfterView, packCurveView, packSamplesView, packStatsView;
+    private GpuTexture packBefore, packAfter, packCurve, packLastCurve, packSamples, packStats;
+    private GpuTextureView packBeforeView, packAfterView, packCurveView, packLastCurveView, packSamplesView, packStatsView;
+    /** What CURVE wrote for the last real frame is there: it only goes a part of the way from it. */
+    private boolean packCurveKnown;
     private boolean packBeforeCaptured, packAfterCaptured;
 
     /** From IrisPipelineMixin: the shader pack's scene, right before or right after translucent blocks are drawn into it. */
@@ -3919,12 +3921,14 @@ public final class FrameGenerator {
                 packAfter = device.createTexture("VFrameGen shader pack scene after translucent blocks", usage, scene.getFormat(), w, h, 1, 1);
                 packAfterView = device.createTextureView(packAfter);
                 usage = GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING;
-                packSamples = device.createTexture("VFrameGen shader pack scene samples", usage, GpuFormat.RGBA16_FLOAT, 16, 9, 1, 1);
+                packSamples = device.createTexture("VFrameGen shader pack scene samples", usage, GpuFormat.RGBA16_FLOAT, 72, 29, 1, 1);
                 packSamplesView = device.createTextureView(packSamples);
                 packStats = device.createTexture("VFrameGen shader pack exposure", usage, GpuFormat.RGBA16_FLOAT, Math.ceilDiv(w, 2), Math.ceilDiv(h, 2), 1, 1);
                 packStatsView = device.createTextureView(packStats);
+                packLastCurve = device.createTexture("VFrameGen shader pack scene curve before", usage, GpuFormat.RGBA16_FLOAT, 35, 1, 1, 1);
+                packLastCurveView = device.createTextureView(packLastCurve);
                 // Last: the check above goes by it.
-                packCurve = device.createTexture("VFrameGen shader pack scene curve", usage, GpuFormat.RGBA16_FLOAT, 1, 1, 1, 1);
+                packCurve = device.createTexture("VFrameGen shader pack scene curve", usage, GpuFormat.RGBA16_FLOAT, 35, 1, 1, 1);
                 packCurveView = device.createTextureView(packCurve);
             }
             boolean ok = copy(scene, after ? packAfter : packBefore);
@@ -3937,10 +3941,11 @@ public final class FrameGenerator {
     }
 
     private void closePackScene() {
-        for (GpuTextureView v : new GpuTextureView[]{packBeforeView, packAfterView, packCurveView, packSamplesView, packStatsView}) if (v != null) v.close();
-        for (GpuTexture t : new GpuTexture[]{packBefore, packAfter, packCurve, packSamples, packStats}) if (t != null) t.close();
-        packBeforeView = packAfterView = packCurveView = packSamplesView = packStatsView = null;
-        packBefore = packAfter = packCurve = packSamples = packStats = null;
+        for (GpuTextureView v : new GpuTextureView[]{packBeforeView, packAfterView, packCurveView, packLastCurveView, packSamplesView, packStatsView}) if (v != null) v.close();
+        for (GpuTexture t : new GpuTexture[]{packBefore, packAfter, packCurve, packLastCurve, packSamples, packStats}) if (t != null) t.close();
+        packBeforeView = packAfterView = packCurveView = packLastCurveView = packSamplesView = packStatsView = null;
+        packBefore = packAfter = packCurve = packLastCurve = packSamples = packStats = null;
+        packCurveKnown = false;
     }
 
     /** splitLayers with a shader pack (splitpack.fsh). Before slot c's depth is replaced by the opaque world's. */
@@ -3958,8 +3963,15 @@ public final class FrameGenerator {
             GpuTextureView picture = scene ? c.worldView : afterColorView;
             boolean reversedZ = ndcDepthAt(c.proj, 1.0f) > ndcDepthAt(c.proj, 100.0f);
             packPass(c, null, picture, reversedZ, "SURFACE");
-            packPass(c, packSamplesView, picture, false, "SAMPLES");
-            packPass(c, packCurveView, picture, false, "CURVE");
+            packPass(c, packSamplesView, picture, reversedZ, "SAMPLES");
+            GpuTexture curve = packLastCurve;
+            GpuTextureView curveView = packLastCurveView;
+            packLastCurve = packCurve;
+            packLastCurveView = packCurveView;
+            packCurve = curve;
+            packCurveView = curveView;
+            packPass(c, packCurveView, picture, false, packCurveKnown ? "CURVE" : "FIRST");
+            packCurveKnown = true;
             packPass(c, packStatsView, picture, reversedZ, "STATS");
             packPass(c, c.noHandView, picture, reversedZ, "BEHIND");
             packPass(c, c.layerView, picture, false, "LAYER");
@@ -3974,8 +3986,9 @@ public final class FrameGenerator {
     private void packPass(FrameSlot c, GpuTextureView to, GpuTextureView picture, boolean reversedZ, String step) {
         String[] textures = switch (step) {
             case "SURFACE" -> new String[]{"OpaqueDepth", "Surface", "Mask"};
-            case "SAMPLES" -> new String[]{"Mask", "After", "Picture"};
-            case "CURVE" -> new String[]{"Samples"};
+            case "SAMPLES" -> new String[]{"OpaqueDepth", "Surface", "Mask", "After", "Picture"};
+            case "CURVE" -> new String[]{"Samples", "Last"};
+            case "FIRST" -> new String[]{"Samples"};
             case "STATS" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve"};
             case "BEHIND" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve", "Stats"};
             default -> new String[]{"Picture", "Behind"};
@@ -3999,6 +4012,7 @@ public final class FrameGenerator {
                     case "After" -> packAfterView;
                     case "Samples" -> packSamplesView;
                     case "Curve" -> packCurveView;
+                    case "Last" -> packLastCurveView;
                     case "Stats" -> packStatsView;
                     case "Behind" -> c.noHandView;
                     default -> picture;
@@ -4101,7 +4115,7 @@ public final class FrameGenerator {
                     .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
             if (java.util.Arrays.asList(defines).contains("SURFACE")) builder.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, true));
             else builder.withColorTargetState(new ColorTargetState(Optional.empty(), shader.equals("blocktiles") ? GpuFormat.R16_FLOAT
-                    : java.util.stream.Stream.of(defines).anyMatch(java.util.Set.of("SAMPLES", "CURVE", "STATS")::contains) ? GpuFormat.RGBA16_FLOAT
+                    : java.util.stream.Stream.of(defines).anyMatch(java.util.Set.of("SAMPLES", "CURVE", "FIRST", "STATS")::contains) ? GpuFormat.RGBA16_FLOAT
                     : colorFormat, writeMask));
             if (textures.length > 0) {
                 BindGroupLayout.Builder layout = BindGroupLayout.builder();
