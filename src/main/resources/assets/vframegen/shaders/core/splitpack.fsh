@@ -6,18 +6,23 @@
 // not in the finished picture. It is worked out from the pack's scene before and after the blocks were drawn:
 //
 //  - how the pack turns scene colour into the finished picture around here (an exposure per colour channel), from the
-//    scene with the blocks and the finished picture; with it, the scene without them gives the world behind;
+//    scene with the blocks and the finished picture, and at each distance (its haze), from where no block is in front;
+//    with it, the scene without them gives the world behind;
 //  - how much of that still shows through the block: how closely the scene with the blocks follows the one without.
 //
 // The layer is what is left: Picture = behind * (1 - a) + layer holds whatever the estimates are, so a generated frame
 // at the real frame's own camera is that frame. An estimate that is off only moves a little with the wrong surface.
 //
-// In this order. SURFACE: the depth that moves the layer. SAMPLES (16 x 9) and CURVE (one pixel): the power the pack's
-// scene is stored with. STATS (half the size): the exposure, and how much shows through. BEHIND: the world behind, and
+// In this order. SURFACE: the depth that moves the layer. SAMPLES and CURVE (both tiny): the power the pack's
+// scene is stored with, and its haze by distance. STATS (half the size): the exposure, and how much shows through. BEHIND: the world behind, and
 // in alpha how much of it shows through. LAYER: the layer (premultiplied).
 
+#ifdef FIRST // CURVE, with none before it
+#define CURVE
+#endif
+
 // (Only what a step uses: the game refuses a shader with a texture its pipeline does not have.)
-#if defined(SURFACE) || defined(STATS) || defined(BEHIND)
+#if defined(SURFACE) || defined(SAMPLES) || defined(STATS) || defined(BEHIND)
 uniform sampler2D OpaqueDepth; // the world before translucent blocks
 uniform sampler2D Surface;     // SURFACE: the depth with them in it; after that: what SURFACE wrote
 #endif
@@ -36,6 +41,9 @@ uniform sampler2D Picture;     // the finished picture
 #endif
 #ifdef CURVE
 uniform sampler2D Samples;
+#ifndef FIRST
+uniform sampler2D Last;        // what this step wrote for the real frame before
+#endif
 #endif
 #ifdef BEHIND
 uniform sampler2D Stats;
@@ -100,8 +108,56 @@ vec3 untone(vec3 c) {
     return l / (1.0 - l);
 }
 
+#ifndef CURVE
+bool layerAt(ivec2 p) {
+    return nearer(texelFetch(Surface, p, 0).r, texelFetch(OpaqueDepth, p, 0).r);
+}
+
+vec3 scene(sampler2D tex, ivec2 p) {
+    vec3 c = texelFetch(tex, p, 0).rgb;
+    // (A pack can leave infinities or NaN in its scene.)
+    return mix(vec3(0.0), min(c, vec3(1.0e4)), greaterThan(c, vec3(0.0)));
+}
+
+float nearness(float d) {
+#ifdef REVERSED
+    return d;
+#else
+    return 1.0 - d;
+#endif
+}
+
+#endif
+
+// The table of the pack's haze by distance (CURVE): a step for each half octave.
+const int STEPS = 17;
+// SAMPLES below the first 9 rows: spots all over the screen to make it from.
+const ivec2 SPOTS = ivec2(36, 20);
+
+#ifndef CURVE
+float hazeStep(float near) {
+    return clamp(-2.0 * log2(max(near, 1.0e-9)) - 9.0, 0.0, float(STEPS - 1));
+}
+#endif
+
 #ifdef SAMPLES
 void main() {
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    if (texel.y >= 9) {
+        // Left half: the scene there, and the step of its distance (or -1: not to go by). Right half: the picture.
+        ivec2 spot = ivec2(texel.x % SPOTS.x, texel.y - 9);
+        last = textureSize(Picture, 0) - 1;
+        vec2 shift = 0.35 * vec2(cos(float(spot.x * 7 + spot.y * 3)), sin(float(spot.x * 5 + spot.y * 11)));
+        ivec2 p = inside(ivec2((vec2(spot) + 0.5 + shift) / vec2(SPOTS) * vec2(last + 1)));
+        float d = nearness(texelFetch(OpaqueDepth, p, 0).r);
+        bool good = d > 0.0 && !layerAt(p) && texelFetch(Mask, p, 0).a < 0.5;
+        fragColor = texel.x < SPOTS.x ? vec4(scene(After, p), good ? hazeStep(d) : -1.0) : vec4(untone(texelFetch(Picture, p, 0).rgb), 1.0);
+        return;
+    }
+    if (texel.x >= 16) {
+        fragColor = vec4(0.0);
+        return;
+    }
     // Some packs keep their scene linear, others as pow(light, 1 / 2.2) or their own. The slope between the
     // logarithms of the scene and of the light in the finished picture, all over the screen, is that power.
     // Each pixel here: the averages of 3 x 3 spots of its part of the screen (x, y, x * y, x * x), for CURVE to add up.
@@ -138,27 +194,53 @@ void main() {
     // Few parts, or all about as bright: held to linear.
     const float few = 1.0;
     float var = sum.w - sum.x * sum.x / max(n, 1.0), cov = sum.z - sum.x * sum.y / max(n, 1.0);
-    fragColor = vec4(clamp((cov + few) / (var + few), 0.5, 4.0), 0.0, 0.0, 1.0);
-}
+    float power = clamp((cov + few) / (var + few), 0.5, 4.0);
+    fragColor = vec4(power, 0.0, 0.0, 1.0);
+    int texel = int(gl_FragCoord.x) - 1;
+    if (texel < 0) return;
+    // The rest: what the pack does to the world at each distance, light = scene * x + y (x: the first STEPS texels,
+    // y: the others). Haze adds light and leaves less of the detail: by an exposure alone, the world behind a pane
+    // came out too dark and harsh, and showed as a dark strip next to a pane that moved off it. From the whole screen,
+    // where no block is in front (ice has a pattern of its own, which would pass for haze).
+    float here = float(texel % STEPS);
+    vec3 lights = vec3(0.0), froms = vec3(0.0);
+    vec2 squares = vec2(0.0); // from * from, from * light
+    float m = 1.0e-9, found = 0.0;
+    for (int j = 0; j < SPOTS.y; j++) {
+        for (int i = 0; i < SPOTS.x; i++) {
+            vec4 spot = texelFetch(Samples, ivec2(i, 9 + j), 0);
+            if (spot.w < 0.0) continue;
+            float off = spot.w - here;
+            float w = 1.0 / (1.0 + 1.0 * off * off);
+            w = w * w;
+            found += w;
+            vec3 shown = texelFetch(Samples, ivec2(SPOTS.x + i, 9 + j), 0).rgb, made = pow(spot.rgb, vec3(power));
+            // (Bright things would outweigh all others.)
+            float x = dot(made, luma), y = dot(shown, luma);
+            w /= 1.0e-3 + y * y;
+            lights += w * shown;
+            froms += w * made;
+            squares += w * x * vec2(x, y);
+            m += w;
+        }
+    }
+    float middle = dot(froms, luma) / m, middleLight = dot(lights, luma) / m;
+    float spread = max(squares.x / m - middle * middle, 0.0), joint = squares.y / m - middle * middleLight;
+    float plain = 0.005 * middle * middle + 1.0e-12;
+    float left = clamp((joint * middle / max(middleLight, 1.0e-6) + plain) / (spread + plain), 0.1, 1.0);
+    vec3 clear = lights / max(froms, vec3(1.0e-9)) * left;
+    vec4 now = texel < STEPS ? vec4(min(clear, vec3(6.0e4)), 0.0) : vec4(max(lights - clear * froms, vec3(0.0)) / m, 0.0);
+    // One frame's spots are few for that, and it would flicker: a tenth of the way per frame. What is not in sight now
+    // stays known for a few seconds. (Alpha: how well it is known.)
+#ifdef FIRST
+    vec4 old = vec4(0.0);
 #else
-bool layerAt(ivec2 p) {
-    return nearer(texelFetch(Surface, p, 0).r, texelFetch(OpaqueDepth, p, 0).r);
-}
-
-vec3 scene(sampler2D tex, ivec2 p) {
-    vec3 c = texelFetch(tex, p, 0).rgb;
-    // (A pack can leave infinities or NaN in its scene.)
-    return mix(vec3(0.0), min(c, vec3(1.0e4)), greaterThan(c, vec3(0.0)));
-}
-
-float nearness(float d) {
-#ifdef REVERSED
-    return d;
-#else
-    return 1.0 - d;
+    vec4 old = texelFetch(Last, ivec2(gl_FragCoord.xy), 0);
 #endif
+    float sure = smoothstep(2.0, 8.0, found);
+    fragColor = vec4(mix(old.rgb, now.rgb, sure / max(sure + 9.0 * old.a, 1.0e-6)), max(sure, 0.99 * old.a));
 }
-
+#else
 vec3 tone(vec3 x) {
     return pow(x / (1.0 + x), vec3(1.0 / 2.2));
 }
@@ -206,7 +288,7 @@ void main() {
     // Little to tell it by (a plain wall behind, a busy block): as in a wider part of the same surface around it, and
     // where that does not tell either, towards halfway. (Always halfway was far off on plain ground below ice, and right
     // where the ground has an edge: that showed as lines in the ice.)
-    float unsure = 1.0e-4 + var.y * (1.0 - known), usual = 0.5;
+    float unsure = 1.0e-4 + var.y * (1.0 - known) + 1.0 * var.x * known, usual = 0.5;
     if (unsure > 0.25 * var.x) {
         vec2 total = sum, square = squares;
         float cross = both, m = float(count);
@@ -248,12 +330,21 @@ void main() {
         vec4 stats = texelFetch(Stats, at / 2, 0);
         float known = floor(stats.a) / 15.0;
         through = min(fract(stats.a) / 0.99, 1.0);
-        behind = tone(pow(scene(Before, at), power) * stats.rgb);
+        vec3 before = pow(scene(Before, at), power);
+        // By the haze there, else by the exposure alone.
+        float d = nearness(texelFetch(OpaqueDepth, at, 0).r), place = hazeStep(d);
+        int one = int(place), two = min(one + 1, STEPS - 1);
+        vec4 clear = mix(texelFetch(Curve, ivec2(1 + one, 0), 0), texelFetch(Curve, ivec2(1 + two, 0), 0), fract(place));
+        vec4 haze = mix(texelFetch(Curve, ivec2(1 + STEPS + one, 0), 0), texelFetch(Curve, ivec2(1 + STEPS + two, 0), 0), fract(place));
+        float use = d > 0.0 ? clear.a : 0.0;
+        behind = tone(before * mix(stats.rgb, clear.rgb, use) + haze.rgb * use);
         // The scene is raw: grainy shadows, unsmoothed edges. What the pack did about that is in the finished picture,
         // and belongs to the world behind as far as that is what is seen here.
         vec3 smoothed = shown - tone(pow(scene(After, at), power) * stats.rgb);
         behind = clamp(behind + smoothed * known * through / (through * through + (1.0 - through) * (1.0 - through)), 0.0, 1.0);
-        // Never more than the picture has: the layer can only add light.
+        // Never more than the picture has: the layer can only add light. Where the detail here is the world behind's, that
+        // is an edge of it, softened: it stays with the world. (In the layer, it was a thin dark line beside that edge.)
+        behind = mix(behind, min(behind, shown / max(through, 1.0e-3)), known);
         vec3 most = shown / max(behind, vec3(1.0e-4));
         through = min(through, min(most.r, min(most.g, most.b)));
     }
