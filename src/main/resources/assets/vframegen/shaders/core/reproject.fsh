@@ -2771,24 +2771,33 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             // No block found. The edge of a pane close by moves far, and both of those are past it (it lost its frame
             // against the sky): from the block around here that comes nearest to this pixel.
             if (found && hitBlock) break;
-            float close = 1.0e9;
-            for (int k = 7; k >= 0; k--) {
-                if (k == 3 && close > 1.0e8) break;
-                float turn = 1.5708 * float(k & 3) + (k < 4 ? 0.0 : 0.7854);
-                vec2 to = (skyBehind ? uvDst : sky.xy) + vec2(cos(turn), sin(turn)) * (k < 4 ? 14.0 : 48.0) * Params2.zw;
-                if (offscreen(to) || texelFetch(layer, clamp(ivec2(to * vec2(size)), ivec2(0), size - 1), 0).a <= 0.0) continue;
+            // The camera's move says on which line in this source the spot is, by how far away it is: along that one, from
+            // near to far. (A few spots around the pixel missed a thin frame: only pieces of it were there.)
+            vec2 ndc = uvDst * 2.0 - 1.0;
+            vec4 a = DstInvViewProjRot * vec4(ndc, 1.0, 1.0), b = DstInvViewProjRot * vec4(ndc, 0.5, 1.0);
+            vec3 near = Params2.x > 0.5 ? a.xyz / a.w : b.xyz / b.w;
+            vec3 dir = normalize(Params2.x > 0.5 ? b.xyz / b.w - near : a.xyz / a.w - near);
+            vec4 eye = DstInvViewProjRot * dstViewProj[3];
+            vec4 c0 = viewProjRot * vec4(near - eye.xyz / eye.w, 1.0), c1 = viewProjRot * vec4(dir, 0.0);
+            if (c1.w < 1.0e-4) break;
+            vec4 c = c1 + c0 * 0.01;
+            float perQ = c.w > 1.0e-4 ? length((c.xy / c.w - c1.xy / c1.w) * 0.5 / Params2.zw) * 100.0 : 400.0;
+            float last = min(64.0, 0.5 * perQ);
+            if (last < 1.0) break;
+            bool on = false;
+            for (float px = last; px > 0.0 && !on; px -= 4.0) {
+                float q = px / perQ;
+                c = c1 + c0 * q;
+                vec2 to = (c.xy / c.w) * 0.5 + 0.5;
+                if (c.w < 1.0e-4 || offscreen(to) || texelFetch(layer, ivec2(to * vec2(size)), 0).a <= 0.0) continue;
                 float d = texture(depthTex, to).r;
                 if (isSky(d)) continue;
-                vec4 p = invViewProj * vec4(to * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
-                p = dstViewProj * vec4(p.xyz / p.w, 1.0);
-                if (p.w <= 1.0e-6) continue;
-                vec2 off = uvDst - (p.xy / p.w) * 0.5 - 0.5;
-                float away = length(off * screen);
-                if (away >= close) continue;
-                close = away;
-                uv = to + off;
+                float off = q - c.w * (invViewProj * vec4(to * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w;
+                if (abs(off) * perQ > 4.0) continue;
+                on = true;
+                uv = to;
             }
-            if (close > 1.0e8) break;
+            if (!on) break;
         }
         bool onItem = false;
         for (int i = 0; i < 6; i++) {
@@ -2895,9 +2904,11 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
     // A particle in front of the blocks: drawn here, with them. The world below them has it at its own place (moved by the
     // optical flow, or not at all), and the hole that it left in the blocks showed the dark ground there: black edges.
     if (found && hitLoose && smear <= 0.0) {
-        for (int k = 0; k < 8; k++) {
+        for (int k = 0; k < 12; k++) {
+            // (Further out diagonally: from the middle of a star, straight on is the star itself.)
             ivec2 way = (k & 1) == 0 ? ivec2(1 - (k & 2), 0) : ivec2(0, 1 - (k & 2));
-            if (texelFetch(layer, clamp(ivec2(at * vec2(size)) + way * (k < 4 ? 6 : 24), ivec2(0), size - 1), 0).a <= 0.0) continue;
+            if (k >= 4) way = ivec2(way.x + way.y, way.y - way.x);
+            if (texelFetch(layer, clamp(ivec2(at * vec2(size)) + way * (k < 4 ? 6 : k < 8 ? 20 : 60), ivec2(0), size - 1), 0).a <= 0.0) continue;
             c = vec4(loosePicture(fromB, at), 1.0);
             break;
         }

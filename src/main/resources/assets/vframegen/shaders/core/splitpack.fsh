@@ -129,14 +129,15 @@ float nearness(float d) {
 
 #endif
 
-// The table of the pack's haze by distance (CURVE): a step for each half octave.
-const int STEPS = 17;
+// The table of the pack's haze by distance (CURVE): a step for each half octave, and the last one for the sky.
+const int STEPS = 18;
 // SAMPLES below the first 9 rows: spots all over the screen to make it from.
 const ivec2 SPOTS = ivec2(36, 20);
 
 #ifndef CURVE
 float hazeStep(float near) {
-    return clamp(-2.0 * log2(max(near, 1.0e-9)) - 9.0, 0.0, float(STEPS - 1));
+    if (near <= 0.0) return float(STEPS - 1);
+    return clamp(-2.0 * log2(max(near, 1.0e-9)) - 9.0, 0.0, float(STEPS - 2));
 }
 #endif
 
@@ -150,7 +151,7 @@ void main() {
         vec2 shift = 0.35 * vec2(cos(float(spot.x * 7 + spot.y * 3)), sin(float(spot.x * 5 + spot.y * 11)));
         ivec2 p = inside(ivec2((vec2(spot) + 0.5 + shift) / vec2(SPOTS) * vec2(last + 1)));
         float d = nearness(texelFetch(OpaqueDepth, p, 0).r);
-        bool good = d > 0.0 && !layerAt(p) && texelFetch(Mask, p, 0).a < 0.5;
+        bool good = !layerAt(p) && texelFetch(Mask, p, 0).a < 0.5;
         fragColor = texel.x < SPOTS.x ? vec4(scene(After, p), good ? hazeStep(d) : -1.0) : vec4(untone(texelFetch(Picture, p, 0).rgb), 1.0);
         return;
     }
@@ -210,6 +211,8 @@ void main() {
         for (int i = 0; i < SPOTS.x; i++) {
             vec4 spot = texelFetch(Samples, ivec2(i, 9 + j), 0);
             if (spot.w < 0.0) continue;
+            // (The sky has no haze, and is no example for the world far away.)
+            if ((spot.w > float(STEPS) - 1.5) != (texel % STEPS == STEPS - 1)) continue;
             float off = spot.w - here;
             float w = 1.0 / (1.0 + 1.0 * off * off);
             w = w * w;
@@ -268,6 +271,26 @@ void main() {
         seen[count++] = vec2(dot(scene(Before, p), luma), dot(after, luma));
     }
     vec3 exposure = light / max(from, vec3(1.0e-5));
+    // Sky behind: as the pack shows the clear sky around here, the nearest most, or anywhere (the table's last step).
+    // Its own glow lights up a thin frame in front, and by that alone the sky behind came out as a pale line.
+    bool sky = false;
+    for (int i = 0; i < 4; i++) sky = sky || nearness(texelFetch(OpaqueDepth, inside(at + ivec2(i & 1, i >> 1)), 0).r) <= 0.0;
+    if (sky) {
+        vec4 any = texelFetch(Curve, ivec2(STEPS, 0), 0);
+        float all = 1.0e-9 + any.a / (240.0 * 240.0);
+        vec3 lit = any.rgb * all, raw = vec3(all);
+        for (int i = 0; i < 16; i++) {
+            float turn = 2.3999632 * float(i), r = 3.0 * pow(60.0, (float(i) + 0.5) / float(16));
+            ivec2 p = inside(at + ivec2(vec2(cos(turn), sin(turn)) * r));
+            if (nearness(texelFetch(OpaqueDepth, p, 0).r) > 0.0 || layerAt(p)) continue;
+            vec3 made = pow(scene(After, p), power);
+            float w = 1.0 / (r * r) / max(dot(made, luma), 1.0e-4);
+            lit += untone(texelFetch(Picture, p, 0).rgb) * w;
+            raw += made * w;
+            all += w;
+        }
+        if (all > 1.0e-6) exposure = lit / max(raw, vec3(1.0e-9));
+    }
     // How much of the world behind shows through: its detail with the blocks in front against its own. (Not from the
     // finished picture: the pack's anti-aliasing has moved and softened that detail.)
     float n = max(float(count), 1.0), bright = dot(exposure, luma);
@@ -314,6 +337,9 @@ void main() {
         usual = clamp((with + 0.5 * doubt) / (vary.x + doubt), 0.0, 1.0);
     }
     float through = clamp((cov + usual * unsure) / (var.x + unsure), 0.0, 1.0);
+    // The layer only adds light, so no more than the brightness here allows. (Bright clouds behind tinted glass: before the
+    // glass they are where the tone curve is flat, and their detail seemed to come through it whole.)
+    through = min(through, sum.y / max(sum.x, 1.0e-4));
     // Both in one channel: known in 16 steps, and the fraction is through.
     // (Within what a half float can hold.)
     fragColor = vec4(min(exposure, vec3(6.0e4)), floor(known * 15.0 + 0.5) + through * 0.99);
@@ -336,12 +362,24 @@ void main() {
         int one = int(place), two = min(one + 1, STEPS - 1);
         vec4 clear = mix(texelFetch(Curve, ivec2(1 + one, 0), 0), texelFetch(Curve, ivec2(1 + two, 0), 0), fract(place));
         vec4 haze = mix(texelFetch(Curve, ivec2(1 + STEPS + one, 0), 0), texelFetch(Curve, ivec2(1 + STEPS + two, 0), 0), fract(place));
-        float use = d > 0.0 ? clear.a : 0.0;
-        behind = tone(before * mix(stats.rgb, clear.rgb, use) + haze.rgb * use);
+        float use = d > 0.0 ? clear.a : 0.0; // (The sky: STATS has seen to it.)
+        vec3 much = mix(stats.rgb, clear.rgb, use), more = haze.rgb * use;
+        behind = tone(before * much + more);
         // The scene is raw: grainy shadows, unsmoothed edges. What the pack did about that is in the finished picture,
         // and belongs to the world behind as far as that is what is seen here.
         vec3 smoothed = shown - tone(pow(scene(After, at), power) * stats.rgb);
-        behind = clamp(behind + smoothed * known * through / (through * through + (1.0 - through) * (1.0 - through)), 0.0, 1.0);
+        // (But no further than to what is right beside it there: more than that is the block's own edge. Before a plain sky
+        // that left a dotted line where a thin frame was.)
+        vec3 least = scene(Before, at), greatest = least;
+        for (int i = 0; i < 4; i++) {
+            vec3 beside = scene(Before, inside(at + ivec2((i & 1) * 2 - 1, (i >> 1) * 2 - 1)));
+            least = min(least, beside);
+            greatest = max(greatest, beside);
+        }
+        least = tone(pow(least, power) * much + more) - 0.01;
+        greatest = tone(pow(greatest, power) * much + more) + 0.01;
+        behind += smoothed * known * through / (through * through + (1.0 - through) * (1.0 - through));
+        behind = clamp(clamp(behind, least, greatest), 0.0, 1.0);
         // Never more than the picture has: the layer can only add light. Where the detail here is the world behind's, that
         // is an edge of it, softened: it stays with the world. (In the layer, it was a thin dark line beside that edge.)
         behind = mix(behind, min(behind, shown / max(through, 1.0e-3)), known);

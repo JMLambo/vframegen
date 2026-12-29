@@ -3925,10 +3925,10 @@ public final class FrameGenerator {
                 packSamplesView = device.createTextureView(packSamples);
                 packStats = device.createTexture("VFrameGen shader pack exposure", usage, GpuFormat.RGBA16_FLOAT, Math.ceilDiv(w, 2), Math.ceilDiv(h, 2), 1, 1);
                 packStatsView = device.createTextureView(packStats);
-                packLastCurve = device.createTexture("VFrameGen shader pack scene curve before", usage, GpuFormat.RGBA16_FLOAT, 35, 1, 1, 1);
+                packLastCurve = device.createTexture("VFrameGen shader pack scene curve before", usage, GpuFormat.RGBA16_FLOAT, 37, 1, 1, 1);
                 packLastCurveView = device.createTextureView(packLastCurve);
                 // Last: the check above goes by it.
-                packCurve = device.createTexture("VFrameGen shader pack scene curve", usage, GpuFormat.RGBA16_FLOAT, 35, 1, 1, 1);
+                packCurve = device.createTexture("VFrameGen shader pack scene curve", usage, GpuFormat.RGBA16_FLOAT, 37, 1, 1, 1);
                 packCurveView = device.createTextureView(packCurve);
             }
             boolean ok = copy(scene, after ? packAfter : packBefore);
