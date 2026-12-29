@@ -2894,6 +2894,7 @@ void main() {
     bool found;
     float smear;
     vec2 under[2];
+    under[0] = under[1] = vec2(-1.0);
 #ifdef INTERPOLATE
     // The same frame decides as for the world behind: the one nearer in time, the other only for what it lacks.
     bool useB = Mix.x >= 0.5;
