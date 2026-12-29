@@ -1775,34 +1775,7 @@ Warp warpB(vec2 uvDst) {
 }
 #endif
 
-#ifdef SMOOTHEDGES
-vec2 turnedTo(vec2 uvDst, bool useB) {
-#ifdef INTERPOLATE
-    vec3 s = useB ? projectDirection(uvDst, BViewProjRot) : projectDirection(uvDst, AViewProjRot);
-#else
-    vec3 s = projectDirection(uvDst, AViewProjRot);
-#endif
-    return s.z < 0.5 ? uvDst : s.xy;
-}
-
-// How much of the other frame to show here (0 to 1), next to where this one runs out of picture. While the
-// camera turns, a real frame moved to the in-between camera ends before the side of the screen. Changing to
-// the other frame at once showed that end as a straight line, a wall as far in as the turn was fast: the
-// two differ there (a shader pack's own darkening and colour fringes at the screen edges). So the change is
-// spread over a band as wide as half the distance moved. Nothing moved: no band, and no second search.
-// turned: where the camera's turn alone puts this pixel in the frame. A mob's own walking is no reason to fade.
-float edgeBand(vec2 uv, vec2 uvDst, vec2 turned) {
-    vec2 size = 1.0 / Params2.zw;
-    vec2 moved = (turned - uvDst) * size;
-    // Only towards the side the picture is read nearer to: that is where it ends.
-    vec2 left = vec2(moved.x > 0.0 ? 1.0 - uv.x : uv.x, moved.y > 0.0 ? 1.0 - uv.y : uv.y) * size;
-    vec2 band = min(abs(moved) * 0.5, vec2(0.06 * size.y));
-    vec2 e = vec2(0.0);
-    if (band.x > 1.0) e.x = 1.0 - smoothstep(0.0, band.x, left.x);
-    if (band.y > 1.0) e.y = 1.0 - smoothstep(0.0, band.y, left.y);
-    return max(e.x, e.y);
-}
-
+#if defined(SMOOTHEDGES) || defined(MEMORY)
 #ifdef MEMORY
 // Filtered, but not across the border of what is remembered (a = -1 there): the nearest texel alone. A
 // filtered a >= 0 can still have a black, empty texel mixed in, so each of the four is looked at.
@@ -1888,6 +1861,35 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
 #else
     return false;
 #endif
+}
+#endif
+
+#ifdef SMOOTHEDGES
+vec2 turnedTo(vec2 uvDst, bool useB) {
+#ifdef INTERPOLATE
+    vec3 s = useB ? projectDirection(uvDst, BViewProjRot) : projectDirection(uvDst, AViewProjRot);
+#else
+    vec3 s = projectDirection(uvDst, AViewProjRot);
+#endif
+    return s.z < 0.5 ? uvDst : s.xy;
+}
+
+// How much of the other frame to show here (0 to 1), next to where this one runs out of picture. While the
+// camera turns, a real frame moved to the in-between camera ends before the side of the screen. Changing to
+// the other frame at once showed that end as a straight line, a wall as far in as the turn was fast: the
+// two differ there (a shader pack's own darkening and colour fringes at the screen edges). So the change is
+// spread over a band as wide as half the distance moved. Nothing moved: no band, and no second search.
+// turned: where the camera's turn alone puts this pixel in the frame. A mob's own walking is no reason to fade.
+float edgeBand(vec2 uv, vec2 uvDst, vec2 turned) {
+    vec2 size = 1.0 / Params2.zw;
+    vec2 moved = (turned - uvDst) * size;
+    // Only towards the side the picture is read nearer to: that is where it ends.
+    vec2 left = vec2(moved.x > 0.0 ? 1.0 - uv.x : uv.x, moved.y > 0.0 ? 1.0 - uv.y : uv.y) * size;
+    vec2 band = min(abs(moved) * 0.5, vec2(0.06 * size.y));
+    vec2 e = vec2(0.0);
+    if (band.x > 1.0) e.x = 1.0 - smoothstep(0.0, band.x, left.x);
+    if (band.y > 1.0) e.y = 1.0 - smoothstep(0.0, band.y, left.y);
+    return max(e.x, e.y);
 }
 
 // Whether real frame A or B, read here, is the world and nothing of the held item. (These take which frame instead
@@ -2704,7 +2706,7 @@ void main() {
 //
 // Which spot of the source's layer is at output pixel uvDst: the search of warp(), by the surfaces' own depth.
 // found: false where the source does not have the spot (hidden behind something nearer, or off its screen).
-// under: the spot of the source that belongs here, where it is the held item that hides it (x below 0: none).
+// under: the spot of the source that belongs here, where the held item hides it or it is off the screen (x -9: none).
 // smear: how much of a shader pack's smear of the held item came along with it (as in warp(): slow, it is not seen).
 vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, mat4 invViewProj, mat4 dstViewProj,
              mat4 viewProjRot, vec4 flags, bool fromB, out bool found, out float smear, out vec2 under) {
@@ -2714,10 +2716,11 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
     vec3 sky = projectDirection(uvDst, viewProjRot);
     bool skyBehind = sky.z < 0.5;
     found = false;
-    under = vec2(-1.0);
+    under = vec2(-9.0);
     vec2 hit = uvDst, miss = skyBehind ? uvDst : sky.xy;
     float hitNear = -2.0, missNear = 2.0;
     bool hitBlock = !useDepth;
+    vec2 beyond = skyBehind ? vec2(-9.0) : clamp(sky.xy, -1.0, 2.0);
     if (!useDepth) {
         found = !skyBehind;
         hit = sky.xy;
@@ -2747,6 +2750,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             }
             if (close > 1.0e8) break;
         }
+        bool onItem = false;
         for (int i = 0; i < 6; i++) {
             vec2 uvc = clamp(uv, 0.0, 1.0);
             float d = depthAt(depthTex, uvc);
@@ -2769,6 +2773,8 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             }
             float err = length((landed - uvDst) * screen);
             float near = far ? -1.0 : nearness(d);
+            // (By one step from the border: the search itself runs off, the depth there stays the same.)
+            if (offscreen(uv)) beyond = clamp(uvc + uvDst - landed, -1.0, 2.0);
             // (With a shader pack, what is behind the held item is not in this source.)
             if (err < 1.0 && (block || !nearLocked(mask, uvc, flags))) {
                 if (near > hitNear) {
@@ -2784,8 +2790,12 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                     missNear = near;
                     miss = uvc;
                 }
-                // (The search ends on the item: its own depth is in the way, and it does not move.)
-                if (!block && uvc == uv && nearLocked(mask, uvc, flags)) under = uvc;
+                // Where it first comes upon the item: from there on it follows the item's own depth. From straight below
+                // the pixel rather than by the turn alone: that step knows how far away the ice is.
+                if (!block && uvc == uv && !onItem && nearLocked(mask, uvc, flags)) {
+                    under = uvc;
+                    onItem = true;
+                }
             }
             if (far || err < 0.05) break;
             uv += uvDst - landed;
@@ -2805,6 +2815,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                                           : texelFetch(layer, clamp(ivec2(at * vec2(size)), ivec2(0), size - 1), 0);
     if (beside && hitBlock && c.a <= 0.0) found = false;
     if (found) under = at;
+    else if (under.x < -8.0 && beyond.x > -8.0 && offscreen(beyond)) under = beyond;
     return vec4(moveDarkening(c.rgb, at, uvDst), c.a);
 }
 
@@ -2822,11 +2833,41 @@ const int SOURCES = 2;
 const int SOURCES = 1;
 #endif
 
-// Behind the held item in every source: the layer from around the item, the nearest most (as besideItem does for the
-// world behind it). Without it there was a hole in the ice or the glass, an outline of the item with the dark ground
-// below. False: it is not the item that hides it.
-bool layerBeside(bool fromB, vec2 uvDst, vec2 under, out vec4 color) {
-    color = vec4(0.0);
+vec3 pictureAt(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
+    if (fromB) return textureLod(WorldB, uv, 0.0).rgb;
+#endif
+    return textureLod(WorldA, uv, 0.0).rgb;
+}
+
+vec4 blockAt(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
+    if (fromB) return textureLod(NoHandB, uv, 0.0);
+#endif
+    return textureLod(NoHandA, uv, 0.0);
+}
+
+// Behind the held item in every source, or off its screen: the finished picture from around the item, the nearest most
+// (as besideItem does for the world behind the blocks), or from this side of the border as in a mirror (pastBorder).
+// The picture and not the layer alone: that one and the world below it, each made up by itself, did not fit together,
+// and the dark ground below the ice showed. False: neither is why it is not there.
+// Where some of what is around has a block and some has none, the spot is of the kind that is nearer, and made from what
+// is around of that kind alone: the average of ice and sand is neither.
+// (Where that differs much, its average is none of it: the layer alone, over the world behind.)
+// apart: how much of it differs from the rest (squared, in brightness).
+bool pictureBeside(bool fromB, vec2 uvDst, vec2 under, out vec4 made, out float apart) {
+    vec4 with = vec4(0.0), without = vec4(0.0); // sums of the picture: where a block is, and where none is; a: weights
+    made = vec4(0.0);
+    apart = 1.0;
+#ifndef INTERPOLATE
+    // (Between two frames, the other one mostly has it.)
+    if (under.x > -8.0 && offscreen(under)) {
+        vec2 border = clamp(under, 0.0, 1.0), from = 2.0 * border - under;
+        if (offscreen(from) || !layerClean(fromB, from)) return false;
+        made = vec4(moveDarkening(pictureAt(fromB, from), from, uvDst), 1.0);
+        return true;
+    }
+#endif
     vec3 sky = projectDirection(uvDst, AViewProjRot);
 #ifdef INTERPOLATE
     if (fromB) sky = projectDirection(uvDst, BViewProjRot);
@@ -2836,12 +2877,14 @@ bool layerBeside(bool fromB, vec2 uvDst, vec2 under, out vec4 color) {
     // (Between two frames the turn is most of it. Low latency looks further ahead: the search first.)
 #ifdef INTERPOLATE
     if (turned) under = sky.xy;
-    else if (under.x < 0.0 || layerClean(fromB, under)) under = uvDst;
+    else if (under.x < -8.0 || layerClean(fromB, under)) under = uvDst;
 #else
-    if (under.x < 0.0 || layerClean(fromB, under)) under = turned ? sky.xy : uvDst;
+    if (under.x < -8.0 || layerClean(fromB, under)) under = turned ? sky.xy : uvDst;
 #endif
     if (layerClean(fromB, under)) return false;
-    float total = 0.0, blocks = 0.0;
+    vec2 squares = vec2(0.0);
+    // The plane through "has a block" (1) and "has none" (-1), by weighted least squares.
+    vec3 flagSum = vec3(0.0), atSum = vec3(0.0), square = vec3(0.0); // (x, y, 1) * flag; (x, y, 1); xx, xy, yy
     for (int k = 0; k < 8; k++) {
         float angle = float(k) * 0.78539816, hidden = 0.0, d = 0.004;
         vec2 dir = vec2(cos(angle) * Params2.z / Params2.w, sin(angle)); // one screen height long
@@ -2858,27 +2901,56 @@ bool layerBeside(bool fromB, vec2 uvDst, vec2 under, out vec4 color) {
             }
             vec2 side = vec2(-sin(angle) * Params2.z / Params2.w, cos(angle)) * d * 0.35;
             float weight = 1.0 / (d * d);
+            // Which kind is where, further out as well: right beside the item alone, a border has no direction.
+            for (int j = 0; j < 6; j++) {
+                vec2 at = dir * (d + 0.006 + 0.02 * float(j));
+                if (offscreen(under + at) || !layerClean(fromB, under + at)) continue;
+                float flag = blockAt(fromB, under + at).a > 0.0 ? 1.0 : -1.0, w = 1.0 / (length(at) + 0.02) / (length(at) + 0.02);
+                at.x *= Params2.w / Params2.z;
+                flagSum += vec3(at, 1.0) * flag * w;
+                atSum += vec3(at, 1.0) * w;
+                square += vec3(at.x * at.x, at.x * at.y, at.y * at.y) * w;
+            }
             for (int j = 0; j < 4; j++) {
                 float s = float(j) * 0.6666667 - 1.0;
                 vec2 from = under + dir * (d + min(d, 0.015) * (1.0 + 1.5 * abs(s))) + side * s;
                 if (offscreen(from) || !layerClean(fromB, from)) continue;
-                vec4 c = vec4(0.0);
-#ifdef INTERPOLATE
-                c = fromB ? textureLod(NoHandB, from, 0.0) : textureLod(NoHandA, from, 0.0);
-#else
-                c = textureLod(NoHandA, from, 0.0);
-#endif
-                total += weight;
-                if (c.a <= 0.0) continue;
-                color += vec4(moveDarkening(c.rgb, from, uvDst), c.a) * weight;
-                blocks += weight;
+                vec4 block = blockAt(fromB, from);
+                vec3 c = moveDarkening(pictureAt(fromB, from), from, uvDst);
+                float bright = dot(c, vec3(0.299, 0.587, 0.114));
+                if (block.a <= 0.0) {
+                    without += vec4(c, 1.0) * weight;
+                    squares.y += bright * bright * weight;
+                    continue;
+                }
+                with += vec4(c, 1.0) * weight;
+                squares.x += bright * bright * weight;
+                made += vec4(moveDarkening(block.rgb, from, uvDst), block.a) * weight;
             }
             break;
         }
     }
-    if (total <= 0.0) return false;
-    // (The edge of the ice behind the item, or none there: not half a pane.)
-    color = blocks > 0.2 * total ? color / blocks : vec4(0.0);
+    if (with.a + without.a <= 0.0) return false;
+    float share = with.a / (with.a + without.a), side = share * 2.0 - 1.0;
+    if (share > 0.0 && share < 1.0 && atSum.z > 0.0) {
+        vec2 mid = atSum.xy / atSum.z;
+        float flag = flagSum.z / atSum.z;
+        vec3 spread = square / atSum.z - vec3(mid.x * mid.x, mid.x * mid.y, mid.y * mid.y);
+        vec2 slope = flagSum.xy / atSum.z - mid * flag;
+        spread.xz += 0.1 * (spread.x + spread.z) + 1.0e-9; // samples all in a line say nothing across it
+        slope = vec2(spread.z * slope.x - spread.y * slope.y, spread.x * slope.y - spread.y * slope.x) / (spread.x * spread.z - spread.y * spread.y);
+        side = mix(side, flag - dot(slope, mid), 0.6);
+    }
+    side = smoothstep(-0.1, 0.1, side); // 1: a block here
+    vec3 luma = vec3(0.299, 0.587, 0.114);
+    vec2 weights = max(vec2(with.a, without.a), vec2(1.0e-9));
+    with.rgb /= weights.x;
+    without.rgb /= weights.y;
+    vec2 mean = vec2(dot(with.rgb, luma), dot(without.rgb, luma));
+    vec2 varied = max(squares / weights - mean * mean, vec2(0.0)), mixed = smoothstep(vec2(0.03), vec2(0.06), sqrt(varied));
+    float all = (squares.x + squares.y) / (with.a + without.a), middle = (mean.x * with.a + mean.y * without.a) / (with.a + without.a);
+    apart = max(all - middle * middle, 0.0);
+    made = mix(mix(vec4(without.rgb, 1.0), vec4(0.0), mixed.y), mix(vec4(with.rgb, 1.0), made / weights.x, mixed.x), side);
     return true;
 }
 
@@ -2894,7 +2966,7 @@ void main() {
     bool found;
     float smear;
     vec2 under[2];
-    under[0] = under[1] = vec2(-1.0);
+    under[0] = under[1] = vec2(-9.0);
 #ifdef INTERPOLATE
     // The same frame decides as for the world behind: the one nearer in time, the other only for what it lacks.
     bool useB = Mix.x >= 0.5;
@@ -2912,8 +2984,16 @@ void main() {
     }
 #else
     const bool useB = false;
+    // (On the held item there is nothing to look for.)
+    vec4 m = textureLod(MaskA, texCoord, 0.0);
+    if ((AFlags.x > 0.5 && m.r > 0.5) || (AFlags.y > 0.5 && m.a > 0.5)) return;
     vec4 c = layerFrom(false, texCoord, found, smear, under[0]);
     float most = found ? smear : 1.0;
+#endif
+#ifndef FILL
+    // Hidden in every source, at least in part: left to a second draw (FILL), for those few pixels alone. All of them
+    // paid for that code when it was in here.
+    if (most > 0.0) discard;
 #endif
     // Last: most pixels have no block, and need no answer.
     if (most <= 0.0 && c == vec4(0.0)) return;
@@ -2921,14 +3001,29 @@ void main() {
     if (useB && fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true)) return;
 #endif
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+#ifdef FILL
     if (most > 0.0) {
-        // (One call in the code: a second copy of it slowed every pixel.)
-        vec4 made;
+        // Seen there a moment ago (in LAYER the memory holds the finished picture), or else made up.
+        vec3 seen;
+        vec4 around;
+        float apart;
         bool have = false;
-        for (int k = 0; k < SOURCES && !have; k++) have = layerBeside((k == 0) == useB, texCoord, under[k], made);
-        if (have) c = mix(c, made, most);
+#ifdef MEMORY
+        have = memoryAt(texCoord, seen);
+#endif
+        // (One call in the code: a second copy of it slowed every pixel.)
+        bool made = false;
+        for (int k = 0; k < SOURCES && !made; k++) made = pictureBeside((k == 0) == useB, texCoord, under[k], around, apart);
+        if (made) {
+            // What was seen there no longer fits if all around the item is of one kind and it is not: a shadow moved
+            // over it, most often the player's own, which goes along with the item.
+            float off = have ? abs(dot(seen - around.rgb, vec3(0.299, 0.587, 0.114))) : 1.0;
+            around = have ? mix(vec4(seen, 1.0), around, around.a > 0.99 ? smoothstep(0.02, 0.06, off - 2.0 * sqrt(apart)) : 0.0) : around;
+        } else if (have) around = vec4(seen, 1.0);
+        if (have || made) c = mix(c, around, most);
         if (c == vec4(0.0)) return;
     }
+#endif
     fragColor = vec4(c.rgb * dim, c.a);
 }
 #else
