@@ -74,6 +74,10 @@ final class FrameSlot {
     final float[] partBox = new float[MAX_PARTS * 6];
     /** Which part it is, the same in every frame (EntityParts.key). */
     final int[] partKey = new int[MAX_PARTS];
+    /** Its opaque particles (ParticleQuads): which one, and per particle its middle relative to the camera, half size and rotation. */
+    int bitCount;
+    int[] bitKey = new int[0];
+    float[] bitData = new float[0];
     /** Per entity with parts: the box around them all, relative to this frame's camera. */
     final float[] partBounds = new float[MAX_ENTITIES * 6];
     /**

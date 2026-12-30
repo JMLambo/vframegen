@@ -78,13 +78,22 @@ bool nearer(float a, float b) {
 #endif
 }
 
+#if defined(SURFACE) || defined(SAMPLES)
+// The mask is as big as the window, the rest as the world is drawn (render scale): read pixel for pixel, it had the item
+// somewhere else, and the blocks were left out there in the shape of it.
+float itemAt(ivec2 p) {
+    vec2 more = vec2(textureSize(Mask, 0)) / vec2(textureSize(OpaqueDepth, 0));
+    return texelFetch(Mask, ivec2((vec2(p) + 0.5) * more), 0).a;
+}
+#endif
+
 #ifdef SURFACE
 void main() {
     last = textureSize(OpaqueDepth, 0) - 1;
     ivec2 at = inside(ivec2(texCoord * vec2(last + 1)));
     float opaque = texelFetch(OpaqueDepth, at, 0).r;
     float best = opaque;
-    if (texelFetch(Mask, at, 0).a < 0.5) {
+    if (itemAt(at) < 0.5) {
         best = texelFetch(Surface, at, 0).r;
         if (!nearer(best, opaque)) {
             // Anti-aliasing carries a block's colour into the pixels around it: they move with the block too.
@@ -93,7 +102,7 @@ void main() {
             for (int i = 0; i < 4; i++) {
                 ivec2 p = inside(at + next[i]);
                 float d = texelFetch(Surface, p, 0).r;
-                if (nearer(d, best) && nearer(d, texelFetch(OpaqueDepth, p, 0).r) && texelFetch(Mask, p, 0).a < 0.5) best = d;
+                if (nearer(d, best) && nearer(d, texelFetch(OpaqueDepth, p, 0).r) && itemAt(p) < 0.5) best = d;
             }
         }
     }
@@ -151,7 +160,7 @@ void main() {
         vec2 shift = 0.35 * vec2(cos(float(spot.x * 7 + spot.y * 3)), sin(float(spot.x * 5 + spot.y * 11)));
         ivec2 p = inside(ivec2((vec2(spot) + 0.5 + shift) / vec2(SPOTS) * vec2(last + 1)));
         float d = nearness(texelFetch(OpaqueDepth, p, 0).r);
-        bool good = !layerAt(p) && texelFetch(Mask, p, 0).a < 0.5;
+        bool good = !layerAt(p) && itemAt(p) < 0.5;
         fragColor = texel.x < SPOTS.x ? vec4(scene(After, p), good ? hazeStep(d) : -1.0) : vec4(untone(texelFetch(Picture, p, 0).rgb), 1.0);
         return;
     }
@@ -171,7 +180,7 @@ void main() {
             vec3 shown = texelFetch(Picture, p, 0).rgb;
             float s = dot(shown, luma), a = dot(texelFetch(After, p, 0).rgb, luma);
             // (Too dark or too bright says nothing; the comparisons are also false for NaN.)
-            if (!(s > 0.03 && s < 0.95 && a > 1.0e-4 && a < 1.0e4) || texelFetch(Mask, p, 0).a > 0.5) continue;
+            if (!(s > 0.03 && s < 0.95 && a > 1.0e-4 && a < 1.0e4) || itemAt(p) > 0.5) continue;
             float x = log(a), y = log(dot(untone(shown), luma));
             n += 1.0;
             sum += vec4(x, y, x * y, x * x);

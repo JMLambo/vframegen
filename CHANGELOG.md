@@ -27,6 +27,9 @@
 - **Cleaner ice and glass with a shader pack**: ice could show thin lines where the ground below it changes, the top edge of a glass pane close to you could go missing, and the sky behind glass could cut pieces out of the wall next to it. All three are fixed, and so are the dark strips that could show next to glass.
 - **Glass looks right against the sky with a shader pack**: when you moved fast, the thin frame of a glass block could break into dashes and leave a pale copy of itself in the sky, and clouds seen through tinted glass could look torn. Glass now stays in one piece.
 - **Clean particles and mobs on ice with a shader pack**: flames, sparkles and other particles in front of ice could get black edges or turn completely black, and mobs standing on ice could have a thin dark line around them. Both now look the way they should.
+- **Particles stay whole and move smoothly**: flames, sparkles, leaves and other solid particles could fray, lose pieces or leave scraps behind when they moved fast, most of all in front of a mob's legs. In Interpolated mode, the extra frames now draw each one right where it belongs. This is part of "Follow mobs turning", and costs a little more graphics power when there's a lot going on at once.
+- **Tidier edges behind tinted glass, and around mobs on ice**: with a shader pack, the horizon behind tinted glass could look ragged, and mobs on ice could have a dotted line next to them. Both are mostly gone.
+- **No more item outline with a lower render scale**: with a shader pack and a render scale below 100%, the shape of your held item could still show up on ice and glass. That's fixed.
 
 ## 1.0.0-beta.17.1
 
