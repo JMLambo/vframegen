@@ -49,6 +49,13 @@ uniform sampler2D Memory;
 uniform sampler2D Near; // neartiles.vsh: where things close to the camera went, for A in the left half and B in the right
 #endif
 
+#ifdef DRAWN
+uniform sampler2D Drawn; // LAYER: the depth that the passes before it wrote, see drawnFar
+#endif
+#ifdef BELOW
+uniform sampler2D Below; // LAYER: the picture so far, the world behind the blocks
+#endif
+
 layout(std140) uniform FrameGen {
     mat4 DstInvViewProjRot; // output NDC -> view direction (rotation only)
     mat4 AInvViewProj;      // A NDC -> position relative to A's camera
@@ -137,6 +144,11 @@ layout(location = 0) in vec2 texCoord;
 layout(location = 1) flat in int markSource; // 0: A, 1: B (worldtriangle.vsh)
 #elif defined(MOBMARKS)
 layout(location = 2) flat in int boxPart;
+#elif defined(BITS) || defined(BITMARKS)
+layout(location = 0) in vec4 spotA; // the point of the particle in A's clip space, and in B's (particles.vsh)
+layout(location = 1) in vec4 spotB;
+layout(location = 2) flat in vec2 known; // above 0: A, B has it
+layout(location = 3) flat in int bitSource;
 #elif defined(MOB)
 layout(location = 0) in vec3 boxPoint;     // on the box of a mob's part, where it is in the output (mobparts.vsh)
 layout(location = 1) flat in vec3 eye;     // the output camera; both relative to the source's camera
@@ -454,6 +466,16 @@ bool onMob(vec2 uv, float d, bool fromB) {
 }
 #endif
 
+#ifdef KNOWNBITS
+// Whether a particle that is drawn by itself (BITS) is there in the source, or its smoothed edge.
+bool bitAt(vec2 uv, bool fromB) {
+    vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    uv = (floor(uv * size) + 0.5) / size;
+    int n = int((fromB ? textureLod(MaskB, uv, 0.0).r : textureLod(MaskA, uv, 0.0).r) * 255.0 + 0.5);
+    return n == 124 || n == 252;
+}
+#endif
+
 // Held item, from the mask built once per real frame (lockmask.fsh).
 bool nearLocked(sampler2D mask, vec2 uv, vec4 flags) {
     return flags.y > 0.5 && texture(mask, uv).g > 0.5;
@@ -512,6 +534,9 @@ vec3 catmullRom(sampler2D tex, vec2 uv) {
 
 // The world at a clean spot, plainly filtered: it is only averaged.
 vec3 plainWorld(bool fromB, vec2 uv) {
+#if defined(LAYERS) && (defined(MOBEDGE) || defined(BITS))
+    return fromB ? textureLod(WorldB, uv, 0.0).rgb : textureLod(WorldA, uv, 0.0).rgb; // (drawn after the blocks)
+#endif
 #ifndef INTERPOLATE
 #ifdef LAYERS
     return textureLod(NoHandA, uv, 0.0).rgb;
@@ -532,6 +557,9 @@ vec3 plainWorld(bool fromB, vec2 uv) {
 }
 
 vec3 sceneColor(sampler2D world, sampler2D noHand, sampler2D mask, vec2 uv, vec4 flags) {
+#if defined(LAYERS) && (defined(MOBEDGE) || defined(BITS))
+    return texture(world, uv).rgb; // (drawn after the blocks)
+#endif
 #ifdef LOWRES
     // At the render scale: the image the real frame was upscaled from (NoHand, before the upscaler
     // and without the held item, which the full-resolution pass puts back), so the generated frame
@@ -1177,6 +1205,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 float ground = terrainDepth(uvc, fromB);
                 bool drawn = abs(ground - d) > 1.0e-7;
                 bool mob = drawn && !isSky(d) && mobAt(uvc, fromB);
+#ifdef KNOWNBITS
+                // (The smoothed edge of a particle: the ground is there, with some of the particle's colour.)
+                mob = mob || bitAt(uvc, fromB);
+#endif
                 if (mob) {
                     d = ground;
                     drawn = false;
@@ -2060,11 +2092,97 @@ void main() {
     float hand = fromB ? textureLod(MaskB, gl_FragCoord.xy / vec2(textureSize(MaskB, 0)), 0.0).r : textureLod(MaskA, gl_FragCoord.xy / vec2(textureSize(MaskA, 0)), 0.0).r;
     fragColor = vec4(float(pk % 120 + 1 + (hand > 0.5 ? 128 : 0)) / 255.0, 0.0, 0.0, 0.0);
 }
+#elif defined(BITS) || defined(BITMARKS)
+// The game's opaque particles (particles.vsh): flat, and where each one is in both real frames is known.
+// What a source shows at a point of one: 0 that it is see-through there, 1 the particle, 2 nothing (hidden, off the screen).
+int bitSeen(bool fromB, vec4 at, out vec2 uv) {
+    uv = vec2(0.0);
+    if (at.w <= 1.0e-4) return 2;
+    uv = (at.xy / at.w) * 0.5 + 0.5;
+    if (offscreen(uv)) return 2;
+#ifndef BITMARKS
+    if (fromB ? nearLocked(MaskB, uv, BFlags) : nearLocked(MaskA, uv, AFlags)) return 2;
+#endif
+    float d = fromB ? textureLod(DepthB, uv, 0.0).r : textureLod(DepthA, uv, 0.0).r;
+    if (isSky(d)) return 0;
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w <= 1.0e-9) return 0;
+    float off = 1.0 / p.w - at.w, near = 0.003 + 0.002 * at.w;
+    return off < -near ? 2 : off > near ? 0 : 1;
+}
+
+// Whether a see-through spot is right next to the particle (there): smoothed edges put some of its colour there.
+bool besideBit(bool fromB, vec4 at, vec2 uv, out vec2 there) {
+    vec2 px = 1.0 / vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    for (int k = 0; k < 9; k++) {
+        if (k == 4) continue;
+        vec4 to = at;
+        to.xy = ((uv + vec2(float(k % 3 - 1), float(k / 3 - 1)) * px) * 2.0 - 1.0) * at.w;
+        if (bitSeen(fromB, to, there) == 1) return true;
+    }
+    return false;
+}
+
+#ifdef BITMARKS
+// Marks the source's pixels on them, as MOBMARKS does those of mobs, with a number that no part has: 124.
+void main() {
+    vec2 uv;
+    bool fromB = bitSource > 0;
+    vec4 at = fromB ? spotB : spotA;
+    vec2 there;
+    int seen = bitSeen(fromB, at, uv);
+    // (Its smoothed edge too, but not that on a mob: the mob's own mark is there.)
+    if (seen == 2 || (seen == 0 && (drawnByEntity(uv, fromB ? textureLod(DepthB, uv, 0.0).r : textureLod(DepthA, uv, 0.0).r, fromB) || !besideBit(fromB, at, uv, there)))) discard;
+    vec2 here = gl_FragCoord.xy / vec2(textureSize(MaskA, 0));
+    float hand = fromB ? textureLod(MaskB, here, 0.0).r : textureLod(MaskA, here, 0.0).r;
+    fragColor = vec4((hand > 0.5 ? 252.0 : 124.0) / 255.0, 0.0, 0.0, 0.0);
+}
+#else
+void main() {
+    // From the frame nearer in time. Only where that one had something in front of it, from the other.
+    bool fromB = Mix.x >= 0.5;
+    vec2 uv;
+    int seen = bitSeen(fromB, fromB ? spotB : spotA, uv);
+    if (seen == 2 && (fromB ? known.x : known.y) > 0.0) {
+        fromB = !fromB;
+        seen = bitSeen(fromB, fromB ? spotB : spotA, uv);
+    }
+#ifdef BITRING
+    // Its smoothed edge, over the finished picture: as much of the particle's own colour as was mixed in there.
+    vec2 there;
+    if (seen != 0 || !besideBit(fromB, fromB ? spotB : spotA, uv, there)) discard;
+    vec3 own = plainWorld(fromB, there), past = plainWorld(fromB, 2.0 * uv - there), between = own - past;
+    float amount = clamp(dot(plainWorld(fromB, uv) - past, between) / max(dot(between, between), 1.0e-4), 0.0, 1.0);
+    if (amount < 0.05) discard;
+#else
+    const float amount = 1.0;
+    if (seen != 1) discard;
+#endif
+    vec2 uvDst = gl_FragCoord.xy * Params2.zw / Out.x;
+    if (Mix.x >= 0.5 ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
+#ifdef LAYERS
+    // With the ice or glass in front of it, if any: LAYER lays nothing over it (drawnFar).
+#endif
+    vec3 color = fromB ? sceneColor(WorldB, NoHandB, MaskB, uv, BFlags) : sceneColor(WorldA, NoHandA, MaskA, uv, AFlags);
+#ifdef BITRING
+    color = own;
+#endif
+    color = moveDarkening(color, uv, uvDst);
+    if (Params.w > 0.5) color = debugColor(color, R_FLOW);
+    else if (Params.y > 0.5) color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
+    fragColor = vec4(color * dim, 1.0) * amount;
+    // (As for the parts of mobs: the nearest shows.)
+    // The last bit says that it is a particle, see drawnFar.
+    gl_FragDepth = uintBitsToFloat(floatBitsToUint(0.7 + 0.3 / (1.0 + 1.0 / gl_FragCoord.w)) | 1u);
+}
+#endif
 #elif defined(MOB)
 // A mob's part, drawn anew: its box where the part is in the output (mobparts.vsh). The view ray through the box, taken
 // back to where the part was in the source, meets the mob's own surface there, found in the source's depth: that pixel is
 // the one to show. Light, armour and shader packs come along, and a leg is whole however it swings.
 //
+bool withBlocks = false; // the colour that mobFrom found has the translucent blocks in it
+
 // The point a source pixel shows. False: sky, or off the screen.
 bool surfaceAt(vec2 uv, sampler2D depthTex, mat4 invViewProj, out vec3 point) {
     point = vec3(0.0);
@@ -2392,7 +2510,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         bool item = seen && front == 0 && inItemBox(surface, fromB, false) && !onSide(surface, b0, b1, b2);
         if (seen && (front != 0 || item)) {
             vec3 q = vec3(dot(b0, vec4(surface, 1.0)), dot(b1, vec4(surface, 1.0)), dot(b2, vec4(surface, 1.0)));
-            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0 || item) {
+            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0 || item || front == 124) { // (124: a particle, however close to the part)
                 // (The frame nearer in time did this already, for a part it has.)
                 if (fromB != (Mix.x >= 0.5) && partRow(fromB, pk, 7).z > 0.5) return false;
                 // Towards its middle first. That can be hidden as well: then towards its two ends.
@@ -2538,6 +2656,13 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         }
     }
     color = sceneColor(world, noHand, mask, uv, flags);
+#ifdef LAYERS
+    // The scenery right beside the mob, up to a pixel of it: with the ice or glass that is there. (Without, dark dots of what
+    // is below the ice, along the mob.)
+    withBlocks = !drawnByEntity(uv, texture(depthTex, uv).r, fromB);
+    if (withBlocks) color = texture(world, uv).rgb;
+    else
+#endif
     if (Params.z > 0.0) {
         vec3 blur = sceneColor(world, noHand, mask, uv + vec2(px.x, 0.0), flags)
                   + sceneColor(world, noHand, mask, uv - vec2(px.x, 0.0), flags)
@@ -2697,7 +2822,7 @@ void main() {
     // be known there, it stays, and the background does not show through.)
     own = own && edge == 0;
     // (0.26 and up: still in front of the world.)
-    gl_FragDepth = (own ? 0.7 : edge == 3 ? 0.26 : 0.4) + (edge == 3 ? 0.13 : 0.3) / (1.0 + far + (fromB == useB ? 0.0 : 0.04) - 5.0e-5 * float(pk));
+    gl_FragDepth = uintBitsToFloat(floatBitsToUint((own ? 0.7 : edge == 3 ? 0.26 : 0.4) + (edge == 3 ? 0.13 : 0.3) / (1.0 + far + (fromB == useB ? 0.0 : 0.04) - 5.0e-5 * float(pk))) & ~1u | (withBlocks ? 1u : 0u)); // (see drawnFar)
 }
 #endif
 #elif defined(LAYER)
@@ -2719,21 +2844,33 @@ float missedDepth() {
 // there.) Beside it is what comes first that no mob or particle drew: no block there, no block here.
 vec4 besideLoose() {
     ivec2 size = textureSize(NoHandA, 0);
-    for (int i = 0; i < 40; i++) {
-        float turn = 0.78539816 * float(i & 7), away = float(4 << (i >> 3));
+    vec4 sum = vec4(0.0); // a: how many
+    float alpha = 0.0;
+    // (All around at the first distance that has any: one pixel alone is mostly the ice's or glass's own pattern.)
+    for (int i = 0; i < 48; i++) {
+        if ((i & 7) == 0 && sum.a > 0.0) break;
+        float turn = 0.78539816 * float(i & 7), away = float(2 << (i >> 3));
         vec2 uv = missed + vec2(cos(turn), sin(turn)) * away / vec2(size);
         if (offscreen(uv)) continue;
         ivec2 p = ivec2(uv * vec2(size));
+        vec4 c;
+#ifdef KNOWNBITS
+        if (bitAt(uv, missedB)) continue;
+#endif
 #ifdef INTERPOLATE
         if (missedB) {
-            if (drawnByEntity(uv, texelFetch(DepthB, p, 0).r, true) && texelFetch(NoHandB, p, 0).a <= 0.0) continue;
-            return texelFetch(NoHandB, p, 0);
-        }
+            c = texelFetch(NoHandB, p, 0);
+            if (c.a <= 0.0 && drawnByEntity(uv, texelFetch(DepthB, p, 0).r, true)) continue;
+        } else
 #endif
-        if (drawnByEntity(uv, texelFetch(DepthA, p, 0).r, false) && texelFetch(NoHandA, p, 0).a <= 0.0) continue;
-        return texelFetch(NoHandA, p, 0);
+        {
+            c = texelFetch(NoHandA, p, 0);
+            if (c.a <= 0.0 && drawnByEntity(uv, texelFetch(DepthA, p, 0).r, false)) continue;
+        }
+        sum += vec4(c.rgb, 1.0);
+        alpha += c.a;
     }
-    return vec4(0.0);
+    return sum.a > 0.0 ? vec4(sum.rgb, alpha) / sum.a : vec4(0.0);
 }
 #endif
 
@@ -2744,7 +2881,35 @@ vec3 loosePicture(bool fromB, vec2 uv) {
     return texelFetch(WorldA, clamp(ivec2(uv * vec2(textureSize(WorldA, 0))), ivec2(0), textureSize(WorldA, 0) - 1), 0).rgb;
 }
 
+float blockFar = 1.0e9; // set by layerAt: how far away the block it found is in the output
+
+#ifdef DRAWN
+// How far away the mob is that is drawn at this output pixel already (MOB). -1: none. -2: a particle (BITS), or right beside a
+// mob: with the ice or glass there in its colour.
+float drawnFar() {
+    float z = texelFetch(Drawn, ivec2(gl_FragCoord.xy), 0).r;
+    if (z <= 0.2601) return -1.0;
+    if ((floatBitsToUint(z) & 1u) != 0u) return -2.0;
+    float part = z > 0.7 ? (z - 0.7) / 0.3 : z > 0.4 ? (z - 0.4) / 0.3 : (z - 0.26) / 0.13;
+    return 1.0 / max(part, 1.0e-5) - 1.0;
+}
+#endif
+
 // Which spot of the source's layer is at output pixel uvDst: the search of warp(), by the surfaces' own depth.
+#ifdef KNOWNBITS
+// Whether a mob or a particle is right beside that spot of a source: its smooth edge gave the block there some of its colour.
+bool mobBeside(vec2 uv, bool fromB) {
+    vec2 px = 1.0 / vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
+    for (int k = 0; k < 8; k++) {
+        vec2 way = k < 4 ? vec2(k < 2 ? float(k * 2 - 1) : 0.0, k < 2 ? 0.0 : float(k * 2 - 5)) : vec2(float((k & 1) * 2 - 1), float((k & 2) - 1));
+        vec2 to = uv + way * px * 2.0;
+        int n = int((fromB ? textureLod(MaskB, to, 0.0).r : textureLod(MaskA, to, 0.0).r) * 255.0 + 0.5);
+        if (n > 0 && n != 128 && n != 255) return true;
+    }
+    return false;
+}
+#endif
+
 // found: false where the source does not have the spot (hidden behind something nearer, or off its screen).
 // under: the spot of the source that belongs here, where the held item hides it or it is off the screen (x -9: none).
 // smear: how much of a shader pack's smear of the held item came along with it (as in warp(): slow, it is not seen).
@@ -2806,6 +2971,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             bool far = isSky(d);
             if (far && skyBehind) break;
             vec2 landed;
+            float away = 1.0e9;
             bool block = false, loose = false;
             if (far) landed = uvDst + (uvc - sky.xy);
             else {
@@ -2823,6 +2989,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                 }
                 vec4 clip = dstViewProj * vec4(pos, 1.0);
                 if (clip.w <= 1.0e-6) break;
+                away = clip.w;
                 landed = (clip.xy / clip.w) * 0.5 + 0.5;
             }
             float err = length((landed - uvDst) * screen);
@@ -2830,7 +2997,11 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             // (By one step from the border: the search itself runs off, the depth there stays the same.)
             if (offscreen(uv)) beyond = clamp(uvc + uvDst - landed, -1.0, 2.0);
             // (With a shader pack, what is behind the held item is not in this source.)
-            if (err < 1.0 && (block || !nearLocked(mask, uvc, flags))) {
+            bool gone = false;
+#ifdef KNOWNBITS
+            gone = bitAt(uvc, fromB); // (what is behind it is not in this source, and the blocks right beside it have some of its colour)
+#endif
+            if (err < 1.0 && !gone && (block || !nearLocked(mask, uvc, flags))) {
                 if (near > hitNear) {
                     hitNear = near;
                     // The rest of the way too: a match is up to a pixel off, and an edge read a fraction of a pixel
@@ -2838,6 +3009,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                     hit = block ? uvc + uvDst - landed : uvc;
                     exact = block ? uvc : uvc + uvDst - landed;
                     hitBlock = block;
+                    blockFar = away;
                     hitLoose = loose;
                     found = true;
                 }
@@ -2926,12 +3098,6 @@ bool layerClean(bool fromB, vec2 uv) {
     return !(AFlags.y > 0.5 && max(textureLod(MaskA, uv, 0.0).g, textureLod(MaskA, uv, 0.0).b) > 0.5);
 }
 
-#ifdef INTERPOLATE
-const int SOURCES = 2;
-#else
-const int SOURCES = 1;
-#endif
-
 vec3 pictureAt(bool fromB, vec2 uv) {
 #ifdef INTERPOLATE
     if (fromB) return textureLod(WorldB, uv, 0.0).rgb;
@@ -2944,6 +3110,20 @@ vec4 blockAt(bool fromB, vec2 uv) {
     if (fromB) return textureLod(NoHandB, uv, 0.0);
 #endif
     return textureLod(NoHandA, uv, 0.0);
+}
+
+#ifdef INTERPOLATE
+const int SOURCES = 2;
+#else
+const int SOURCES = 1;
+#endif
+
+// Whether a mob or a particle is there, in front of the blocks: it says nothing about what is behind it.
+bool looseAt(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
+    if (fromB) return BFlags.w > 0.5 && drawnByEntity(uv, texture(DepthB, uv).r, true);
+#endif
+    return AFlags.w > 0.5 && drawnByEntity(uv, texture(DepthA, uv).r, false);
 }
 
 // Behind the held item in every source, or off its screen: the finished picture from around the item, the nearest most
@@ -3016,7 +3196,9 @@ bool pictureBeside(bool fromB, vec2 uvDst, vec2 under, bool seen, out vec4 made,
             for (int j = 0; j < 6; j++) {
                 vec2 at = dir * (d + 0.006 + 0.02 * float(j));
                 if (offscreen(under + at) || !layerClean(fromB, under + at)) continue;
-                float flag = blockAt(fromB, under + at).a > 0.0 ? 1.0 : -1.0, w = 1.0 / (length(at) + 0.02) / (length(at) + 0.02);
+                float flag = blockAt(fromB, under + at).a > 0.0 ? 1.0 : -1.0;
+                if (flag < 0.0 && looseAt(fromB, under + at)) continue;
+                float w = 1.0 / (length(at) + 0.02) / (length(at) + 0.02);
                 at.x *= Params2.w / Params2.z;
                 flagSum += vec3(at, 1.0) * flag * w;
                 atSum += vec3(at, 1.0) * w;
@@ -3027,6 +3209,7 @@ bool pictureBeside(bool fromB, vec2 uvDst, vec2 under, bool seen, out vec4 made,
                 vec2 from = under + dir * (d + min(d, 0.015) * (1.0 + 1.5 * abs(s))) + side * s;
                 if (offscreen(from) || !layerClean(fromB, from)) continue;
                 vec4 block = blockAt(fromB, from);
+                if (block.a <= 0.0 && looseAt(fromB, from)) continue;
                 vec3 c = moveDarkening(pictureAt(fromB, from), from, uvDst);
                 float bright = dot(c, vec3(0.299, 0.587, 0.114));
                 if (block.a <= 0.0) {
@@ -3059,10 +3242,8 @@ bool pictureBeside(bool fromB, vec2 uvDst, vec2 under, bool seen, out vec4 made,
     without.rgb /= weights.y;
     vec2 mean = vec2(dot(with.rgb, luma), dot(without.rgb, luma));
     vec2 varied = max(squares / weights - mean * mean, vec2(0.0)), mixed = smoothstep(vec2(0.03), vec2(0.06), sqrt(varied));
-#ifndef INTERPOLATE
     // (Beside a block, the world behind has the spot made up from below the block too, which is often dark.)
     mixed.y *= 1.0 - clamp(share * 8.0, 0.0, 1.0);
-#endif
     made = mix(mix(vec4(without.rgb, 1.0), vec4(0.0), mixed.y), mix(vec4(with.rgb, 1.0), made / weights.x, mixed.x), side);
     return true;
 }
@@ -3113,6 +3294,40 @@ vec4 besideDiffers(bool fromB, vec2 under, vec2 other) {
 }
 #endif
 
+#if defined(BELOW) && !defined(FILL)
+float layerNearness(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
+    if (fromB) return nearness(textureLod(DepthB, uv, 0.0).r);
+#endif
+    return nearness(textureLod(DepthA, uv, 0.0).r);
+}
+
+// What a block adds, and how much of the world shows through it, was worked out from what is behind it in the source. In
+// front of something else it is off (an edge behind tinted glass: a ragged strip along it, as wide as the two had moved
+// apart): there it is taken from around that spot, where the same block has something like it behind.
+vec4 layerOver(bool fromB, vec2 at, vec4 c) {
+    if (c.a <= 0.0 || c.a >= 0.995) return c;
+    vec3 behind = texelFetch(Below, ivec2(gl_FragCoord.xy), 0).rgb / max(dim, 0.01);
+    float off = dot(abs((pictureAt(fromB, at) - c.rgb) / (1.0 - c.a) - behind), vec3(0.3333));
+    if (off <= 0.12) return c;
+    float mine = layerNearness(fromB, at), total = 0.0;
+    vec4 sum = vec4(0.0);
+    for (int k = 0; k < 16; k++) {
+        float turn = 2.3999632 * float(k), r = 2.25 + 1.5 * float(k);
+        vec2 to = at + vec2(cos(turn), sin(turn)) * r * Params2.zw;
+        if (offscreen(to)) continue;
+        vec4 l = blockAt(fromB, to);
+        if (l.a <= 0.0 || l.a >= 0.995 || abs(layerNearness(fromB, to) / mine - 1.0) > 0.1) continue;
+        float d = dot(abs((pictureAt(fromB, to) - l.rgb) / (1.0 - l.a) - behind), vec3(0.3333));
+        if (d > off * 0.5) continue;
+        float w = 1.0 / (d * d + 0.0005) / (r + 4.0);
+        sum += l * w;
+        total += w;
+    }
+    return total > 0.0 ? mix(c, sum / total, smoothstep(0.12, 0.22, off)) : c;
+}
+#endif
+
 vec4 layerFrom(bool fromB, vec2 uvDst, out bool found, out float smear, out vec2 under) {
 #ifdef INTERPOLATE
     if (fromB) return layerAt(uvDst, NoHandB, DepthB, MaskB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, found, smear, under);
@@ -3126,17 +3341,46 @@ void main() {
     float smear;
     vec2 under[2];
     under[0] = under[1] = vec2(-9.0);
+    bool swapped = false;
 #ifdef INTERPOLATE
     // The same frame decides as for the world behind: the one nearer in time, the other only for what it lacks.
     bool useB = Mix.x >= 0.5;
     // (On the held item there is nothing to look for.)
     vec4 m = useB ? textureLod(MaskB, texCoord, 0.0) : textureLod(MaskA, texCoord, 0.0);
     if (useB ? (BFlags.x > 0.5 && m.r > 0.5) || (BFlags.y > 0.5 && m.a > 0.5) : (AFlags.x > 0.5 && m.r > 0.5) || (AFlags.y > 0.5 && m.a > 0.5)) return;
+#ifdef DRAWN
+    float drawn = drawnFar();
+    if (drawn < -1.5) return;
+#endif
     vec4 c = layerFrom(useB, texCoord, found, smear, under[0]);
+#ifdef DRAWN
+    // On a mob that is drawn by itself: only a block that is in front of it. (Nothing made up either, where
+    // no source has the spot: the ice behind a leg was laid over it.)
+    if (drawn >= 0.0) {
+        bool behindIt = !found || c.a <= 0.0 || blockFar > drawn;
+        if (!found) {
+            c = layerFrom(!useB, texCoord, found, smear, under[1]);
+            behindIt = !found || c.a <= 0.0 || blockFar > drawn;
+        }
+        if (behindIt) return;
+    }
+#endif
     float most = found ? smear : 1.0; // how much of something else to show
     bool borrowed = false; // from the other frame, as the item hides it in this one
-    if (most > 0.0) {
+    bool stained = false;
+#ifdef KNOWNBITS
+    stained = most <= 0.0 && c.a > 0.0 && under[0].x > -8.0 && mobBeside(under[0], useB);
+#endif
+    if (most > 0.0 || stained) {
         vec4 other = layerFrom(!useB, texCoord, found, smear, under[1]);
+#ifdef KNOWNBITS
+        if (stained) {
+            if (found && smear <= 0.0 && other.a > 0.0 && !mobBeside(under[1], !useB)) {
+                c = other;
+                swapped = true;
+            }
+        } else
+#endif
         if (found && smear < most) {
             borrowed = under[0].x > -8.0 && !offscreen(under[0]) && other.a > 0.0;
 #ifdef FILL
@@ -3187,8 +3431,15 @@ void main() {
             float d = missedDepth();
             if (!isSky(d) && drawnByEntity(missed, d, missedB)) c = besideLoose();
         }
+#ifdef KNOWNBITS
+        // (A particle's soft edge has some of its colour, and is no answer either.)
+        else if (most >= 1.0 && missed.x > -8.0 && bitAt(missed, missedB)) c = besideLoose();
+#endif
         if (c == vec4(0.0)) return;
     }
+#endif
+#if defined(BELOW) && !defined(FILL)
+    if (under[0].x > -8.0) c = layerOver(useB != swapped, under[swapped ? 1 : 0], c);
 #endif
     fragColor = vec4(c.rgb * dim, c.a);
 }
