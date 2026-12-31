@@ -472,6 +472,9 @@ bool bitAt(vec2 uv, bool fromB) {
     vec2 size = vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
     uv = (floor(uv * size) + 0.5) / size;
     int n = int((fromB ? textureLod(MaskB, uv, 0.0).r : textureLod(MaskA, uv, 0.0).r) * 255.0 + 0.5);
+#ifndef LAYER
+    if (n == 123 || n == 251) return true; // (under the blocks: those are whole there)
+#endif
     return n == 124 || n == 252;
 }
 #endif
@@ -2111,6 +2114,25 @@ int bitSeen(bool fromB, vec4 at, out vec2 uv) {
     return off < -near ? 2 : off > near ? 0 : 1;
 }
 
+#ifdef LAYERS
+#ifdef BITMARKS
+#define BLOCKSA NoHandA
+#define BLOCKSB NoHandB
+#else
+#define BLOCKSA TerrainA
+#define BLOCKSB TerrainB
+#endif
+// Whether water, ice or glass is in front of the particle there (BLOCKS: the depth with them in it, in the place of a
+// texture that is not needed here). It is drawn below that one then. Taken along with it, its spot of the water had the
+// reflection of somewhere else: loose squares on the water.
+bool underBlock(bool fromB, vec4 at, vec2 uv) {
+    float d = fromB ? textureLod(BLOCKSB, uv, 0.0).r : textureLod(BLOCKSA, uv, 0.0).r;
+    if (isSky(d)) return false;
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    return p.w > 1.0e-9 && 1.0 / p.w < at.w * 0.99 - 0.006;
+}
+#endif
+
 // Whether a see-through spot is right next to the particle (there): smoothed edges put some of its colour there.
 bool besideBit(bool fromB, vec4 at, vec2 uv, out vec2 there) {
     vec2 px = 1.0 / vec2(fromB ? textureSize(DepthB, 0) : textureSize(DepthA, 0));
@@ -2135,7 +2157,11 @@ void main() {
     if (seen == 2 || (seen == 0 && (drawnByEntity(uv, fromB ? textureLod(DepthB, uv, 0.0).r : textureLod(DepthA, uv, 0.0).r, fromB) || !besideBit(fromB, at, uv, there)))) discard;
     vec2 here = gl_FragCoord.xy / vec2(textureSize(MaskA, 0));
     float hand = fromB ? textureLod(MaskB, here, 0.0).r : textureLod(MaskA, here, 0.0).r;
-    fragColor = vec4((hand > 0.5 ? 252.0 : 124.0) / 255.0, 0.0, 0.0, 0.0);
+    float number = hand > 0.5 ? 252.0 : 124.0;
+#ifdef LAYERS
+    if (underBlock(fromB, at, uv)) number -= 1.0;
+#endif
+    fragColor = vec4(number / 255.0, 0.0, 0.0, 0.0);
 }
 #else
 void main() {
@@ -2158,12 +2184,22 @@ void main() {
     const float amount = 1.0;
     if (seen != 1) discard;
 #endif
+    bool below = false;
+#ifdef LAYERS
+    below = underBlock(fromB, fromB ? spotB : spotA, uv);
+#ifdef BITRING
+    if (below) discard; // (the blocks are laid over it already)
+#endif
+#endif
     vec2 uvDst = gl_FragCoord.xy * Params2.zw / Out.x;
     if (Mix.x >= 0.5 ? fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) discard;
 #ifdef LAYERS
-    // With the ice or glass in front of it, if any: LAYER lays nothing over it (drawnFar).
+    // (The finished picture: some of the ice behind it is in its edge. LAYER lays nothing over it, see drawnFar.)
 #endif
     vec3 color = fromB ? sceneColor(WorldB, NoHandB, MaskB, uv, BFlags) : sceneColor(WorldA, NoHandA, MaskA, uv, AFlags);
+#ifdef LAYERS
+    if (below) color = fromB ? textureLod(NoHandB, uv, 0.0).rgb : textureLod(NoHandA, uv, 0.0).rgb;
+#endif
 #ifdef BITRING
     color = own;
 #endif
@@ -2172,8 +2208,8 @@ void main() {
     else if (Params.y > 0.5) color = mix(color, vec3(1.0, 0.0, 1.0), 0.15);
     fragColor = vec4(color * dim, 1.0) * amount;
     // (As for the parts of mobs: the nearest shows.)
-    // The last bit says that it is a particle, see drawnFar.
-    gl_FragDepth = uintBitsToFloat(floatBitsToUint(0.7 + 0.3 / (1.0 + 1.0 / gl_FragCoord.w)) | 1u);
+    // The last bit says that it is a particle with nothing to be laid over it, see drawnFar.
+    gl_FragDepth = uintBitsToFloat(floatBitsToUint(0.7 + 0.3 / (1.0 + 1.0 / gl_FragCoord.w)) & ~1u | (below ? 0u : 1u));
 }
 #endif
 #elif defined(MOB)
@@ -2510,7 +2546,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         bool item = seen && front == 0 && inItemBox(surface, fromB, false) && !onSide(surface, b0, b1, b2);
         if (seen && (front != 0 || item)) {
             vec3 q = vec3(dot(b0, vec4(surface, 1.0)), dot(b1, vec4(surface, 1.0)), dot(b2, vec4(surface, 1.0)));
-            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0 || item || front == 124) { // (124: a particle, however close to the part)
+            if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.0 || item || front == 124 || front == 123) { // (124: a particle, however close to the part)
                 // (The frame nearer in time did this already, for a part it has.)
                 if (fromB != (Mix.x >= 0.5) && partRow(fromB, pk, 7).z > 0.5) return false;
                 // Towards its middle first. That can be hidden as well: then towards its two ends.
@@ -2904,11 +2940,13 @@ bool mobBeside(vec2 uv, bool fromB) {
         vec2 way = k < 4 ? vec2(k < 2 ? float(k * 2 - 1) : 0.0, k < 2 ? 0.0 : float(k * 2 - 5)) : vec2(float((k & 1) * 2 - 1), float((k & 2) - 1));
         vec2 to = uv + way * px * 2.0;
         int n = int((fromB ? textureLod(MaskB, to, 0.0).r : textureLod(MaskA, to, 0.0).r) * 255.0 + 0.5);
-        if (n > 0 && n != 128 && n != 255) return true;
+        if (n > 0 && n != 123 && n != 128 && n != 251 && n != 255) return true;
     }
     return false;
 }
 #endif
+
+vec3 pictureAt(bool fromB, vec2 uv);
 
 // found: false where the source does not have the spot (hidden behind something nearer, or off its screen).
 // under: the spot of the source that belongs here, where the held item hides it or it is off the screen (x -9: none).
@@ -2935,7 +2973,9 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
         if (chain == 2) {
             // No block found. The edge of a pane close by moves far, and both of those are past it (it lost its frame
             // against the sky): from the block around here that comes nearest to this pixel.
-            if (found && hitBlock) break;
+            // Or one was found, but another may be in front of it (a slime block right beside the camera, a pane behind that):
+            // only what is a good deal nearer, in larger steps.
+            bool second = found && hitBlock;
             // The camera's move says on which line in this source the spot is, by how far away it is: along that one, from
             // near to far. (A few spots around the pixel missed a thin frame: only pieces of it were there.)
             vec2 ndc = uvDst * 2.0 - 1.0;
@@ -2947,10 +2987,13 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             if (c1.w < 1.0e-4) break;
             vec4 c = c1 + c0 * 0.01;
             float perQ = c.w > 1.0e-4 ? length((c.xy / c.w - c1.xy / c1.w) * 0.5 / Params2.zw) * 100.0 : 400.0;
-            float last = min(64.0, 0.5 * perQ);
-            if (last < 1.0) break;
+            float last = min(128.0, 1.0 * perQ), pace = 4.0;
+            float first = second ? 1.3 * dot(vec3(dstViewProj[0].w, dstViewProj[1].w, dstViewProj[2].w), dir) / max(blockFar, 0.01) * perQ : 0.0, least = second ? 8.0 : 4.0;
+            if (last < max(1.0, first + (second ? least : 0.0))) break;
             bool on = false;
-            for (float px = last; px > 0.0 && !on; px -= 4.0) {
+            // (In larger steps where it is close by and moves far.)
+            for (float px = last; px > first && !on; px -= pace) {
+                pace = max(least, px / 8.0);
                 float q = px / perQ;
                 c = c1 + c0 * q;
                 vec2 to = (c.xy / c.w) * 0.5 + 0.5;
@@ -2958,7 +3001,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                 float d = texture(depthTex, to).r;
                 if (isSky(d)) continue;
                 float off = q - c.w * (invViewProj * vec4(to * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w;
-                if (abs(off) * perQ > 4.0) continue;
+                if (abs(off) * perQ > pace) continue;
                 on = true;
                 uv = to;
             }
@@ -3073,6 +3116,12 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
         if (gone > 0.0 && gone < 0.99) c /= 1.0 - gone;
     }
     if (beside && hitBlock && c.a <= 0.0) found = false;
+    // Beside the edge of a block: the world behind is read smoothly there, with some of what is below the ice in it, and no ice
+    // over that: dark dashes along the edge. The finished picture has it right.
+    if (found && !hitBlock && !hitLoose && !beside && own == 0.0 && smear <= 0.0
+            && max(textureLod(layer, at, 0.0).a, textureLod(layer, exact, 0.0).a) > 0.004) {
+        c = vec4(pictureAt(fromB, exact), 1.0);
+    }
     // A particle in front of the blocks: drawn here, with them. The world below them has it at its own place (moved by the
     // optical flow, or not at all), and the hole that it left in the blocks showed the dark ground there: black edges.
     if (found && hitLoose && smear <= 0.0) {
@@ -3309,7 +3358,8 @@ vec4 layerOver(bool fromB, vec2 at, vec4 c) {
     if (c.a <= 0.0 || c.a >= 0.995) return c;
     vec3 behind = texelFetch(Below, ivec2(gl_FragCoord.xy), 0).rgb / max(dim, 0.01);
     float off = dot(abs((pictureAt(fromB, at) - c.rgb) / (1.0 - c.a) - behind), vec3(0.3333));
-    if (off <= 0.12) return c;
+    // (And only where it would show: what is nearly solid, such as the white frame of glass, got dark specks.)
+    if (off <= 0.12 || (c.a > 0.92 && off * (1.0 - c.a) <= 0.08)) return c;
     float mine = layerNearness(fromB, at), total = 0.0;
     vec4 sum = vec4(0.0);
     for (int k = 0; k < 16; k++) {
@@ -3328,12 +3378,156 @@ vec4 layerOver(bool fromB, vec2 at, vec4 c) {
 }
 #endif
 
+#if defined(FILL) && defined(INTERPOLATE)
+// Off the screen in one real frame and behind the held item in the other, at the side of the screen while the camera turns:
+// what is on either side goes on into it, as in a mirror, each side the more the nearer it is. (Every source made up its own
+// part before: a pale or dark patch with a straight edge beside the item.)
+// spot: where it is in A and in B.
+bool pictureBetween(vec2 uvDst, vec2 spot[2], out vec3 color) {
+    color = vec3(0.0);
+    bool gone = offscreen(spot[1]); // B is the one that ends before it
+    if (gone == offscreen(spot[0])) return false;
+    vec2 past = gone ? spot[1] : spot[0], under = gone ? spot[0] : spot[1], border = clamp(past, 0.0, 1.0);
+    if (layerClean(!gone, under)) return false;
+    vec2 off = (past - border) / Params2.zw;
+    float far = length(off);
+    if (far > 600.0) return false;
+    vec2 way = off / far * Params2.zw; // one pixel, outwards
+    border -= way;
+    // On this side: up to the item, if that comes first.
+    float room = far;
+    bool inner = layerClean(gone, border);
+    for (int i = 0; i < 6 && inner && !layerClean(gone, border - way * room * 1.1); i++) room *= 0.7;
+    if (inner) color = moveDarkening(pictureAt(gone, border - way * room), border - way * room, uvDst);
+    // On the other: from where the item ends there.
+    float clear = 0.0, hidden = 0.0;
+    for (float d = 4.0; d < 600.0 && clear <= 0.0; d *= 1.35) {
+        if (offscreen(under + way * d)) break;
+        if (layerClean(!gone, under + way * d)) clear = d; else hidden = d;
+    }
+    if (clear <= 0.0) return inner;
+    for (int i = 0; i < 6; i++) {
+        float mid = 0.5 * (hidden + clear);
+        if (layerClean(!gone, under + way * mid)) clear = mid; else hidden = mid;
+    }
+    clear += 1.0;
+    room = clear;
+    for (int i = 0; i < 6 && (offscreen(under + way * (clear + room)) || !layerClean(!gone, under + way * (clear + room))); i++) room *= 0.6;
+    vec2 to = under + way * (clear + room);
+    if (offscreen(to)) return inner;
+    vec3 outer = moveDarkening(pictureAt(!gone, to), to, uvDst);
+    color = inner ? mix(color, outer, smoothstep(0.0, 1.0, far / (far + clear))) : outer;
+    return true;
+}
+#endif
+
 vec4 layerFrom(bool fromB, vec2 uvDst, out bool found, out float smear, out vec2 under) {
 #ifdef INTERPOLATE
     if (fromB) return layerAt(uvDst, NoHandB, DepthB, MaskB, BInvViewProj, BDstViewProj, BViewProjRot, BFlags, true, found, smear, under);
 #endif
     return layerAt(uvDst, NoHandA, DepthA, MaskA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, found, smear, under);
 }
+
+#if defined(BELOW) && defined(INTERPOLATE)
+// Where the scenery behind the blocks at an output pixel is in a source.
+bool behindAt(bool fromB, vec2 uvDst, out vec2 at) {
+    vec2 sky = projectDirection(uvDst, fromB ? BViewProjRot : AViewProjRot).xy;
+    at = uvDst;
+    for (int i = 0; i < 6; i++) {
+        vec2 c = clamp(at, 0.0, 1.0), landed = uvDst + c - sky;
+        float d = fromB ? textureLod(TerrainB, c, 0.0).r : textureLod(TerrainA, c, 0.0).r;
+        if (!isSky(d)) {
+            vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(c * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+            p = (fromB ? BDstViewProj : ADstViewProj) * vec4(p.xyz / p.w, 1.0);
+            if (p.w < 1.0e-4) return false;
+            landed = p.xy / p.w * 0.5 + 0.5;
+        }
+        vec2 off = uvDst - landed;
+        at = c + off;
+        off /= Params2.zw;
+        if (dot(off, off) < 0.25) return !offscreen(at);
+    }
+    return false;
+}
+
+// Where the scenery at that spot of a source, or the block in front of it, is in the other source.
+bool inOther(bool fromB, vec2 at, bool block, out vec2 to) {
+    float d = block ? (fromB ? textureLod(DepthB, at, 0.0).r : textureLod(DepthA, at, 0.0).r)
+                    : (fromB ? textureLod(TerrainB, at, 0.0).r : textureLod(TerrainA, at, 0.0).r);
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    // (The sky: only its direction.)
+    p = (fromB ? BToA : AToB) * (isSky(d) ? vec4(p.w < 0.0 ? -p.xyz : p.xyz, 0.0) : vec4(p.xyz / p.w, 1.0));
+    to = p.xy / p.w * 0.5 + 0.5;
+    return p.w > 1.0e-6 && !offscreen(to);
+}
+
+float unlike(vec3 a, vec3 b) {
+    return dot(abs(a - b), vec3(0.3333));
+}
+
+bool clearOf(bool fromB, vec2 at) {
+    return !(fromB ? nearLocked(MaskB, at, BFlags) : nearLocked(MaskA, at, AFlags));
+}
+
+// A shader pack bends what is seen through water, and mirrors things in it. That part of the block's colour does not move with
+// the water's surface but about as the scenery behind it: moved with the surface, the edge of a pool or a cloud was there
+// twice, and close to the camera the water was torn. Both real frames say which of the two it is.
+// at, fromB: the spot in the source that c is from. ends: how much of the other frame to show, near the side of this one.
+vec4 layerBent(bool useB, bool fromB, vec2 at, vec4 c, float ends) {
+    // (The camera only turned, or was still: everything moves alike.)
+    if (dot(abs(AToB[3].xyw), vec3(1.0)) < 1.0e-4) return c;
+    vec2 spot[2];
+    vec2 mine;
+    bool settled = behindAt(useB, texCoord, mine);
+    if (!settled || !clearOf(useB, mine)) {
+        // (Not settled: on an edge of the scenery, where it was a thin line along that.)
+        if (!settled && !offscreen(mine) && clearOf(useB, mine)) return c;
+        // The held item hides it there: only the other one can say.
+        if (!behindAt(!useB, texCoord, mine) || !clearOf(!useB, mine) || blockAt(!useB, mine).a <= 0.0) return c;
+        vec3 shown = moveDarkening(pictureAt(!useB, mine), mine, texCoord);
+        // (Only where the two differ a lot: a little is the light on it, and that was a patch in the shape of the item.)
+        float off = unlike(c.rgb + texelFetch(Below, ivec2(gl_FragCoord.xy), 0).rgb / max(dim, 0.01) * (1.0 - c.a), shown);
+        return mix(c, vec4(shown, 1.0), max(ends, smoothstep(0.1, 0.18, off)));
+    }
+    spot[useB ? 1 : 0] = mine;
+    if (blockAt(useB, mine).a <= 0.0) return c;
+    vec3 behind = texelFetch(Below, ivec2(gl_FragCoord.xy), 0).rgb / max(dim, 0.01), world = pictureAt(useB, mine);
+    float apart = unlike(c.rgb + behind * (1.0 - c.a), world);
+    if (apart <= 0.012 && ends <= 0.0) return c; // (the same either way)
+    if (!inOther(useB, mine, false, spot[useB ? 0 : 1]) || blockAt(!useB, spot[useB ? 0 : 1]).a <= 0.0 || !clearOf(!useB, spot[useB ? 0 : 1])) return c;
+    // Whether what c shows went along with the scenery, up to the other real frame. If not (the frame of a pane of glass, a
+    // reflection), it stays.
+    vec2 to, other;
+    if (!inOther(fromB, at, false, to)) return c;
+    vec3 own = pictureAt(fromB, at);
+    float gone = 1.0, scenery = 0.0;
+    vec3 change = vec3(0.0);
+    vec2 around[5];
+    for (int k = 0; k < 5; k++) {
+        around[k] = (k == 0 ? vec2(0.0) : k < 3 ? vec2(float(k * 4 - 6), 0.0) : vec2(0.0, float(k * 4 - 14))) * Params2.zw;
+        gone = min(gone, unlike(own, pictureAt(!fromB, to + around[k])));
+        vec3 off = pictureAt(false, spot[0] + around[k]) - pictureAt(true, spot[1] + around[k]);
+        scenery += 0.2 * unlike(off, vec3(0.0));
+        change += 0.2 * off;
+    }
+    float much = 1.0 - smoothstep(0.01, 0.03, max(gone, 0.5 * scenery));
+    if (much < 1.0) {
+        // Not that clear: how well the two agree when it moves with the surface.
+        float surface = 0.0;
+        if (!inOther(fromB, at, true, other) || blockAt(!fromB, other).a <= 0.0) surface = 1.0;
+        else for (int k = 0; k < 5; k++) {
+            vec4 a = blockAt(fromB, at + around[k]), b = blockAt(!fromB, other + around[k]);
+            surface += 0.2 * unlike(a.rgb + behind * (1.0 - a.a), b.rgb + behind * (1.0 - b.a));
+        }
+        much = max(much, smoothstep(0.3, 0.45, surface / (surface + max(scenery, gone) + 0.004)));
+    }
+    // (Where the scenery itself changed, such as light on the ground below the water: some of both.)
+    world = mix(world, mix(pictureAt(false, spot[0]), pictureAt(true, spot[1]), Mix.x), smoothstep(0.02, 0.08, unlike(change, vec3(0.0))) * smoothstep(0.02, 0.1, apart));
+    world = moveDarkening(world, mine, texCoord);
+    if (ends > 0.0) world = mix(world, moveDarkening(pictureAt(!useB, spot[useB ? 0 : 1]), spot[useB ? 0 : 1], texCoord), ends);
+    return mix(c, vec4(world, 1.0), much);
+}
+#endif
 
 void main() {
     fragColor = vec4(0.0);
@@ -3366,12 +3560,21 @@ void main() {
     }
 #endif
     float most = found ? smear : 1.0; // how much of something else to show
+    // Towards the side of this frame's picture, over to the other one: a shader pack's reflections go wrong right at the
+    // side of the screen, and that strip was carried inwards with the turn, with a straight edge.
+    float ends = 0.0;
+    if (most <= 0.0 && c.a > 0.0 && under[0].x > -8.0) {
+        vec2 moved = (under[0] - texCoord) / Params2.zw, side = vec2(moved.x > 0.0 ? 1.0 - under[0].x : under[0].x, moved.y > 0.0 ? 1.0 - under[0].y : under[0].y) / Params2.zw;
+        vec2 band = min(abs(moved) * 1.5, vec2(0.15 / Params2.w));
+        if (band.x > 2.0) ends = 1.0 - smoothstep(0.3 * band.x, band.x, side.x);
+        if (band.y > 2.0) ends = max(ends, 1.0 - smoothstep(0.3 * band.y, band.y, side.y));
+    }
     bool borrowed = false; // from the other frame, as the item hides it in this one
     bool stained = false;
 #ifdef KNOWNBITS
     stained = most <= 0.0 && c.a > 0.0 && under[0].x > -8.0 && mobBeside(under[0], useB);
 #endif
-    if (most > 0.0 || stained) {
+    if (most > 0.0 || stained || ends > 0.0) {
         vec4 other = layerFrom(!useB, texCoord, found, smear, under[1]);
 #ifdef KNOWNBITS
         if (stained) {
@@ -3381,12 +3584,19 @@ void main() {
             }
         } else
 #endif
-        if (found && smear < most) {
+        if (ends > 0.0) {
+            if (found && smear <= 0.0 && other.a > 0.0 && !offscreen(under[1])) {
+                c = mix(c, other, ends);
+                swapped = ends > 0.5;
+            }
+        } else if (found && smear < most) {
             borrowed = under[0].x > -8.0 && !offscreen(under[0]) && other.a > 0.0;
 #ifdef FILL
             if (borrowed) other = max(other + besideDiffers(useB, under[0], under[1]), vec4(0.0));
 #endif
             c = mix(c, other, most);
+            swapped = most > 0.5; // (where it came from is where it is looked at below)
+            ends = most;
             most = most * smear;
         }
     }
@@ -3410,6 +3620,24 @@ void main() {
     if (useB && fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true)) return;
 #endif
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+#if defined(FILL) && defined(INTERPOLATE)
+    if (most >= 1.0) {
+        vec2 spot[2];
+        spot[0] = under[useB ? 1 : 0];
+        spot[1] = under[useB ? 0 : 1];
+        for (int k = 0; k < 2; k++) {
+            if (spot[k].x < -8.0) {
+                vec3 turned = projectDirection(texCoord, k == 1 ? BViewProjRot : AViewProjRot);
+                spot[k] = turned.z > 0.5 ? turned.xy : texCoord;
+            }
+        }
+        vec3 between;
+        if (pictureBetween(texCoord, spot, between)) {
+            fragColor = vec4(between * dim, 1.0);
+            return;
+        }
+    }
+#endif
 #ifdef FILL
     if (most > 0.0) {
         // Seen there a moment ago (in LAYER the memory holds the finished picture), or else made up.
@@ -3440,6 +3668,12 @@ void main() {
 #endif
 #if defined(BELOW) && !defined(FILL)
     if (under[0].x > -8.0) c = layerOver(useB != swapped, under[swapped ? 1 : 0], c);
+#ifdef INTERPOLATE
+    if (c.a > 0.0 && under[swapped ? 1 : 0].x > -8.0) c = layerBent(useB, useB != swapped, under[swapped ? 1 : 0], c, ends);
+#endif
+#endif
+#if defined(BELOW) && defined(FILL) && defined(INTERPOLATE)
+    if (borrowed && c.a > 0.0 && most <= 0.0) c = layerBent(useB, !useB, under[1], c, 0.0);
 #endif
     fragColor = vec4(c.rgb * dim, c.a);
 }

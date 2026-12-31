@@ -30,6 +30,9 @@
 - **Particles stay whole and move smoothly**: flames, sparkles, leaves and other solid particles could fray, lose pieces or leave scraps behind when they moved fast, most of all in front of a mob's legs. In Interpolated mode, the extra frames now draw each one right where it belongs. This is part of "Follow mobs turning", and costs a little more graphics power when there's a lot going on at once.
 - **Tidier edges behind tinted glass, and around mobs on ice**: with a shader pack, the horizon behind tinted glass could look ragged, and mobs on ice could have a dotted line next to them. Both are mostly gone.
 - **No more item outline with a lower render scale**: with a shader pack and a render scale below 100%, the shape of your held item could still show up on ice and glass. That's fixed.
+- **Clean dives and jumps out of the water**: for a moment, the extra frames could show the view from above and below the water at the same time, with torn strips and a pale outline around your held item. Now you see one or the other.
+- **Water no longer looks torn up close**: with a shader pack, the bottom of a pool, the shore or a reflection could show up twice or in pieces while you swam or moved along the water. It now holds together, also around your held item. The tiny bubbles and specks under water no longer leave little squares on it either.
+- **Better glass, ice, slime and honey in fast turns**: with a shader pack, turning quickly next to these blocks could show a pale or grey patch beside your held item, cut a strip off a block right next to you, or leave dark dashes and specks along edges and in the white frame of glass. Most of that is gone. Screens full of water, ice or glass cost a little more graphics power for it.
 
 ## 1.0.0-beta.17.1
 
