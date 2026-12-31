@@ -39,6 +39,6 @@ void main() {
             reach = max(reach + 1.0, reach * 1.45);
         }
     }
-    // (Half as much at some 28 squares. By the nearest one alone it changed at once from one square to the next: dark smudges.)
+    // (Known in one direction only: half as much at some 35 squares. By the nearest one alone it changed at once from one square to the next: dark smudges.)
     fragColor = vec4(sum / (total + 0.0008), 0.0);
 }
