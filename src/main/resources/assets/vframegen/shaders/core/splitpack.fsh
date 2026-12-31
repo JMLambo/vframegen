@@ -88,6 +88,16 @@ float itemAt(ivec2 p) {
 #endif
 
 #ifdef SURFACE
+// Whether something is in front of what is behind it, and does not lie right on it. The outline of the block the player looks
+// at does, and moves along with the block: split off as a layer, what is behind it was a guess, and it came out frayed.
+bool inFront(float a, float b) {
+#ifdef REVERSED
+    return a > b * 1.0125;
+#else
+    return 1.0 - a > (1.0 - b) * 1.0125;
+#endif
+}
+
 void main() {
     last = textureSize(OpaqueDepth, 0) - 1;
     ivec2 at = inside(ivec2(texCoord * vec2(last + 1)));
@@ -95,14 +105,14 @@ void main() {
     float best = opaque;
     if (itemAt(at) < 0.5) {
         best = texelFetch(Surface, at, 0).r;
-        if (!nearer(best, opaque)) {
+        if (!inFront(best, opaque)) {
             // Anti-aliasing carries a block's colour into the pixels around it: they move with the block too.
             best = opaque;
             const ivec2 next[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
             for (int i = 0; i < 4; i++) {
                 ivec2 p = inside(at + next[i]);
                 float d = texelFetch(Surface, p, 0).r;
-                if (nearer(d, best) && nearer(d, texelFetch(OpaqueDepth, p, 0).r) && itemAt(p) < 0.5) best = d;
+                if (inFront(d, best) && inFront(d, texelFetch(OpaqueDepth, p, 0).r) && itemAt(p) < 0.5) best = d;
             }
         }
     }

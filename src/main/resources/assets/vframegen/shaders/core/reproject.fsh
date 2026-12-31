@@ -49,6 +49,12 @@ uniform sampler2D Memory;
 uniform sampler2D Near; // neartiles.vsh: where things close to the camera went, for A in the left half and B in the right
 #endif
 
+#ifdef LIGHT
+uniform sampler2D Light; // how the light on the world changed from A to B, a small picture (LIGHTTILES, lightspread.fsh)
+#endif
+#ifdef SIMPLE
+uniform sampler2D Map; // flatmap.vsh: where the flat pieces of the real frames went
+#endif
 #ifdef DRAWN
 uniform sampler2D Drawn; // LAYER: the depth that the passes before it wrote, see drawnFar
 #endif
@@ -1029,7 +1035,23 @@ void guiPixel(vec2 uvDst, bool fromB, sampler2D finalTex, out vec2 guiUv, out ve
 }
 
 // Set by main(): what is hidden need not be guessed, the other frame has it.
+// How much brighter the world of a real frame has to be at this output pixel, for the light between the two: a shadow moves.
+vec3 lightChange(vec2 uvDst, bool fromB) {
+#if defined(LIGHT) && defined(INTERPOLATE)
+    vec3 change = textureLod(Light, uvDst, 0.0).rgb;
+    float much = max(abs(change.r), max(abs(change.g), abs(change.b)));
+    if (much < 0.04) return vec3(1.0);
+    return 1.0 + (exp(fromB ? -change : change) - 1.0) * smoothstep(0.04, 0.12, much) * (fromB ? 1.0 - Mix.x : Mix.x);
+#else
+    return vec3(1.0);
+#endif
+}
+
 bool noGuess = false;
+
+#if defined(LIGHT) && defined(INTERPOLATE)
+vec3 lightBetween(bool fromB, vec2 at, vec2 uvDst, vec3 c);
+#endif
 
 Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampler2D noHand, sampler2D finalTex,
           mat4 invViewProj, mat4 dstViewProj, mat4 viewProjRot, vec4 flags, bool fromB) {
@@ -1751,6 +1773,10 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     if (Params.y > 0.5 && lyric) c = mix(c, vec3(0.0, 0.3, 1.0), 0.5);
     if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
 #endif
+#if defined(LIGHT) && defined(INTERPOLATE)
+    if (w.reason != R_GUI && !w.entity && !isSky(texture(depthTex, clamp(uv, 0.0, 1.0)).r))
+        c = w.hit && !offscreen(uv) ? lightBetween(fromB, uv, uvDst, c) : c * lightChange(uvDst, fromB);
+#endif
     w.color = c;
     if (bgUv.x >= 0.0 && !taintedAt(mask, bgUv, uvDst, flags)) {
         w.hasBg = true;
@@ -1783,6 +1809,7 @@ bool isFixed(int reason) {
 
 // Whether a source keeps this pixel as it is (GUI or held item): warp()'s first checks, without
 // its search.
+bool textGone = false; // a text of the GUI was there in one of the frames asked, and is moved somewhere else
 bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, vec4 flags, bool fromB) {
     vec4 m = texture(mask, uvDst);
 #ifndef LOWRES
@@ -1791,6 +1818,7 @@ bool fixedAt(vec2 uvDst, sampler2D world, sampler2D mask, sampler2D finalTex, ve
     bool vacated;
     vec2 lyricFrom;
     if (lyricAt(uvDst, finalTex, world, fromB, lyricFrom, vacated)) return true;
+    textGone = textGone || vacated;
     vec2 guiUv;
     vec3 guiPx;
     guiPixel(uvDst, fromB, finalTex, guiUv, guiPx);
@@ -3343,7 +3371,7 @@ vec4 besideDiffers(bool fromB, vec2 under, vec2 other) {
 }
 #endif
 
-#if defined(BELOW) && !defined(FILL)
+#if defined(BELOW) && (!defined(FILL) || defined(WHOLE))
 float layerNearness(bool fromB, vec2 uv) {
 #ifdef INTERPOLATE
     if (fromB) return nearness(textureLod(DepthB, uv, 0.0).r);
@@ -3428,6 +3456,14 @@ vec4 layerFrom(bool fromB, vec2 uvDst, out bool found, out float smear, out vec2
     return layerAt(uvDst, NoHandA, DepthA, MaskA, AInvViewProj, ADstViewProj, AViewProjRot, AFlags, false, found, smear, under);
 }
 
+// (No shader pack: the blocks and what is behind them are known below the item too, but the finished picture has the item.)
+bool clearOf(bool fromB, vec2 at) {
+#ifdef INTERPOLATE
+    if (fromB) return !nearLocked(MaskB, at, BFlags) && !(BFlags.x > 0.5 && texture(MaskB, at).g > 0.1);
+#endif
+    return !nearLocked(MaskA, at, AFlags) && !(AFlags.x > 0.5 && texture(MaskA, at).g > 0.1);
+}
+
 #if defined(BELOW) && defined(INTERPOLATE)
 // Where the scenery behind the blocks at an output pixel is in a source.
 bool behindAt(bool fromB, vec2 uvDst, out vec2 at) {
@@ -3463,10 +3499,6 @@ bool inOther(bool fromB, vec2 at, bool block, out vec2 to) {
 
 float unlike(vec3 a, vec3 b) {
     return dot(abs(a - b), vec3(0.3333));
-}
-
-bool clearOf(bool fromB, vec2 at) {
-    return !(fromB ? nearLocked(MaskB, at, BFlags) : nearLocked(MaskA, at, AFlags));
 }
 
 // A shader pack bends what is seen through water, and mirrors things in it. That part of the block's colour does not move with
@@ -3529,8 +3561,87 @@ vec4 layerBent(bool useB, bool fromB, vec2 at, vec4 c, float ends) {
 }
 #endif
 
+#ifdef SIMPLE
+// A flat piece that flatmap.vsh moved needs no search. A small draw of its own (SIMPLE) does those, and marks them done in
+// the depth buffer. For the rest there is only the FILL draw then (WHOLE), which can do all: the one before it, for the pixels that
+// need nothing made up, writes depth and throws pixels away, and such a draw runs for every pixel, done or not.
+// True: this pixel is done.
+bool flatPiece() {
+    vec4 map = texelFetch(Map, ivec2(gl_FragCoord.xy), 0);
+    if (map.z < 0.5) return false;
+#ifdef DRAWN
+    float drawn = drawnFar();
+    if (drawn < -1.5) return true;
+    if (drawn >= 0.0) return false;
+#endif
+    if (map.z < 1.5) return true; // (nothing see-through here)
+    vec2 at = texCoord + map.xy;
+#ifdef INTERPOLATE
+    bool useB = Mix.x >= 0.5, fromB = map.w > 1.5;
+    if (offscreen(at) || !clearOf(fromB, at) || !clearOf(false, texCoord) || !clearOf(true, texCoord)) return false;
+    if (fromB ? taintedAt(MaskB, at, texCoord, BFlags) : taintedAt(MaskA, at, texCoord, AFlags)) return false;
+#else
+    const bool useB = false, fromB = false;
+    if (offscreen(at) || !clearOf(false, at) || !clearOf(false, texCoord) || taintedAt(MaskA, at, texCoord, AFlags)) return false;
+#endif
+    vec2 moved = map.xy / Params2.zw, side = vec2(moved.x > 0.0 ? 1.0 - at.x : at.x, moved.y > 0.0 ? 1.0 - at.y : at.y) / Params2.zw;
+    if (fromB == useB && any(lessThan(side, min(abs(moved) * 1.5, vec2(0.15 / Params2.w))))) return false;
+#ifdef INTERPOLATE
+    if (useB ? fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true) : fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return true;
+#else
+    if (fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return true;
+#endif
+    vec4 c = blockAt(fromB, at);
+    c.rgb = moveDarkening(c.rgb, at, texCoord);
+#ifdef BELOW
+    c = layerOver(fromB, at, c);
+#ifdef INTERPOLATE
+    if (c.a > 0.0) c = layerBent(useB, fromB, at, c, 0.0);
+#endif
+#endif
+    fragColor = vec4(c.rgb * dim, c.a);
+    return true;
+}
+#endif
+
+#ifdef FILL
+// Whether a real frame shows a translucent block beside what hides that spot in it, in any direction. (Without one, a guess at
+// the picture was laid over the world that had been found: a stripe of another colour on a wall beside the held item.)
+bool blocksAround(vec2 under[2]) {
+    for (int k = 0; k < SOURCES; k++) {
+        bool fromB = k == 1;
+#ifdef INTERPOLATE
+        // (under[0] is of the frame nearer in time.)
+        vec2 from = under[(Mix.x >= 0.5) == fromB ? 0 : 1];
+#else
+        vec2 from = under[0];
+#endif
+        if (from.x < -8.0) from = texCoord;
+        from = clamp(from, 0.0, 1.0);
+        for (int i = 0; i < 8; i++) {
+            float turn = 0.7854 * float(i);
+            vec2 way = vec2(cos(turn), sin(turn)) * Params2.zw;
+            for (float reach = 6.0; reach < 500.0; reach *= 1.8) {
+                vec2 to = from + way * reach;
+                if (offscreen(to)) break;
+                if (!clearOf(fromB, to)) continue;
+                if (blockAt(fromB, to).a > 0.0) return true;
+                // (Twice: right past the edge can be a gap.)
+                if (!offscreen(to + way * 24.0) && blockAt(fromB, to + way * 24.0).a > 0.0) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+#endif
+
 void main() {
     fragColor = vec4(0.0);
+#ifdef SIMPLE
+    if (!flatPiece()) discard;
+    return;
+#endif
     bool found;
     float smear;
     vec2 under[2];
@@ -3610,6 +3721,7 @@ void main() {
     const bool borrowed = false;
 #endif
 #ifndef FILL
+    // (WHOLE: there was no such first draw, FILL does all that SIMPLE left.)
     // Hidden in every source, at least in part: left to a second draw (FILL), for those few pixels alone. All of them
     // paid for that code when it was in here.
     if (most > 0.0 || borrowed) discard;
@@ -3620,6 +3732,10 @@ void main() {
     if (useB && fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true)) return;
 #endif
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
+#ifdef FILL
+    // No block anywhere around what is hidden: nothing to make up, the world there is drawn already.
+    if (most > 0.0 && c == vec4(0.0) && !blocksAround(under)) return;
+#endif
 #if defined(FILL) && defined(INTERPOLATE)
     if (most >= 1.0) {
         vec2 spot[2];
@@ -3666,14 +3782,25 @@ void main() {
         if (c == vec4(0.0)) return;
     }
 #endif
-#if defined(BELOW) && !defined(FILL)
+#if defined(BELOW) && (!defined(FILL) || defined(WHOLE))
+#ifdef WHOLE
+    if (most <= 0.0 && !borrowed)
+#endif
     if (under[0].x > -8.0) c = layerOver(useB != swapped, under[swapped ? 1 : 0], c);
-#ifdef INTERPOLATE
+#endif
+#if defined(BELOW) && defined(INTERPOLATE)
+#ifdef FILL
+    if (borrowed) {
+        swapped = true;
+        ends = 0.0;
+    }
+#ifdef WHOLE
+    if (most <= 0.0)
+#else
+    if (most <= 0.0 && borrowed)
+#endif
+#endif
     if (c.a > 0.0 && under[swapped ? 1 : 0].x > -8.0) c = layerBent(useB, useB != swapped, under[swapped ? 1 : 0], c, ends);
-#endif
-#endif
-#if defined(BELOW) && defined(FILL) && defined(INTERPOLATE)
-    if (borrowed && c.a > 0.0 && most <= 0.0) c = layerBent(useB, !useB, under[1], c, 0.0);
 #endif
     fragColor = vec4(c.rgb * dim, c.a);
 }
@@ -3876,6 +4003,225 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
 }
 #endif
 
+#if (defined(SIMPLE) || defined(LIGHT)) && defined(INTERPOLATE)
+// Where a spot of a real frame's world is in the other one. False: that one does not see it.
+bool alsoIn(bool fromB, vec2 at, out vec2 to) {
+    to = at;
+    float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
+    if (isSky(d)) return false;
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    vec4 clip = (fromB ? BToA : AToB) * vec4(p.xyz / p.w, 1.0);
+    if (clip.w <= 1.0e-6) return false;
+    to = clip.xy / clip.w * 0.5 + 0.5;
+    if (offscreen(to) || !clean(!fromB, to)) return false;
+    float there = fromB ? texture(DepthA, to).r : texture(DepthB, to).r;
+    float should = clip.z / clip.w;
+    if (Params2.y < 0.5) should = should * 0.5 + 0.5;
+    return !isSky(there) && abs(nearness(there) - nearness(should)) <= 0.02 * nearness(should);
+}
+
+#ifndef LIGHTTILES
+// A shadow that moves over a flat piece is somewhere else in the other frame. Taken from one frame it jumped, and was cut
+// where that frame's picture ends. So where the light differs between them: some of both, by the time between them.
+vec3 lightBetween(bool fromB, vec2 at, vec2 uvDst, vec3 c) {
+#ifdef LIGHT
+    // (Measured to be the same around here: nothing to look for.)
+    vec3 change = abs(textureLod(Light, uvDst, 0.0).rgb);
+    if (max(change.r, max(change.g, change.b)) < 0.03) return c;
+#endif
+    vec2 to;
+    if (!alsoIn(fromB, at, to)) return c * lightChange(uvDst, fromB);
+    vec3 o = moveDarkening(plainWorld(!fromB, to), to, uvDst), differ = abs(o - c);
+    if (max(differ.r, max(differ.g, differ.b)) < 0.03) return c;
+    // (The light, not a detail that is a little sharper in one of them: that is as much brighter as darker around here.)
+    vec3 mine = c, other = o;
+    for (int k = 0; k < 4; k++) {
+        vec2 by = vec2((k & 1) == 0 ? -4.0 : 4.0, k < 2 ? -4.0 : 4.0) * Params2.zw;
+        mine += plainWorld(fromB, at + by);
+        other += plainWorld(!fromB, to + by);
+    }
+    differ = abs(other - mine) * 0.2;
+    o = mix(c, o, smoothstep(0.02, 0.06, max(differ.r, max(differ.g, differ.b))) * (fromB ? 1.0 - Mix.x : Mix.x));
+    // (Right at the side of the other frame's picture, its last pixels made a frayed line: slowly over to what is done past it.)
+    vec2 side = min(to, 1.0 - to) / Params2.zw;
+    float near = smoothstep(5.0, 40.0, min(side.x, side.y) * 1080.0 * Params2.w);
+    return near < 1.0 ? mix(c * lightChange(uvDst, fromB), o, near) : o;
+}
+#endif
+#endif
+
+#ifdef HELDEDGE
+// (Which frame instead of its textures, as in clean().)
+bool itemAt(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
+    if (fromB) return textureLod(MaskB, uv, 0.0).a > 0.5;
+#endif
+    return textureLod(MaskA, uv, 0.0).a > 0.5;
+}
+
+float sceneDepthB(vec2 uv) {
+#ifdef INTERPOLATE
+    return texture(DepthB, uv).r;
+#else
+    return texture(DepthA, uv).r;
+#endif
+}
+
+vec3 finished(bool fromB, vec2 uv) {
+    uv = clamp(uv, 0.0, 1.0);
+#ifdef INTERPOLATE
+    if (fromB) return textureLod(WorldB, uv, 0.0).rgb;
+#endif
+    return textureLod(WorldA, uv, 0.0).rgb;
+}
+
+bool heldFixed(bool fromB) {
+#ifdef INTERPOLATE
+    if (fromB) return fixedAt(texCoord, WorldB, MaskB, FinalB, BFlags, true);
+#endif
+    return fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false);
+}
+#endif
+
+#ifdef LIGHTTILES
+// A small picture: how the light on the flat pieces changed from A to B, where both see them (rgb: logarithm, a: 1).
+void main() {
+    fragColor = vec4(0.0);
+    vec4 map = texelFetch(Map, ivec2(texCoord * vec2(textureSize(Map, 0))), 0);
+    if (map.z < 0.5) return;
+    bool fromB = map.w > 1.5;
+    vec2 at = texCoord + map.xy, to;
+    if (offscreen(at) || !clean(fromB, at) || !alsoIn(fromB, at, to)) return;
+    vec3 mine = vec3(0.0), other = vec3(0.0);
+    for (int k = 0; k < 5; k++) {
+        vec2 by = k == 4 ? vec2(0.0) : vec2((k & 1) == 0 ? -4.0 : 4.0, k < 2 ? -4.0 : 4.0) * Params2.zw;
+        mine += moveDarkening(plainWorld(fromB, at + by), at + by, texCoord);
+        other += moveDarkening(plainWorld(!fromB, to + by), to + by, texCoord);
+    }
+    vec3 change = log((other * 0.2 + 0.01) / (mine * 0.2 + 0.01));
+    fragColor = vec4(clamp(fromB ? -change : change, -2.0, 2.0), 1.0);
+}
+#elif defined(HELDEDGE)
+// The held item's edge: a shader pack blurs the picture, each colour by a little more or less, and some of the item is in the
+// world beside it. The world was moved without that, so while the camera turned the item had a hard edge in generated frames
+// and a soft, coloured one in real ones: it blinked. How much of the item is in a pixel, for each colour, is how far that is
+// from the scenery further out towards the item's own. As much is laid over the finished picture.
+void main() {
+    bool useB = false;
+#ifdef INTERPOLATE
+    useB = Mix.x >= 0.5;
+    vec4 m = useB ? textureLod(MaskB, texCoord, 0.0) : textureLod(MaskA, texCoord, 0.0);
+    vec4 flags = useB ? BFlags : AFlags;
+#else
+    vec4 m = textureLod(MaskA, texCoord, 0.0), flags = AFlags;
+#endif
+    if (flags.y < 0.5 || m.b <= 0.5 || m.a > 0.5) discard;
+    // The way to the item.
+    float unit = 1.0 / (1080.0 * Params2.w), reach = 0.0;
+    vec2 way = vec2(0.0);
+    for (int i = 0; i < 9 && reach == 0.0; i++) {
+        float r = max(1.0, unit * (i < 4 ? float(i) + 1.0 : float(i - 2) * float(i - 2) * 0.7));
+        for (int k = 0; k < 16; k++) {
+            float turn = 0.3927 * float(k);
+            vec2 to = vec2(cos(turn), sin(turn));
+            vec2 at = texCoord + to * r * Params2.zw;
+            if (!offscreen(at) && itemAt(useB, at)) way += to;
+        }
+        if (dot(way, way) > 0.01) reach = r;
+    }
+    if (reach == 0.0) discard;
+    way = normalize(way) * Params2.zw;
+    // The item's own colour there, and the scenery's out of its reach.
+    vec2 inside = clamp(texCoord + way * (reach + 2.0 * unit), 0.0, 1.0), outside = texCoord;
+    if (!itemAt(useB, inside)) discard;
+    float out1 = 0.0;
+    for (int i = 1; i < 14 && out1 == 0.0; i++) {
+        vec2 at = texCoord - way * float(i) * 3.0 * unit;
+        if (offscreen(at)) break;
+        if (clean(useB, at)) {
+            out1 = float(i) * 3.0 * unit;
+            outside = at - way * unit;
+        }
+    }
+    if (out1 == 0.0) discard;
+    if (heldFixed(useB)) discard;
+    // How far the scenery moved: hardly, and the frame's own edge was left in the picture (rest and smear in warp()).
+    float d = useB ? sceneDepthB(outside) : texture(DepthA, outside).r;
+#ifdef INTERPOLATE
+    vec4 p = (useB ? BInvViewProj : AInvViewProj) * vec4(outside * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w < 0.0) p = -p;
+    p = (useB ? BDstViewProj : ADstViewProj) * p;
+#else
+    vec4 p = AInvViewProj * vec4(outside * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w < 0.0) p = -p;
+    p = ADstViewProj * p;
+#endif
+    float moved = p.w <= 1.0e-9 ? 100.0 : length((p.xy / p.w * 0.5 + 0.5 - outside) / Params2.zw) * 1080.0 * Params2.w;
+    // (With the blocks in a layer of their own, the picture they lie over has nothing of the item to begin with.)
+#ifdef LAYERS
+    float much = m.g > 0.5 ? 1.0 : smoothstep(4.0, 14.0, moved);
+#else
+    float much = m.g > 0.5 ? smoothstep(3.0, 16.0, moved) : smoothstep(4.0, 14.0, moved);
+#endif
+    if (much <= 0.0) discard;
+    vec3 here = finished(useB, texCoord), item = finished(useB, inside);
+    vec2 along = vec2(-way.y / Params2.w * Params2.z, way.x / Params2.z * Params2.w) * 3.0 * unit;
+    vec3 scenery = (finished(useB, outside) * 2.0 + finished(useB, outside + along) + finished(useB, outside - along)) * 0.25;
+    // (An edge of the scenery itself there: what is mixed in can not be told from it.)
+    vec3 low = scenery, high = scenery;
+    for (int k = 0; k < 4; k++) {
+        vec3 c = finished(useB, k < 2 ? outside + along * (k == 0 ? 2.0 : -2.0) : outside - way * unit * (k == 2 ? 4.0 : 9.0));
+        low = min(low, c);
+        high = max(high, c);
+    }
+    vec3 apart = item - scenery, share;
+    for (int i = 0; i < 3; i++) share[i] = abs(apart[i]) < 0.03 ? 0.0 : clamp((here[i] - scenery[i]) / apart[i], 0.0, 1.0) * smoothstep(0.03, 0.08, abs(apart[i]));
+    vec3 differ = high - low;
+    float edges = max(differ.r, max(differ.g, differ.b)) / max(0.02, max(abs(apart.r), max(abs(apart.g), abs(apart.b))));
+    // (A blur mixes in less and less further out.)
+    share = min(share, 0.8 * (1.0 - reach / (reach + out1))) * much * (1.0 - smoothstep(0.6, 1.2, edges));
+    float most = max(share.r, max(share.g, share.b));
+    fragColor = vec4((share * item + (most - share) * scenery) * dim, most);
+}
+#else
+#ifdef SIMPLE
+// The world at a pixel that shows a flat piece flatmap.vsh moved. False: something else is there, or near.
+bool flatPiece(vec2 uvDst) {
+    vec4 map = texelFetch(Map, ivec2(gl_FragCoord.xy), 0);
+    if (map.z < 0.5 || Params.y > 0.5 || Params.w > 0.5 || Params.z > 0.0) return false;
+    vec2 at = uvDst + map.xy;
+    if (offscreen(at) || edgeBand(at, uvDst, at) > 0.0 || nearLocked(MaskA, uvDst, AFlags)) return false;
+    vec3 c;
+#ifdef INTERPOLATE
+    bool fromB = map.w > 1.5;
+    if (nearLocked(MaskB, uvDst, BFlags)) return false;
+    if (fromB ? nearLocked(MaskB, at, BFlags) || taintedAt(MaskB, at, uvDst, BFlags) : nearLocked(MaskA, at, AFlags) || taintedAt(MaskA, at, uvDst, AFlags)) return false;
+#ifdef FLOWTEX
+    // (Optical flow found something moving there: the search follows it.)
+    if (FlowParams.x > 0.5) {
+        float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
+        if (!isSky(d)) {
+            vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+            if ((fromB ? flowResidual(DepthB, at, p.xyz / p.w, false, true) : flowResidual(DepthA, at, p.xyz / p.w, false, false)) != vec2(0.0)) return false;
+        }
+    }
+#endif
+    // (The frame nearer in time last: how dark the GUI is there is that one's, as in warp().)
+    bool useB = Mix.x >= 0.5;
+    if (useB ? fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false) || fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true)
+             : fixedAt(uvDst, WorldB, MaskB, FinalB, BFlags, true) || fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false)) return false;
+    if (textGone) return false;
+    c = fromB ? sceneColor(WorldB, NoHandB, MaskB, at, BFlags) : sceneColor(WorldA, NoHandA, MaskA, at, AFlags);
+    c = lightBetween(fromB, at, uvDst, moveDarkening(c, at, uvDst));
+#else
+    if (nearLocked(MaskA, at, AFlags) || taintedAt(MaskA, at, uvDst, AFlags) || fixedAt(uvDst, WorldA, MaskA, FinalA, AFlags, false) || textGone) return false;
+    c = moveDarkening(sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
+#endif
+    fragColor = vec4(c * dim, 1.0);
+    return true;
+}
+#endif
+
 void main() {
     vec2 uvDst = texCoord;
 #ifdef FIRST
@@ -3883,6 +4229,10 @@ void main() {
     gl_FragDepth = 0.0; // done; 1: marked
 #endif
     // (MOBS: the depth is the triangle's own where done, so that what is under a mob is skipped; marked: left as it was.)
+#endif
+#ifdef SIMPLE
+    // A flat piece that flatmap.vsh moved needs no search.
+    if (flatPiece(uvDst)) return;
 #endif
 #ifdef COMPOSITE
     // GUI or held item in the frame that decides those (the one nearer in time): from it, at full
@@ -4081,7 +4431,7 @@ void main() {
                 bool fromB = (k == 0) == useB;
                 if (!trace(uvDst, fromB, at)) continue;
                 made = other = moveDarkening(fromB ? sceneColor(WorldB, NoHandB, MaskB, at, BFlags)
-                                                   : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
+                                                   : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst) * lightChange(uvDst, fromB);
                 madeReason = otherReason = R_ROTATION;
                 have = oOk = true;
             }
@@ -4094,7 +4444,7 @@ void main() {
                 float d = useB ? texture(DepthA, at).r : texture(DepthB, at).r;
                 if (!isSky(d) && nearness(d) > 1.5 * found) {
                     made = other = moveDarkening(useB ? sceneColor(WorldA, NoHandA, MaskA, at, AFlags)
-                                                      : sceneColor(WorldB, NoHandB, MaskB, at, BFlags), at, uvDst);
+                                                      : sceneColor(WorldB, NoHandB, MaskB, at, BFlags), at, uvDst) * lightChange(uvDst, !useB);
                     o.uv = at;
                 }
             }
@@ -4111,6 +4461,7 @@ void main() {
 #endif
     vec3 seen = vec3(0.0);
     bool remembered = wantMemory && memoryAt(uvDst, seen);
+    if (remembered) seen *= lightChange(uvDst, false);
 #endif
     if (pFixed || oFixed) {
         // GUI or held item in either source: the source nearer in time decides the whole pixel
@@ -4250,4 +4601,5 @@ void main() {
     }
     fragColor = vec4(color * dim, 1.0);
 }
+#endif // LIGHTTILES
 #endif
