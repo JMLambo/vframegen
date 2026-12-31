@@ -1787,9 +1787,15 @@ public final class FrameGenerator {
     }
 
     private void markPass(RenderPass pass, int step, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
-        pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, false, false)));
+        boolean layers = step == BIT_MARK_STEP && layersOf(a, b);
+        pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, layers, false)));
         bindSource(pass, "A", a, a.maskView, false, linear, nearest);
         bindSource(pass, "B", b, b.maskView, false, linear, nearest);
+        if (layers) {
+            // (Which of them are under water: in the place of a texture that this step does not read.)
+            pass.setUniform("NoHandA", a.layerDepthView, nearest);
+            pass.setUniform("NoHandB", b.layerDepthView, nearest);
+        }
         pass.setUniform("FrameGen", ubo);
         for (int m = 0; m < 4; m++) pass.setUniform(PARTS_UNIFORMS[m], partsUbo[m]);
         if (bitStep(step)) pass.setUniform("Bits", bitsBuffer);
@@ -1875,6 +1881,11 @@ public final class FrameGenerator {
                 if (bitsDrawn > 0) {
                     pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, true, variant, edge ? BIT_RING_STEP : BIT_STEP, false, mapLayers, false, false, variant != 2 && layersOf(a, b), false)));
                     pass.setUniform("Bits", bitsBuffer);
+                    if (variant != 2 && layersOf(a, b)) {
+                        // (As in markPass.)
+                        pass.setUniform("TerrainA", a.layerDepthView, nearest);
+                        pass.setUniform("TerrainB", b.layerDepthView, nearest);
+                    }
                     pass.draw(6 * bitsDrawn, 1, 0, 0);
                 }
             } else {
@@ -1905,6 +1916,7 @@ public final class FrameGenerator {
     /** With the camera still, the memory is redrawn this often (the world can change). */
     private static final long MEMORY_REFRESH_NS = 200_000_000L;
     private java.lang.ref.WeakReference<ClientLevel> memoryLevel = new java.lang.ref.WeakReference<>(null);
+    private net.minecraft.world.level.material.FogType memoryInside;
     private final Vector3d memoryPos = new Vector3d();
     private final Matrix4f memoryViewProjRot = new Matrix4f();
     private RenderPipeline memoryPipeline;
@@ -2052,7 +2064,7 @@ public final class FrameGenerator {
             if (picture && picturePipeline == null) picturePipeline = memoryPipeline(true);
             // After a teleport, a pause or another world, what it holds is somewhere else.
             FrameGenConfig cfg = VFrameGen.config();
-            boolean keep = memoryValid && memoryLevel.get() == a.level && a.extractNs > memoryNs
+            boolean keep = memoryValid && memoryLevel.get() == a.level && memoryInside == a.inside && a.extractNs > memoryNs
                     && a.extractNs - memoryNs < 1_000_000_000L && a.pos.distance(memoryPos) <= cfg.maxCameraJumpBlocks;
             Matrix4f viewProjRot = new Matrix4f(a.proj).mul(a.viewRot);
             // The camera stood still: what it holds is still right, and drawing it again would cost for nothing.
@@ -2101,6 +2113,7 @@ public final class FrameGenerator {
             memoryNs = a.extractNs;
             memoryDrawnNs = a.extractNs;
             memoryLevel = new java.lang.ref.WeakReference<>(a.level);
+            memoryInside = a.inside;
             memoryPos.set(a.pos);
             memoryViewProjRot.set(viewProjRot);
             memoryValid = true;
@@ -2200,6 +2213,13 @@ public final class FrameGenerator {
      * from a and b blended at t (interpolated mode).
      */
     private CommandEncoder renderPass(Vector3d dstPos, FrameSlot a, FrameSlot b, float t) {
+        // The camera went through the surface of water in between: nothing in one of the two looks like it does in the
+        // other, and mixed they showed both at once. Each half of the way is made from the frame on its side alone.
+        if (b != null && a.inside != b.inside) {
+            a = b = t < 0.5f ? a : b;
+            // (Its place too: the water is so close to the eye there that the smallest step up or down tore it.)
+            dstPos = a.pos;
+        }
         FrameGenConfig cfg = VFrameGen.config();
         GpuDevice device = RenderSystem.getDevice();
         CommandEncoder encoder = device.createCommandEncoder();
@@ -3954,6 +3974,7 @@ public final class FrameGenerator {
         c.viewRot.set(cam.viewRotationMatrix);
         c.camYaw = gr.mainCamera().yRot();
         c.firstPerson = cam.isFirstPerson;
+        c.inside = cam.fogType;
         c.viewBlocked = viewBlocked(gr.gameRenderState().levelRenderState.playerRenderState);
         // The map is turned as a picture of the GUI, so any text drawn over it (the F3 screen, or the
         // fps line and VFrameGen's own line under it) would be turned with it. Leave the minimap alone
@@ -4058,6 +4079,7 @@ public final class FrameGenerator {
     private GpuTextureView packBeforeView, packAfterView, packCurveView, packLastCurveView, packSamplesView, packStatsView;
     /** What CURVE wrote for the last real frame is there: it only goes a part of the way from it. */
     private boolean packCurveKnown;
+    private net.minecraft.world.level.material.FogType packCurveInside;
     private boolean packBeforeCaptured, packAfterCaptured;
 
     /** From IrisPipelineMixin: the shader pack's scene, right before or right after translucent blocks are drawn into it. */
@@ -4130,8 +4152,9 @@ public final class FrameGenerator {
             packLastCurveView = packCurveView;
             packCurve = curve;
             packCurveView = curveView;
-            packPass(c, packCurveView, picture, false, packCurveKnown ? "CURVE" : "FIRST");
+            packPass(c, packCurveView, picture, false, packCurveKnown && packCurveInside == c.inside ? "CURVE" : "FIRST");
             packCurveKnown = true;
+            packCurveInside = c.inside;
             packPass(c, packStatsView, picture, reversedZ, "STATS");
             packPass(c, c.noHandView, picture, reversedZ, "BEHIND");
             packPass(c, c.layerView, picture, false, "LAYER");

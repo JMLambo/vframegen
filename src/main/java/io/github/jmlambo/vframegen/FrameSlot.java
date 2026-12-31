@@ -43,6 +43,8 @@ final class FrameSlot {
      * would lack that cover.
      */
     boolean viewBlocked;
+    /** What the camera is in (water, lava, powder snow, or none of them): the whole picture changes with it. */
+    net.minecraft.world.level.material.FogType inside = net.minecraft.world.level.material.FogType.NONE;
     boolean firstPerson;
     final Vector3d pos = new Vector3d();
     // Entities seen in this frame (nearest first): id, position (world), box around that position.
