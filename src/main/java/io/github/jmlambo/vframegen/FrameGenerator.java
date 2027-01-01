@@ -1828,6 +1828,66 @@ public final class FrameGenerator {
         return best;
     }
 
+    /**
+     * Whether the least that a frame of that kind needs is ready; what is not gets worked on, now or once nothing else is.
+     * variant: 0 or 1, as in reprojectPass.
+     */
+    private boolean plainestReady(GpuFormat format, boolean layers, int variant, boolean now) {
+        if (!ShaderPrep.ON) return true;
+        // (OpenGL drivers stop the whole game while they link, and longer for several at once: one by one there.)
+        now &= !"OpenGL".equalsIgnoreCase(backendName());
+        boolean two = interpolated(), mobs = mobsDrawn, below = belowReady, ready = true;
+        int bits = bitsDrawn;
+        mobsDrawn = belowReady = false;
+        bitsDrawn = 0;
+        FrameSlot s = held != null ? held : shown;
+        boolean map = s != null && mapLayersFit(variant, s, two ? s : null, false);
+        for (int step : layers ? new int[]{1, 2, LAYER_STEP, FILL_STEP} : new int[]{1, 2}) {
+            ready &= ShaderPrep.have(pipeline(format, two, variant, step, false, map, step <= 2, false, layers, false, false, false), now);
+        }
+        // (The full-resolution pass on top of its upscale.)
+        if (variant == 1) ready &= ShaderPrep.have(pipeline(format, two, 2, 0, false, s != null && mapLayersFit(2, s, two ? s : null, false), false, false, false, false, false, false), now);
+        // (Not counted: it is the same one for every kind.)
+        if (two && VFrameGen.config().autoHudMotion) ShaderPrep.have(pipeline(GpuFormat.RGBA8_UNORM, true, 0, LABEL_STEP, false, false, false, false, false, false, false, false), now);
+        mobsDrawn = mobs;
+        belowReady = below;
+        bitsDrawn = bits;
+        return ready;
+    }
+
+    /**
+     * Whether to keep this frame's translucent blocks apart. Water or glass coming into view, or going, asks for other shaders:
+     * until those are ready it stays as it was, if that is ready.
+     */
+    private boolean apart(boolean wanted) {
+        boolean ready = kindReady(wanted, true);
+        boolean apart = ready || !kindReady(!wanted, false) ? wanted : !wanted;
+        // (What was waited for may belong to what this frame is not any more.)
+        if (ready || apart != wanted) ShaderPrep.goOn();
+        return apart;
+    }
+
+    /** At the render scale, or else at full resolution (see renderPass). */
+    private boolean kindReady(boolean layers, boolean now) {
+        boolean ready = false;
+        if (generateAtRenderScale(interpolated())) ready = plainestReady(colorFormat, layers, 1, now);
+        return ready | plainestReady(colorFormat, layers, 0, now);
+    }
+
+    /** In the menus, before there is a world: what the first generated frames need. Every tick, render thread. */
+    void prepareShaders(Minecraft mc) {
+        if (!active() || !ShaderPrep.ON || mc.level != null || mc.gui.overlay() != null) return;
+        // (Not on OpenGL: see plainestReady. Loading the world froze for half as long again.)
+        if ("OpenGL".equalsIgnoreCase(backendName())) return;
+        GpuTexture color = mc.gameRenderer.mainRenderTarget().getColorTexture();
+        if (color == null) return;
+        boolean scaled = VFrameGen.config().dynamicRenderScale || generateAtRenderScale(interpolated());
+        for (int variant = 0; variant < (scaled ? 2 : 1); variant++) {
+            for (boolean layers : new boolean[]{true, false}) plainestReady(color.getFormat(), layers, variant, true);
+        }
+        ShaderPrep.busy(); // (starts them)
+    }
+
     private int mixUsed() {
         return (mobsDrawn ? MIX_MOBS : 0) | (bitsDrawn > 0 ? MIX_PARTICLES : 0) | (memoryReady ? MIX_MEMORY : 0) | (nearReady ? MIX_NEAR : 0)
                 | (flatReady[0] ? MIX_FLAT : 0) | (lightReady ? MIX_LIGHT : 0) | (belowReady ? MIX_BELOW : 0) | (flow != null ? MIX_FLOW : 0);
@@ -2579,6 +2639,8 @@ public final class FrameGenerator {
         genSrc = b != null && t >= 0.5f ? b : a;
         genPos.set(dstPos);
         boolean lowRes = generateAtRenderScale(b != null);
+        // (The render scale has just gone down, and the shaders for that are not ready: at full resolution until they are.)
+        if (lowRes && !plainestReady(colorFormat, layersOf(a, b), 1, true) && plainestReady(colorFormat, layersOf(a, b), 0, false)) lowRes = false;
 
         String mixKind = colorFormat.name() + (b != null) + lowRes + layersOf(a, b);
         mix = mixFor(mixKind);
@@ -4415,8 +4477,9 @@ public final class FrameGenerator {
         c.valid = true;
         ownTagRect(c);
         buildMask(c);
-        if (beforeBlocksCaptured && frameWorldDepthCaptured) splitLayers(c);
-        else if (packBeforeCaptured && packAfterCaptured && frameWorldDepthCaptured && !cutByWater(c)) splitPack(c);
+        if (beforeBlocksCaptured && frameWorldDepthCaptured) {
+            if (apart(true)) splitLayers(c);
+        } else if (packBeforeCaptured && packAfterCaptured && frameWorldDepthCaptured && apart(!cutByWater(c))) splitPack(c);
         // (After splitLayers: a pane's own motion is not the motion of the world behind it.)
         // Interpolated mode only: the flow is between two real frames, and only that mode has both.
         if (interpolated() && TextureSlots.fitsFlow() && (VFrameGen.config().opticalFlow || VFrameGen.config().debugOpticalFlow)) {
