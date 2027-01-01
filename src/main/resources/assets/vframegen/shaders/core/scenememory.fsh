@@ -10,11 +10,21 @@
 //
 // rgb: the world. a: its depth as a nearness (0: sky, bigger: nearer), -1: nothing remembered.
 
+#include <vframegen:depth.glsl>
+
 uniform sampler2D World;
 uniform sampler2D Depth;
 uniform sampler2D Mask;    // lockmask.fsh
 uniform sampler2D Terrain; // depth before entities
 uniform sampler2D Prev;    // the memory so far, in the previous frame's camera
+#ifdef PICTURE
+// The finished picture instead, translucent blocks in it: remembered by their depth.
+uniform sampler2D Surface; // depth with translucent blocks
+#endif
+
+#ifdef LIGHT
+uniform sampler2D Light;   // how the light changed from the previous frame to this one (lightspread.fsh)
+#endif
 
 layout(std140) uniform SceneMemory {
     mat4 PrevInvViewProj; // previous NDC -> position relative to the previous camera
@@ -134,12 +144,22 @@ vec4 remembered(vec2 uvDst) {
 void main() {
     vec2 uv = texCoord;
     vec4 m = textureLod(Mask, uv, 0.0);
-    float d = textureLod(Depth, uv, 0.0).r;
-    bool entity = Params2.y > 0.5 && abs(textureLod(Terrain, uv, 0.0).r - d) > 1.0e-7;
+    float d = depthAt(Depth, uv);
+    bool entity = Params2.y > 0.5 && abs(depthAt(Terrain, uv) - d) > 1.0e-7;
+#ifdef PICTURE
+    d = depthAt(Surface, uv);
+#endif
     if (!entity && max(max(m.r, m.g), max(m.b, m.a)) <= 0.5) {
         fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
     } else {
         fragColor = Params2.x > 0.5 ? remembered(uv) : vec4(0.0, 0.0, 0.0, -1.0);
+#ifdef LIGHT
+        if (fragColor.a > 1.0e-7) {
+            vec3 change = textureLod(Light, uv, 0.0).rgb;
+            float much = max(abs(change.r), max(abs(change.g), abs(change.b)));
+            fragColor.rgb = min(fragColor.rgb * exp(change * smoothstep(0.03, 0.1, much)), max(vec3(1.0), fragColor.rgb));
+        }
+#endif
     }
     // A broken colour (some packs write them to float images) would spread from frame to frame in here.
     if (any(isnan(fragColor)) || any(isinf(fragColor))) fragColor = vec4(0.0, 0.0, 0.0, -1.0);

@@ -25,6 +25,11 @@ final class FrameSlot {
     /** Where layer has anything (blocktiles.fsh): a pixel for every 8, 64 and 512 pixels. */
     final GpuTexture[] layerTiles = new GpuTexture[3];
     final GpuTextureView[] layerTilesView = new GpuTextureView[3];
+    /** Which tiles show one flat surface (flattiles.fsh): of the world, and with the translucent blocks. Made on first use. */
+    final GpuTexture[] flatTiles = new GpuTexture[2];
+    final GpuTextureView[] flatTilesView = new GpuTextureView[2];
+    /** The frame flatTiles were made for (its extractNs), 0: none. */
+    final long[] flatNs = new long[2];
     /** layer holds this frame's translucent blocks, and noHand the world behind them. */
     boolean layered;
     private GpuFormat colorFormat;
@@ -43,6 +48,8 @@ final class FrameSlot {
      * would lack that cover.
      */
     boolean viewBlocked;
+    /** What the camera is in (water, lava, powder snow, or none of them): the whole picture changes with it. */
+    net.minecraft.world.level.material.FogType inside = net.minecraft.world.level.material.FogType.NONE;
     boolean firstPerson;
     final Vector3d pos = new Vector3d();
     // Entities seen in this frame (nearest first): id, position (world), box around that position.
@@ -74,6 +81,10 @@ final class FrameSlot {
     final float[] partBox = new float[MAX_PARTS * 6];
     /** Which part it is, the same in every frame (EntityParts.key). */
     final int[] partKey = new int[MAX_PARTS];
+    /** Its opaque particles (ParticleQuads): which one, and per particle its middle relative to the camera, half size and rotation. */
+    int bitCount;
+    int[] bitKey = new int[0];
+    float[] bitData = new float[0];
     /** Per entity with parts: the box around them all, relative to this frame's camera. */
     final float[] partBounds = new float[MAX_ENTITIES * 6];
     /**
@@ -160,6 +171,24 @@ final class FrameSlot {
         layerDepthView = device.createTextureView(layerDepth);
     }
 
+    /** The tiles of flattiles.fsh, across x up of them. Throws when they cannot be made. */
+    void ensureFlat(int i, int across, int up) {
+        if (flatTilesView[i] != null && flatTiles[i].getWidth(0) == across && flatTiles[i].getHeight(0) == up) return;
+        closeFlat(i);
+        GpuDevice device = RenderSystem.getDevice();
+        flatTiles[i] = device.createTexture("VFrameGen " + name + " flat tiles " + i,
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA32_FLOAT, across, up, 1, 1);
+        flatTilesView[i] = device.createTextureView(flatTiles[i]);
+    }
+
+    private void closeFlat(int i) {
+        if (flatTilesView[i] != null) flatTilesView[i].close();
+        if (flatTiles[i] != null) flatTiles[i].close();
+        flatTilesView[i] = null;
+        flatTiles[i] = null;
+        flatNs[i] = 0;
+    }
+
     void closeLayer() {
         layered = false;
         for (int i = 0; i < 3; i++) {
@@ -243,6 +272,7 @@ final class FrameSlot {
     }
 
     void release() {
+        for (int i = 0; i < 2; i++) closeFlat(i);
         closeMapLayer();
         closeLayer();
         for (GpuTextureView v : new GpuTextureView[]{worldView, noHandView, finalView, depthView, handDepthView, maskView, terrainDepthView, fixedMaskView, fullDepthView}) {
