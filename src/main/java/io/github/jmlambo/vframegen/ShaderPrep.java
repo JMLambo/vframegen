@@ -240,6 +240,9 @@ public final class ShaderPrep {
             // (Two: each takes a processor core all the while, and the game goes on beside them.)
             threads = workers();
             urgent = workers();
+            // (The game told to stop from outside goes without closing its device. The driver's own clean-up and a thread still
+            // compiling in it then waited for each other, and the game never went away.)
+            Runtime.getRuntime().addShutdownHook(new Thread(ShaderPrep::shutdown, "VFrameGen shaders end"));
             if ("OpenGL".equalsIgnoreCase(RenderSystem.getDevice().getDeviceInfo().backendName())) Linker.open();
         }
         synchronized (READING) {
@@ -267,7 +270,7 @@ public final class ShaderPrep {
             t.setDaemon(true);
             t.setPriority(Thread.MIN_PRIORITY);
             return t;
-        });
+        }, new ThreadPoolExecutor.DiscardPolicy()); // (asked for after shutdown: the game is going)
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
