@@ -43,6 +43,7 @@ layout(std140) uniform FrameGen {
     // lower left corner and size (output pixels, y up); empty without one.
     vec4 LayerA;
     vec4 LayerB;
+    vec4 DepthSize; // xy: size of every depth texture here (pixels), for depth.glsl
 };
 
 // Per particle 6 texels: middle and half size in A (relative to its camera; size 0: not in it), rotation there, the same

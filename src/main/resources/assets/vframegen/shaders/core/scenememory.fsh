@@ -144,8 +144,8 @@ vec4 remembered(vec2 uvDst) {
 void main() {
     vec2 uv = texCoord;
     vec4 m = textureLod(Mask, uv, 0.0);
-    float d = textureLod(Depth, uv, 0.0).r;
-    bool entity = Params2.y > 0.5 && abs(textureLod(Terrain, uv, 0.0).r - d) > 1.0e-7;
+    float d = depthAt(Depth, uv);
+    bool entity = Params2.y > 0.5 && abs(depthAt(Terrain, uv) - d) > 1.0e-7;
 #ifdef PICTURE
     d = textureLod(Surface, uv, 0.0).r;
 #endif

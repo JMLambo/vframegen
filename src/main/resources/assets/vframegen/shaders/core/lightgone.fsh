@@ -6,6 +6,8 @@
 // light changed adds up to how it was: so where the edge of the shadow is by now is known, whatever the wall looks like.
 // Where that comes to nothing sensible it is another shadow: by the time alone.
 
+#include <vframegen:depth.glsl>
+
 uniform sampler2D Light;
 #ifndef SMOOTH
 uniform sampler2D Map;
@@ -96,7 +98,7 @@ void main() {
     }
     bool fromB = map.z > 0.5 ? map.w > 1.5 : Mix.x >= 0.5;
     vec2 from = clamp(map.z > 0.5 ? uv + map.xy : uv, 0.0, 1.0);
-    float d = fromB ? textureLod(DepthB, from, 0.0).r : textureLod(DepthA, from, 0.0).r;
+    float d = fromB ? depthAt(DepthB, from) : depthAt(DepthA, from);
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(from * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     if (abs(p.w) < 1.0e-6) return;
     float far = ((fromB ? BDstViewProj : ADstViewProj) * vec4(p.xyz / p.w, 1.0)).w;

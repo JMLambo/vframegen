@@ -120,12 +120,14 @@ void main() {
             }
         }
     } else {
-        // Four pixels a read.
+        // Four pixels at a time.
         count = 1;
         for (int y = 0; y < tile; y += 2) {
             for (int x = 0; x < tile; x += 2) {
-                vec2 at = vec2(corner + ivec2(x, y) + 1);
-                vec4 n = textureGather(Depth, at / vec2(size));
+                // (Not textureGather: see depth.glsl. In its order.)
+                ivec2 at = min(corner + ivec2(x, y), last), to = min(at + 1, last);
+                vec4 n = vec4(texelFetch(Depth, ivec2(at.x, to.y), 0).r, texelFetch(Depth, to, 0).r,
+                        texelFetch(Depth, ivec2(to.x, at.y), 0).r, texelFetch(Depth, at, 0).r);
                 if (Params2.x < 0.5) n = 1.0 - n;
                 low = min(low, min(min(n.x, n.y), min(n.z, n.w)));
                 high = max(high, max(max(n.x, n.y), max(n.z, n.w)));
