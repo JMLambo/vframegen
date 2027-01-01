@@ -4586,8 +4586,10 @@ public final class FrameGenerator {
             case "BEHIND" -> new String[]{"OpaqueDepth", "Surface", "Before", "After", "Picture", "Curve", "Stats"};
             default -> new String[]{"Picture", "Behind"};
         };
-        RenderPipeline split = layerPipeline("splitpack", ColorTargetState.WRITE_ALL, textures,
-                reversedZ ? new String[]{step, "REVERSED"} : new String[]{step});
+        java.util.List<String> defines = new java.util.ArrayList<>(java.util.List.of(step));
+        if (reversedZ) defines.add("REVERSED");
+        if (to == null && interpolated()) defines.add("INTERPOLATE"); // (only SURFACE asks)
+        RenderPipeline split = layerPipeline("splitpack", ColorTargetState.WRITE_ALL, textures, defines.toArray(String[]::new));
         GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
         java.util.function.Supplier<String> name = () -> "VFrameGen translucent blocks (shader pack)";

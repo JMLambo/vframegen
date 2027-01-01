@@ -98,6 +98,28 @@ bool inFront(float a, float b) {
 #endif
 }
 
+bool blockAt(ivec2 p) {
+    return inFront(texelFetch(Surface, p, 0).r, texelFetch(OpaqueDepth, p, 0).r);
+}
+
+// The half of that outline that is past the block's edge: a few pixels wide, right beside something solid just as far away.
+bool outline(ivec2 at, float d) {
+#ifdef INTERPOLATE // (only then it can move with the block's soft rim: rimMoved in reproject.fsh)
+    const ivec2 next[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+    int wide = max(3, (last.y + 360) / 360); // (Lines are wider in a bigger window.)
+    for (int i = 0; i < 4; i++) {
+        if (blockAt(inside(at - next[i] * (wide + 2)))) continue;
+        bool beside = false;
+        for (int k = 1; k <= wide && !beside; k++) {
+            float solid = texelFetch(OpaqueDepth, inside(at + next[i] * k), 0).r;
+            beside = !inFront(d, solid) && !inFront(solid, d);
+        }
+        if (beside) return true;
+    }
+#endif
+    return false;
+}
+
 void main() {
     last = textureSize(OpaqueDepth, 0) - 1;
     ivec2 at = inside(ivec2(texCoord * vec2(last + 1)));
@@ -105,14 +127,16 @@ void main() {
     float best = opaque;
     if (itemAt(at) < 0.5) {
         best = texelFetch(Surface, at, 0).r;
-        if (!inFront(best, opaque)) {
+        bool block = inFront(best, opaque);
+        if (block && outline(at, best)) best = opaque;
+        else if (!block) {
             // Anti-aliasing carries a block's colour into the pixels around it: they move with the block too.
             best = opaque;
             const ivec2 next[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
             for (int i = 0; i < 4; i++) {
                 ivec2 p = inside(at + next[i]);
                 float d = texelFetch(Surface, p, 0).r;
-                if (inFront(d, best) && inFront(d, texelFetch(OpaqueDepth, p, 0).r) && itemAt(p) < 0.5) best = d;
+                if (inFront(d, best) && blockAt(p) && itemAt(p) < 0.5 && !outline(p, d)) best = d;
             }
         }
     }
