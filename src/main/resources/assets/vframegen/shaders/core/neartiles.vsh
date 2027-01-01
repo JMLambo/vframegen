@@ -61,6 +61,13 @@ float nearnessAt(ivec2 at, ivec2 size, bool fromB) {
     return Params2.x > 0.5 ? d : 1.0 - d;
 }
 
+// The held item (with a shader pack it is in the depth too) is nearer than all else and stays where it is on the screen: taken
+// for a thing close by, it hid the post or the fence next to it in here.
+bool held(float near, bool fromB) {
+    vec4 flags = fromB ? BFlags : AFlags;
+    return flags.y > 0.5 && near > (Params2.x > 0.5 ? flags.z : 1.0 - flags.z);
+}
+
 // Where a pixel of the generated frame was if only the camera turned. z: 0 behind it.
 vec3 turned(vec2 uv, mat4 viewProjRot) {
     vec4 a = DstInvViewProjRot * vec4(uv * 2.0 - 1.0, 1.0, 1.0), b = DstInvViewProjRot * vec4(uv * 2.0 - 1.0, 0.5, 1.0);
@@ -84,6 +91,7 @@ void main() {
     for (int k = 0; k < 4; k++) {
         ivec2 at = corner + ivec2(k & 1, k >> 1) * (tile / 2);
         float n = nearnessAt(at, size, fromB);
+        if (held(n, fromB)) continue;
         low = min(low, n);
         if (n > high) {
             high = n;
