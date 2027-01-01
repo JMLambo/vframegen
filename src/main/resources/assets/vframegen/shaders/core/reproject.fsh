@@ -83,10 +83,10 @@ layout(std140) uniform FrameGen {
     // lower left corner and size (output pixels, y up); empty without one.
     vec4 LayerA;
     vec4 LayerB;
-    vec4 DepthScale; // xy: size of every depth texture here (pixels), less 0.002 (depth.glsl)
+    vec4 DepthSize; // xy: size of every depth texture here (pixels), for depth.glsl
 };
 
-#define DEPTH_SCALE(tex) DepthScale.xy
+#define DEPTH_SIZE(tex) DepthSize.xy
 #include <vframegen:depth.glsl>
 
 // The parts of the moving entities' models (head, legs, body...), per source, 8 vec4 each: rows 0-2 map a

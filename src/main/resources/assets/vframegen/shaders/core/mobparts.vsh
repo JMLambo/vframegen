@@ -43,7 +43,7 @@ layout(std140) uniform FrameGen {
     // lower left corner and size (output pixels, y up); empty without one.
     vec4 LayerA;
     vec4 LayerB;
-    vec4 DepthScale; // xy: size of every depth texture here (pixels), less 0.002 (depth.glsl)
+    vec4 DepthSize; // xy: size of every depth texture here (pixels), for depth.glsl
 };
 // Per part 8 rows, see reproject.fsh.
 layout(std140) uniform FrameGenPartsA0 {
