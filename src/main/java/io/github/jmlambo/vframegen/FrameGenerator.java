@@ -1640,7 +1640,7 @@ public final class FrameGenerator {
 
     /** Whether the frame that is prepared now needs its particles (ParticleQuads). */
     boolean wantsParticles() {
-        return BITS && MOBS && active() && interpolated();
+        return BITS && MOBS && active() && interpolated() && VFrameGen.config().entityRotation;
     }
 
     /**
@@ -1719,7 +1719,7 @@ public final class FrameGenerator {
     private final GpuTexture[] marked = new GpuTexture[2];
     private final GpuTextureView[] markedView = new GpuTextureView[2];
     private long markedA = -1, markedB = -1;
-    private boolean markedMobs, markedLabels;
+    private boolean markedMobs, markedBits, markedLabels;
     /** Whether the passes read those copies instead of the masks themselves. */
     private boolean marksReady;
     private GpuTexture markDepth;
@@ -1763,10 +1763,11 @@ public final class FrameGenerator {
             markDepth = device.createTexture("VFrameGen mob mask depth", GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.D32_FLOAT, w, h, 1, 1);
             markDepthView = device.createTextureView(markDepth);
         }
-        if (markedA == a.serial && markedB == b.serial && markedMobs == mobsDrawn && markedLabels == labels) return;
+        if (markedA == a.serial && markedB == b.serial && markedMobs == mobsDrawn && markedBits == bitsDrawn > 0 && markedLabels == labels) return;
         markedA = a.serial;
         markedB = b.serial;
         markedMobs = mobsDrawn;
+        markedBits = bitsDrawn > 0;
         markedLabels = labels;
         for (int k = 0; k < 2; k++) {
             encoder.copyTextureToTexture((k == 0 ? a : b).mask, marked[k], 0, 0, 0, 0, 0, w, h);

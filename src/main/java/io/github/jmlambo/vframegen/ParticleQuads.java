@@ -1,5 +1,6 @@
 package io.github.jmlambo.vframegen;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
 
@@ -7,7 +8,7 @@ import net.minecraft.client.renderer.state.level.QuadParticleRenderState;
  * The opaque particles of the frame being prepared, each with where the game draws it (ParticleEngineMixin,
  * QuadParticleGroupMixin, QuadParticleRenderStateMixin): flat squares that write depth. Taken by the frame that is
  * captured (FrameGenerator.captureParticles), so that a generated frame can draw each one where it is in between,
- * instead of guessing from the picture where it went. Render thread only.
+ * instead of guessing from the picture where it went. Render thread only: what a mod prepares on a thread of its own is left out.
  */
 public final class ParticleQuads {
     static final int MAX = 4096;
@@ -32,22 +33,22 @@ public final class ParticleQuads {
 
     /** Whether one that is out of view is wanted as well: it can be in view in the next real frame. */
     public static boolean wantsUnseen() {
-        return recording && count < MAX;
+        return recording && count < MAX && RenderSystem.isOnRenderThread();
     }
 
     public static void begin(SingleQuadParticle particle) {
-        if (!recording) return;
+        if (!recording || !RenderSystem.isOnRenderThread()) return;
         current = System.identityHashCode(particle) | 1;
         nth = 0;
     }
 
     public static void end() {
-        current = 0;
+        if (current != 0 && RenderSystem.isOnRenderThread()) current = 0;
     }
 
     /** A square of the current particle. (Some have more than one: the shriek of a sculk shrieker.) */
     public static void add(SingleQuadParticle.Layer layer, float x, float y, float z, float qx, float qy, float qz, float qw, float size) {
-        if (current == 0 || layer.translucent() || count >= MAX || !(size > 0f)) return;
+        if (current == 0 || layer.translucent() || count >= MAX || !(size > 0f) || !RenderSystem.isOnRenderThread()) return;
         int o = count * 8;
         key[count++] = current + 2 * nth++;
         data[o] = x;

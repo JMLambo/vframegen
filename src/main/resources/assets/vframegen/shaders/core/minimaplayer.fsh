@@ -26,7 +26,10 @@ void main() {
     bool clear = l.a < 0.99;
     // Where the map is see-through (nothing explored there), the world is behind it: what is drawn over it shows by
     // being neither. (The game lays the picture down with the alpha already in its colours.)
-    if (clear) c = min(c + texture(World, screenUv).rgb * (1.0 - l.a), 1.0);
+    if (clear) {
+        c += texture(World, screenUv).rgb * (1.0 - l.a);
+        if (max(f.r, max(f.g, f.b)) <= 1.0) c = min(c, 1.0); // (an HDR picture goes past 1)
+    }
     vec3 d = abs(f - c);
     float flag = clear ? 0.5 : 0.0;
     if (max(d.r, max(d.g, d.b)) > Rect2.z) {

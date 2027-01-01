@@ -3991,7 +3991,7 @@ vec4 layerBent(bool useB, bool fromB, vec2 at, vec4 c, float ends) {
     float still, more = mix(1.0, brighterHere(fromB, at, still), alone);
     // (The ground below shows as bright as it does there: only what the block adds can make up for it.)
     vec3 below = texelFetch(Below, ivec2(gl_FragCoord.xy), 0).rgb / max(dim, 0.01) * (1.0 - moved.a);
-    moved.rgb = clamp((moved.rgb + below) * more - below, 0.0, 1.0);
+    moved.rgb = colourClamp((moved.rgb + below) * more - below);
     if (still > 0.0 && clearOf(false, texCoord) && clearOf(true, texCoord)) {
         moved = mix(moved, vec4(mix(pictureAt(false, texCoord), pictureAt(true, texCoord), Mix.x), 1.0), still * alone);
     }
@@ -4254,7 +4254,7 @@ void main() {
         for (int k = 0; k < SOURCES && !made; k++) made = pictureBeside((k == 0) == useB, texCoord, under[k], have, around, change);
         // (The light on it can have changed since, most often by the player's own shadow, which goes along with the item:
         // what was seen there changes as the picture beside the item did.)
-        if (have) around = vec4(clamp(seen + change.rgb / max(change.a, 1.0e-6), 0.0, 1.0), 1.0);
+        if (have) around = vec4(colourClamp(seen + change.rgb / max(change.a, 1.0e-6)), 1.0);
 #if defined(DRAWN) && defined(INTERPOLATE) && defined(BELOW)
         // (The item hides it in one, a mob in the other: some from beside each. A shadow can be there by now, or be gone.)
         if (made && !have && most >= 1.0 && missed.x > -8.0 && (missedB ? EntCount.w : EntCount.z) > 0.5) {
@@ -4267,7 +4267,7 @@ void main() {
 #endif
         if (have || made) c = mix(c, around, most);
 #ifndef INTERPOLATE
-        else if (c.a > 0.0 && missed.x > -8.0) c.rgb = min(c.rgb * mix(1.0, brighterThan(missed), most), 1.0);
+        else if (c.a > 0.0 && missed.x > -8.0) c.rgb = colourClamp(c.rgb * mix(1.0, brighterThan(missed), most));
 #endif
         else if (c == vec4(0.0) && missed.x > -8.0 && (missedB ? EntCount.w : EntCount.z) > 0.5) {
             float d = missedDepth();
