@@ -1700,7 +1700,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         vec3 block = sceneColor(world, noHand, mask, clamp(edgeAt - way * 2.0 * px, 0.0, 1.0), flags) - skyColour;
                         off = edgeColour - skyColour;
                         float share = dot(off, block) / max(dot(block, block), 1.0e-6);
-                        if (share > 0.01 && length(off - share * block) < 0.5 * length(off)) uv = to;
+                        // (Blur is gone halfway there, a cloud's shading is not.)
+                        if (share > 0.01 && length(off - share * block) < 0.5 * length(off)
+                                && length(sceneColor(world, noHand, mask, mix(uv, to, 0.6), flags) - skyColour) < 0.35 * length(off)) uv = to;
                     }
                     break;
                 }
@@ -2559,6 +2561,32 @@ bool sameMob(int pk, int is, bool fromB) {
     return true;
 }
 
+// Whether another part of the same mob is behind this one here: along the line of sight, further than t.
+bool partBehind(bool fromB, int pk, float t) {
+    int n = int(fromB ? EntCount.y : EntCount.x);
+    for (int i = 0; i < n; i++) {
+        int parts = int(fromB ? EntB[i * 5 + 4].w : EntA[i * 5 + 4].w), first = parts / 256, count = parts % 256;
+        if (parts <= 0 || pk < first || pk >= first + count) continue;
+        for (int k = first; k < first + count; k++) {
+            if (k == pk) continue;
+            vec4 m0 = partRow(fromB, k, 3), m1 = partRow(fromB, k, 4), m2 = partRow(fromB, k, 5);
+            vec3 e = eye - vec3(m0.w, m1.w, m2.w), v = boxPoint - eye;
+            e = e.x * m0.xyz + e.y * m1.xyz + e.z * m2.xyz;
+            v = v.x * m0.xyz + v.y * m1.xyz + v.z * m2.xyz;
+            vec4 b0 = partRow(fromB, k, 0), b1 = partRow(fromB, k, 1), b2 = partRow(fromB, k, 2);
+            vec3 o = vec3(dot(b0, vec4(e, 1.0)), dot(b1, vec4(e, 1.0)), dot(b2, vec4(e, 1.0)));
+            vec3 s = vec3(dot(b0.xyz, v), dot(b1.xyz, v), dot(b2.xyz, v));
+            s = mix(s, vec3(1.0e-7), lessThan(abs(s), vec3(1.0e-7)));
+            // (The boxes are a little larger than the parts.)
+            vec3 lo = min((-0.9 - o) / s, (0.9 - o) / s), hi = max((-0.9 - o) / s, (0.9 - o) / s);
+            float t1 = min(min(hi.x, hi.y), hi.z);
+            if (t1 > t && t1 > max(max(lo.x, lo.y), lo.z)) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 // Whether a source pixel is of part id, on side axis of its box as the model has it (size: without the padding).
 bool onFace(vec2 uv, int id, int axis, vec3 size, vec4 b0, vec4 b1, vec4 b2, sampler2D depthTex, mat4 invViewProj, bool fromB, out vec3 point) {
     if (partAt(uv, fromB) != id || !surfaceAt(uv, depthTex, invViewProj, point)) return false;
@@ -2752,7 +2780,8 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
         }
     }
     // (Found by the search as well: from further in, those pixels were a row of dark dots along the soft edge.)
-    bool outline = inward != vec2(0.0) && next == 0 && (exact || (own && centre.x >= 0.0));
+    // (Not with another leg behind it now: the bright rim that it has in front of the scenery was a line between the two.)
+    bool outline = inward != vec2(0.0) && next == 0 && (exact || (own && centre.x >= 0.0)) && !partBehind(fromB, pk, t);
     if (outline) {
         // Next to scenery: just as the source has it, smooth or blurred. What it is mixed with next to the mob comes along
         // (MOBEDGE), and so do the pixels whose middle is beside the part.
@@ -3197,10 +3226,20 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             hit = exact;
             hitBlock = true;
             hitLoose = false;
-            hitNear = nearness(depthAt(depthTex, hit));
+            float d = depthAt(depthTex, hit);
+            hitNear = nearness(d);
             own = texelFetch(layer, clamp(ivec2(hit * vec2(size)), ivec2(0), size - 1), 0).a;
+#ifdef DRAWN
+            // (As far away as the block is, not as what is right beside it: the ice behind a leg was laid over the leg's edge.)
+            vec4 p = invViewProj * vec4(hit * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+            if (!isSky(d) && p.w > 1.0e-9) blockFar = (dstViewProj * vec4(p.xyz / p.w, 1.0)).w;
+#endif
         }
     }
+#ifdef DRAWN
+    // (Nor is a block in front of what was found, when that is not a block: some of one is in its smoothed edge.)
+    if (found && useDepth && !hitBlock) blockFar = 1.0e9;
+#endif
     vec2 at = found ? hit : miss;
     if (offscreen(at)) found = false;
     at = clamp(at, 0.0, 1.0);
@@ -3756,7 +3795,7 @@ vec4 layerMoved(bool useB, bool fromB, vec2 at, vec4 c, float ends) {
         vec3 shown = moveDarkening(pictureAt(!useB, mine), mine, texCoord);
         // (Only where the two differ a lot: a little is the light on it, and that was a patch in the shape of the item.)
         float off = unlike(c.rgb + texelFetch(Below, ivec2(gl_FragCoord.xy), 0).rgb / max(dim, 0.01) * (1.0 - c.a), shown);
-        float much = smoothstep(0.1, 0.18, off);
+        float much = waterAt(!useB, mine) ? smoothstep(0.1, 0.18, off) : 0.0;
         // (Past the side of the picture there is nothing to compare it with. Water: always.)
         if (!settled && waterAt(!useB, mine)) much = 1.0;
         return mix(c, vec4(shown, 1.0), max(ends, much));
