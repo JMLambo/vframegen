@@ -41,6 +41,7 @@
 - **No more flashes of sky when you come up out of the water**: right at the surface, the extra frames could show bright or black patches of sky for a moment with a shader pack. Those are gone.
 - **No more faint stains in the sky**: with a shader pack, turning fast could leave pale or dark smudges in the sky of the extra frames. Those are gone.
 - **Shorter wait the first time with OpenGL**: the game can freeze for a while the very first time the mod gets ready. On OpenGL that should now be a few seconds shorter.
+- **A likely fix for the crash on RTX 50 cards**: with an NVIDIA RTX 50 card and Vulkan, the game could crash soon after you loaded a world with frame generation on. It looks like a problem in NVIDIA's driver, and VFrameGen now avoids the thing that seems to set it off.
 
 ## 1.0.0-beta.17.1
 

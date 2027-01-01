@@ -381,7 +381,7 @@ vec2 flowResidual(sampler2D depthTex, vec2 uvSrc, vec3 pos, bool byEntity, bool 
     // The other frame has the same surface right where the camera's move puts it, or something in front of that: it did not
     // move, only the light on it did. (The edge of the player's own shadow on a wall pulled the wall along.)
     if (!byEntity && !offscreen(predicted)) {
-        float there = nearness(fromB ? texture(DepthA, predicted).r : texture(DepthB, predicted).r), should = clip.z / clip.w;
+        float there = nearness(fromB ? depthAt(DepthA, predicted) : depthAt(DepthB, predicted)), should = clip.z / clip.w;
         if (there >= 0.98 * nearness(Params2.y > 0.5 ? should : should * 0.5 + 0.5)) return vec2(0.0);
     }
     // Last, as the dearest test (5 depth reads). Entities keep it at their edges: their limbs are
@@ -1058,7 +1058,7 @@ vec3 lightChange(vec2 uvDst, bool fromB, vec2 at) {
     vec3 much = lightSoFar(uvDst, fromB);
     if (much == vec3(1.0)) return much;
     at = clamp(at, 0.0, 1.0);
-    return isSky(fromB ? textureLod(DepthB, at, 0.0).r : textureLod(DepthA, at, 0.0).r) ? vec3(1.0) : much;
+    return isSky(fromB ? depthAt(DepthB, at) : depthAt(DepthA, at)) ? vec3(1.0) : much;
 #else
     return vec3(1.0);
 #endif
@@ -1313,7 +1313,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             for (int i = 0; i < 5; i++) {
                 if (offscreen(uv)) break;
                 uv = (floor(uv / px) + 0.5) * px;
-                float d = texture(depthTex, uv).r;
+                float d = depthAt(depthTex, uv);
                 if (isSky(d) || drawnByEntity(uv, d, fromB)) break;
                 vec3 spot = landingSpot(depthTex, uv, d, false, invViewProj, dstViewProj, fromB);
                 if (spot.z < 0.5) break;
@@ -1327,7 +1327,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     for (int side = 0; side < 2 && !flatThere; side++) {
                         if (side == 1) by = -by;
                         if (offscreen(uv + by)) continue;
-                        float e = texture(depthTex, uv + by).r;
+                        float e = depthAt(depthTex, uv + by);
                         if (isSky(e) || abs(nearness(e) - near) > 0.1 * near) continue;
                         there = landingSpot(depthTex, uv + by, e, false, invViewProj, dstViewProj, fromB);
                         flatThere = there.z > 0.5;
@@ -1340,14 +1340,14 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
                 // (Within the pixel: this is it.)
                 if (max(abs(go.x / px.x), abs(go.y / px.y)) < 1.0) {
-                    float e = texture(depthTex, clamp(uv + go, 0.0, 1.0)).r;
+                    float e = depthAt(depthTex, clamp(uv + go, 0.0, 1.0));
                     if (offscreen(uv + go) || isSky(e) || abs(nearness(e) - near) > 0.1 * near) break;
                     // (Right beside something nearer it has some of that one's smoothed edge: the other frame may have it clean.)
                     bool beside = false;
                     for (int k = 0; k < 4 && !beside; k++) {
                         float turn = 1.5708 * float(k);
                         vec2 to = clamp(uv + go + vec2(cos(turn), sin(turn)) * 4.0 * px, 0.0, 1.0);
-                        float n = texture(depthTex, to).r;
+                        float n = depthAt(depthTex, to);
                         beside = !isSky(n) && nearness(n) > near * 1.25;
                     }
                     if (beside) break;
@@ -1401,7 +1401,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // colour, not the block's, is what is revealed. (Not found within as far as it moved: no edge, a slope.)
         if (!haveHit && !noGuess && firstMiss != vec2(0.0) && length(firstMiss / (1.0 / vec2(textureSize(depthTex, 0)))) < 400.0) {
             vec2 q = clamp(uvSrc, 0.0, 1.0);
-            float dq = texture(depthTex, q).r;
+            float dq = depthAt(depthTex, q);
             if (!isSky(dq)) {
                 float nq = nearness(dq);
                 vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
@@ -1416,14 +1416,14 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                         w.bgOff = true;
                         break;
                     }
-                    float d = texture(depthTex, to).r;
+                    float d = depthAt(depthTex, to);
 #ifdef MOBS
                     if (abs(d - terrainDepth(to, fromB)) > 1.0e-7 && mobAt(to, fromB)) break;
 #endif
                     if (isSky(d) || nearness(d) < nq * 0.5) {
                         // A few pixels out, past the blurred edge (and clear of the block's other side).
                         vec2 out2 = to + way * 6.0 * px;
-                        float d2 = texture(depthTex, clamp(out2, 0.0, 1.0)).r;
+                        float d2 = depthAt(depthTex, clamp(out2, 0.0, 1.0));
                         if (!offscreen(out2) && (isSky(d2) || nearness(d2) < nq * 0.5)) bgUv = out2;
                         break;
                     }
@@ -1432,7 +1432,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 // here, the nearest side of the surface.)
                 {
                     bool none = bgUv.x < 0.0;
-                    float d = none ? 0.0 : texture(depthTex, bgUv).r;
+                    float d = none ? 0.0 : depthAt(depthTex, bgUv);
                     vec2 from = skyUv;
                     vec3 landed = vec3(uvDst, 1.0);
                     if (!none && !isSky(d)) {
@@ -1445,7 +1445,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                     if (none && !found) {
                         for (int j = 0; j < 4; j++) {
                             vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
-                            float e = texture(depthTex, clamp(from + (j < 2 ? side : side.yx) * 5.0 * stride * px, 0.0, 1.0)).r;
+                            float e = depthAt(depthTex, clamp(from + (j < 2 ? side : side.yx) * 5.0 * stride * px, 0.0, 1.0));
                             open[j] = isSky(e) || nearness(e) < nq * 0.5;
                         }
                         found = !any(open);
@@ -1456,9 +1456,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                             vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
                             side = j < 2 ? side : side.yx;
                             vec2 to = from + side * float(k) * stride * px, out2 = to + side * 6.0 * px;
-                            float e = texture(depthTex, to).r;
+                            float e = depthAt(depthTex, to);
                             if ((!isSky(e) && nearness(e) >= nq * 0.5) || offscreen(out2)) continue;
-                            float e2 = texture(depthTex, out2).r;
+                            float e2 = depthAt(depthTex, out2);
                             found = isSky(e2) || nearness(e2) < nq * 0.5;
 #ifdef MOBS
                             found = found && abs(e2 - terrainDepth(out2, fromB)) <= 1.0e-7;
@@ -1611,7 +1611,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     // Sky next to a block edge carries some of the block's colour (a filtered or blurred edge). The sky rotates
     // with the camera, the block does not, so that colour landed in a thin line a few pixels away from where the
     // block really is. Take the sky from a little further out, where it is clean.
-    if (matched && isSky(texture(depthTex, uv).r)) {
+    if (matched && isSky(depthAt(depthTex, uv))) {
         vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
         vec2 push = vec2(0.0);
         vec2 edgeAt = uv;
@@ -1619,13 +1619,13 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // (Most of the sky is nowhere near a block: a look at the corners around it first.)
         bool open = true;
         for (int k = 0; k < 4 && open; k++)
-            open = isSky(texture(depthTex, clamp(uv + vec2((k & 1) == 0 ? -6.0 : 6.0, k < 2 ? -6.0 : 6.0) * px, 0.0, 1.0)).r);
+            open = isSky(depthAt(depthTex, clamp(uv + vec2((k & 1) == 0 ? -6.0 : 6.0, k < 2 ? -6.0 : 6.0) * px, 0.0, 1.0)));
         for (int k = 0; k < 8 && !open; k++) {
             float turn = 0.7854 * float(k);
             vec2 way = vec2(cos(turn), sin(turn));
             for (int r = 1; r <= 3; r++) {
                 vec2 at = clamp(uv + way * float(r * 2) * px, 0.0, 1.0);
-                if (!isSky(texture(depthTex, at).r)) {
+                if (!isSky(depthAt(depthTex, at))) {
                     push -= way * (4.0 - float(r));
                     if (r < edgeR) {
                         edgeR = r;
@@ -1638,12 +1638,12 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // Only when the block is not next to this pixel any more (it is nearer than the sky, so it shifts differently):
         // at its own edge the block's colour is right, and without it there was a pale line around the block.
         if (push != vec2(0.0)) {
-            vec3 landed = landingSpot(depthTex, edgeAt, texture(depthTex, edgeAt).r, false, invViewProj, dstViewProj, fromB);
+            vec3 landed = landingSpot(depthTex, edgeAt, depthAt(depthTex, edgeAt), false, invViewProj, dstViewProj, fromB);
             if (landed.z > 0.5) {
                 // The spot of the block that is next to this pixel now: when that is still on it, it only slid along its edge.
                 vec2 next = edgeAt - (landed.xy - uvDst - (edgeAt - uv));
-                float d = texture(depthTex, clamp(next, 0.0, 1.0)).r;
-                if (!offscreen(next) && !isSky(d) && nearness(d) > 0.5 * nearness(texture(depthTex, edgeAt).r)) push = vec2(0.0);
+                float d = depthAt(depthTex, clamp(next, 0.0, 1.0));
+                if (!offscreen(next) && !isSky(d) && nearness(d) > 0.5 * nearness(depthAt(depthTex, edgeAt))) push = vec2(0.0);
             }
         }
         if (push != vec2(0.0)) {
@@ -1655,9 +1655,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 for (int j = 0; j < 4 && clean; j++) {
                     vec2 side = vec2((j & 1) == 0 ? 1.0 : -1.0, 0.0);
                     side = j < 2 ? side : side.yx;
-                    clean = isSky(texture(depthTex, clamp(to + side * (k < 4 ? 5.0 : 3.0) * px, 0.0, 1.0)).r);
+                    clean = isSky(depthAt(depthTex, clamp(to + side * (k < 4 ? 5.0 : 3.0) * px, 0.0, 1.0)));
                 }
-                clean = clean || isSky(texture(depthTex, to).r);
+                clean = clean || isSky(depthAt(depthTex, to));
                 if (clean) {
                     // (Only when the edge colour shows: otherwise the sky was right where it is.)
                     vec3 edgeColour = sceneColor(world, noHand, mask, uv, flags), skyColour = sceneColor(world, noHand, mask, to, flags);
@@ -1681,11 +1681,11 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     else if (matched && !w.entity) {
         vec2 px = 1.0 / vec2(textureSize(depthTex, 0));
         vec2 way = vec2(0.0), close = vec2(0.0);
-        float mine = nearness(texture(depthTex, uv).r);
+        float mine = nearness(depthAt(depthTex, uv));
         for (int k = 0; k < 4; k++) {
             vec2 side = vec2((k & 1) == 0 ? 1.0 : -1.0, 0.0);
             side = k < 2 ? side : side.yx;
-            float d = texture(depthTex, clamp(uv + side * 5.0 * px, 0.0, 1.0)).r;
+            float d = depthAt(depthTex, clamp(uv + side * 5.0 * px, 0.0, 1.0));
             if (isSky(d)) way += side;
             else if (nearness(d) > 1.3 * mine) close += side;
         }
@@ -1695,7 +1695,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             vec2 to = normalize(close) * px;
             for (int k = 1; k <= 3; k++) {
                 vec2 at = clamp(uv + to * float(k), 0.0, 1.0);
-                float d = texture(depthTex, at).r;
+                float d = depthAt(depthTex, at);
                 if (isSky(d) || nearness(d) <= 1.3 * mine) continue;
 #ifdef MOBS
                 if (abs(d - terrainDepth(at, fromB)) > 1.0e-7) break; // (a mob: besideMob)
@@ -1704,7 +1704,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 vec3 landed = landingSpot(depthTex, at, d, false, invViewProj, dstViewProj, fromB);
                 if (landed.z < 0.5 || length((landed.xy - uvDst - (at - uv)) / px) < 3.0) break;
                 vec2 out2 = uv - to * (6.0 - float(k));
-                float own = texture(depthTex, clamp(out2, 0.0, 1.0)).r;
+                float own = depthAt(depthTex, clamp(out2, 0.0, 1.0));
                 if (offscreen(out2) || isSky(own) || abs(nearness(own) / mine - 1.0) > 0.05) break;
                 // (Only what lies between the two colours, on a part of the background that is even: not its own pattern.)
                 vec3 clean = sceneColor(world, noHand, mask, out2, flags), off = sceneColor(world, noHand, mask, uv, flags) - clean;
@@ -1718,21 +1718,21 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
 #ifdef INTERPOLATE
         if (way != vec2(0.0)) {
             way = normalize(way);
-            float d = texture(depthTex, uv).r;
+            float d = depthAt(depthTex, uv);
             vec2 in2 = uv - way * 7.0 * px;
             // Whether it is a wall that is just outside the edge in the output: looked for in the other frame. (When this
             // frame has the sky in that direction, it still is the sky.)
             vec2 q = uvDst + way * 7.0 * px;
             bool wall = false;
             vec3 behind = vec3(0.0);
-            if (!offscreen(in2) && (skyBehind || !isSky(texture(depthTex, clamp(skyUv + way * 7.0 * px, 0.0, 1.0)).r))) {
+            if (!offscreen(in2) && (skyBehind || !isSky(depthAt(depthTex, clamp(skyUv + way * 7.0 * px, 0.0, 1.0))))) {
                 vec3 turned2 = projectDirection(q, fromB ? AViewProjRot : BViewProjRot);
                 vec2 at = turned2.z < 0.5 ? q : turned2.xy;
                 for (int k = 0; k < 4; k++) {
                     // (Past the side of that frame's picture: what it has at its side goes on.)
                     bool ends = offscreen(at);
                     at = clamp(at, 0.0, 1.0);
-                    float there = fromB ? textureLod(DepthA, at, 0.0).r : textureLod(DepthB, at, 0.0).r;
+                    float there = fromB ? depthAt(DepthA, at) : depthAt(DepthB, at);
                     if (isSky(there)) break;
                     vec4 clip = (fromB ? AInvViewProj : BInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? there : there * 2.0 - 1.0, 1.0);
                     clip = (fromB ? ADstViewProj : BDstViewProj) * vec4(clip.xyz / clip.w, 1.0);
@@ -1748,7 +1748,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 }
             }
             if (wall) {
-                float own = texture(depthTex, in2).r;
+                float own = depthAt(depthTex, in2);
                 if (!isSky(own) && abs(nearness(own) / nearness(d) - 1.0) < 0.2) {
                     vec3 edge = sceneColor(world, noHand, mask, uv, flags);
                     vec3 off = abs(edge - sceneColor(world, noHand, mask, in2, flags)), beside = abs(edge - behind);
@@ -1792,7 +1792,7 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
     if (Params.y > 0.5 && vacated && !lyric) c = mix(c, vec3(0.0, 1.0, 0.2), 0.35);
 #endif
 #if defined(LIGHT) && defined(INTERPOLATE)
-    if (w.reason != R_GUI && !w.entity && !isSky(texture(depthTex, clamp(uv, 0.0, 1.0)).r))
+    if (w.reason != R_GUI && !w.entity && !isSky(depthAt(depthTex, clamp(uv, 0.0, 1.0))))
         c = w.hit && !offscreen(uv) ? lightBetween(fromB, uv, uvDst, c) : c * lightChange(uvDst, fromB, uv);
 #endif
     w.color = c;
@@ -2036,16 +2036,16 @@ bool besideItem(bool fromB, vec2 uv, vec2 uvDst, out vec3 color) {
 // The depth of the scenery, without the mobs in front of it (where the game's frame had it apart).
 float behindMobs(vec2 uv, bool fromB) {
 #ifdef INTERPOLATE
-    if (fromB) return EntCount.w > 0.5 ? texture(TerrainB, uv).r : texture(DepthB, uv).r;
+    if (fromB) return EntCount.w > 0.5 ? depthAt(TerrainB, uv) : depthAt(DepthB, uv);
 #endif
-    return EntCount.z > 0.5 ? texture(TerrainA, uv).r : texture(DepthA, uv).r;
+    return EntCount.z > 0.5 ? depthAt(TerrainA, uv) : depthAt(DepthA, uv);
 }
 
 #ifdef INTERPOLATE
 // Whether that frame has a mob at the border there: then what the search ends at is the scenery beside it, in stripes.
 bool mobAtBorder(bool fromB, vec2 uv) {
     vec2 at = clamp(uv, 0.0, 1.0);
-    return abs(behindMobs(at, fromB) - (fromB ? texture(DepthB, at).r : texture(DepthA, at).r)) > 1.0e-7;
+    return abs(behindMobs(at, fromB) - (fromB ? depthAt(DepthB, at) : depthAt(DepthA, at))) > 1.0e-7;
 }
 #endif
 
@@ -2076,9 +2076,9 @@ bool pastBorder(bool fromB, vec2 uv, vec2 uvDst, out vec3 color) {
         vec2 from = border + inward * (far + 0.06 * float(k)) / aspect;
         if (offscreen(from)) break;
 #ifdef INTERPOLATE
-        float d = fromB ? texture(DepthB, from).r : texture(DepthA, from).r;
+        float d = fromB ? depthAt(DepthB, from) : depthAt(DepthA, from);
 #else
-        float d = texture(DepthA, from).r;
+        float d = depthAt(DepthA, from);
 #endif
         if (!clean(fromB, from) || abs(d - behindMobs(from, fromB)) > 1.0e-7 || (!isSky(d) && nearness(d) > 1.15 * nearest + 1.0e-6)) continue;
         color = moveDarkening(plainWorld(fromB, from), from, uvDst);
@@ -2156,7 +2156,7 @@ int bitSeen(bool fromB, vec4 at, out vec2 uv) {
 #ifndef BITMARKS
     if (fromB ? nearLocked(MaskB, uv, BFlags) : nearLocked(MaskA, uv, AFlags)) return 2;
 #endif
-    float d = fromB ? textureLod(DepthB, uv, 0.0).r : textureLod(DepthA, uv, 0.0).r;
+    float d = fromB ? depthAt(DepthB, uv) : depthAt(DepthA, uv);
     if (isSky(d)) return 0;
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     if (p.w <= 1.0e-9) return 0;
@@ -2204,7 +2204,7 @@ void main() {
     vec2 there;
     int seen = bitSeen(fromB, at, uv);
     // (Its smoothed edge too, but not that on a mob: the mob's own mark is there.)
-    if (seen == 2 || (seen == 0 && (drawnByEntity(uv, fromB ? textureLod(DepthB, uv, 0.0).r : textureLod(DepthA, uv, 0.0).r, fromB) || !besideBit(fromB, at, uv, there)))) discard;
+    if (seen == 2 || (seen == 0 && (drawnByEntity(uv, fromB ? depthAt(DepthB, uv) : depthAt(DepthA, uv), fromB) || !besideBit(fromB, at, uv, there)))) discard;
     vec2 here = gl_FragCoord.xy / vec2(textureSize(MaskA, 0));
     float hand = fromB ? textureLod(MaskB, here, 0.0).r : textureLod(MaskA, here, 0.0).r;
     float number = hand > 0.5 ? 252.0 : 124.0;
@@ -2653,7 +2653,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
             if (err > 12.0) continue;
             steep = true;
         } else steep = false;
-        if (!drawnByEntity(uv, texture(depthTex, uv).r, fromB) || nearLocked(mask, uv, flags)) continue;
+        if (!drawnByEntity(uv, depthAt(depthTex, uv), fromB) || nearLocked(mask, uv, flags)) continue;
         if (byItem && !onSide(surface, b0, b1, b2) && inItemBox(surface, fromB, false)) continue; // an item next to it
         found = true;
         t = b;
@@ -2707,7 +2707,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
                     && distance(there, surface) < 0.04 + 0.003 * float(n) * length(surface) && sameMob(pk, is, fromB))) continue;
             // (A dropped item against it: some of the item's colour is in the edge, and must not come along.)
             if (is == 0 && byItem && surfaceAt(at, depthTex, invViewProj, there) && inItemBox(there, fromB, false)
-                    && drawnByEntity(at, texture(depthTex, at).r, fromB)) is = 128;
+                    && drawnByEntity(at, depthAt(depthTex, at), fromB)) is = 128;
             inward -= way * float(3 - n);
             next = max(next, is);
             break;
@@ -2745,7 +2745,7 @@ bool mobFrom(int pk, vec2 uvDst, float boxFar, sampler2D world, sampler2D depthT
 #ifdef LAYERS
     // The scenery right beside the mob, up to a pixel of it: with the ice or glass that is there. (Without, dark dots of what
     // is below the ice, along the mob.)
-    withBlocks = !drawnByEntity(uv, texture(depthTex, uv).r, fromB);
+    withBlocks = !drawnByEntity(uv, depthAt(depthTex, uv), fromB);
     if (withBlocks) color = texture(world, uv).rgb;
     else
 #endif
@@ -2921,9 +2921,9 @@ bool missedB = false;
 
 float missedDepth() {
 #ifdef INTERPOLATE
-    if (missedB) return texture(DepthB, missed).r;
+    if (missedB) return depthAt(DepthB, missed);
 #endif
-    return texture(DepthA, missed).r;
+    return depthAt(DepthA, missed);
 }
 
 // Behind a mob or a particle in every source: the blocks right beside it. (Nothing, and the dark ground below ice showed
@@ -3048,7 +3048,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                 c = c1 + c0 * q;
                 vec2 to = (c.xy / c.w) * 0.5 + 0.5;
                 if (c.w < 1.0e-4 || offscreen(to) || texelFetch(layer, ivec2(to * vec2(size)), 0).a <= 0.0) continue;
-                float d = texture(depthTex, to).r;
+                float d = depthAt(depthTex, to);
                 if (isSky(d)) continue;
                 float off = q - c.w * (invViewProj * vec4(to * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w;
                 if (abs(off) * perQ > pace) continue;
@@ -3130,7 +3130,7 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
             hit = exact;
             hitBlock = true;
             hitLoose = false;
-            hitNear = nearness(texture(depthTex, hit).r);
+            hitNear = nearness(depthAt(depthTex, hit));
             own = texelFetch(layer, clamp(ivec2(hit * vec2(size)), ivec2(0), size - 1), 0).a;
         }
     }
@@ -3220,9 +3220,9 @@ const int SOURCES = 1;
 // Whether a mob or a particle is there, in front of the blocks: it says nothing about what is behind it.
 bool looseAt(bool fromB, vec2 uv) {
 #ifdef INTERPOLATE
-    if (fromB) return BFlags.w > 0.5 && drawnByEntity(uv, texture(DepthB, uv).r, true);
+    if (fromB) return BFlags.w > 0.5 && drawnByEntity(uv, depthAt(DepthB, uv), true);
 #endif
-    return AFlags.w > 0.5 && drawnByEntity(uv, texture(DepthA, uv).r, false);
+    return AFlags.w > 0.5 && drawnByEntity(uv, depthAt(DepthA, uv), false);
 }
 
 // Behind the held item in every source, or off its screen: the finished picture from around the item, the nearest most
@@ -3396,9 +3396,9 @@ vec4 besideDiffers(bool fromB, vec2 under, vec2 other) {
 #if defined(BELOW) && (!defined(FILL) || defined(WHOLE))
 float layerNearness(bool fromB, vec2 uv) {
 #ifdef INTERPOLATE
-    if (fromB) return nearness(textureLod(DepthB, uv, 0.0).r);
+    if (fromB) return nearness(depthAt(DepthB, uv));
 #endif
-    return nearness(textureLod(DepthA, uv, 0.0).r);
+    return nearness(depthAt(DepthA, uv));
 }
 
 // What a block adds, and how much of the world shows through it, was worked out from what is behind it in the source. In
@@ -3493,7 +3493,7 @@ bool behindAt(bool fromB, vec2 uvDst, out vec2 at) {
     at = uvDst;
     for (int i = 0; i < 6; i++) {
         vec2 c = clamp(at, 0.0, 1.0), landed = uvDst + c - sky;
-        float d = fromB ? textureLod(TerrainB, c, 0.0).r : textureLod(TerrainA, c, 0.0).r;
+        float d = fromB ? depthAt(TerrainB, c) : depthAt(TerrainA, c);
         if (!isSky(d)) {
             vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(c * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
             p = (fromB ? BDstViewProj : ADstViewProj) * vec4(p.xyz / p.w, 1.0);
@@ -3510,8 +3510,8 @@ bool behindAt(bool fromB, vec2 uvDst, out vec2 at) {
 
 // Where the scenery at that spot of a source, or the block in front of it, is in the other source.
 bool inOther(bool fromB, vec2 at, bool block, out vec2 to) {
-    float d = block ? (fromB ? textureLod(DepthB, at, 0.0).r : textureLod(DepthA, at, 0.0).r)
-                    : (fromB ? textureLod(TerrainB, at, 0.0).r : textureLod(TerrainA, at, 0.0).r);
+    float d = block ? (fromB ? depthAt(DepthB, at) : depthAt(DepthA, at))
+                    : (fromB ? depthAt(TerrainB, at) : depthAt(TerrainA, at));
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     // (The sky: only its direction.)
     p = (fromB ? BToA : AToB) * (isSky(d) ? vec4(p.w < 0.0 ? -p.xyz : p.xyz, 0.0) : vec4(p.xyz / p.w, 1.0));
@@ -3529,7 +3529,7 @@ bool waterAt(bool fromB, vec2 at) {
     vec3 p[3];
     for (int k = 0; k < 3; k++) {
         vec2 to = at + (k == 0 ? vec2(0.0) : k == 1 ? vec2(at.x > 0.5 ? -3.0 : 3.0, 0.0) : vec2(0.0, at.y > 0.5 ? -3.0 : 3.0)) * Params2.zw;
-        float d = fromB ? textureLod(DepthB, to, 0.0).r : textureLod(DepthA, to, 0.0).r;
+        float d = fromB ? depthAt(DepthB, to) : depthAt(DepthA, to);
         vec4 q = (fromB ? BInvViewProj : AInvViewProj) * vec4(to * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
         p[k] = q.xyz / q.w;
     }
@@ -3959,7 +3959,7 @@ float sceneryDepth(vec2 uv, bool fromB) {
 #ifdef MOBS
     return terrainDepth(uv, fromB);
 #else
-    float d = fromB ? texture(DepthB, uv).r : texture(DepthA, uv).r;
+    float d = fromB ? depthAt(DepthB, uv) : depthAt(DepthA, uv);
     return heldDepth(d, fromB) ? (Params2.x > 0.5 ? 0.0 : 1.0) : d;
 #endif
 }
@@ -4015,7 +4015,7 @@ bool trace(vec2 uvDst, bool fromB, out vec2 at) {
         bool known = c.w > 1.0e-4 && !offscreen(uv), hidden = false;
         float off = 1.0;
         if (known) {
-            float d = fromB ? texture(DepthB, uv).r : texture(DepthA, uv).r;
+            float d = fromB ? depthAt(DepthB, uv) : depthAt(DepthA, uv);
 #ifdef MOBS
             float ground = terrainDepth(uv, fromB);
             if (abs(ground - d) > 1.0e-7) {
@@ -4038,7 +4038,7 @@ bool trace(vec2 uvDst, bool fromB, out vec2 at) {
                 for (int k = 0; k < 5; k++) {
                     vec2 by = k == 4 ? vec2(0.0) : vec2((k & 1) == 0 ? -2.0 : 2.0, (k & 2) == 0 ? -2.0 : 2.0);
                     vec2 to = uv + by / vec2(textureSize(DepthA, 0));
-                    float d = fromB ? texture(DepthB, to).r : texture(DepthA, to).r;
+                    float d = fromB ? depthAt(DepthB, to) : depthAt(DepthA, to);
                     if (abs(terrainDepth(to, fromB) - d) > 1.0e-7) return false;
                 }
 #endif
@@ -4070,7 +4070,7 @@ bool trace(vec2 uvDst, bool fromB, out vec2 at) {
 bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
     color = vec3(0.0);
     vec2 px = 1.0 / vec2(textureSize(DepthA, 0)), at = beside;
-    float d = texture(DepthA, beside).r;
+    float d = depthAt(DepthA, beside);
     if (isSky(d)) at = turnedTo(uvDst, false);
     else for (int i = 0; i < 3; i++) {
         vec4 p = AInvViewProj * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
@@ -4079,7 +4079,7 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
         at += uvDst - ((p.xy / p.w) * 0.5 + 0.5);
     }
     if (offscreen(at)) return false;
-    d = texture(DepthA, at).r;
+    d = depthAt(DepthA, at);
     if (isSky(d)) return false;
     // (Its end is where it suddenly gets much farther away: right beside the camera one side of a block is several
     // times as far as the other.)
@@ -4092,7 +4092,7 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
             float turn = 0.7854 * float(k);
             vec2 to = vec2(cos(turn), sin(turn)), q = at + to * r * px;
             if (offscreen(q)) continue;
-            d = texture(DepthA, q).r;
+            d = depthAt(DepthA, q);
             float n = isSky(d) ? -1.0 : nearness(d);
             if (n < 0.6 * last[k] && n < far) {
                 far = n;
@@ -4109,7 +4109,7 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
     if (way == vec2(0.0)) return false;
     for (int i = 0; i < 6 && r - in1 > 1.0; i++) {
         float mid = 0.5 * (in1 + r);
-        d = texture(DepthA, at + way * mid * px).r;
+        d = depthAt(DepthA, at + way * mid * px);
         if (isSky(d) || nearness(d) < limit) r = mid; else in1 = mid;
     }
     // (Past its smoothed edge.)
@@ -4119,7 +4119,7 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
     for (float more = r; more >= 1.0; more *= 0.5) {
         vec2 q = from + way * more * px;
         if (offscreen(q)) continue;
-        d = texture(DepthA, q).r;
+        d = depthAt(DepthA, q);
         if (!isSky(d) && nearness(d) >= limit) continue;
         at = q;
         break;
@@ -4134,14 +4134,14 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
 // Where a spot of a real frame's world is in the other one. False: that one does not see it.
 bool alsoIn(bool fromB, vec2 at, out vec2 to) {
     to = at;
-    float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
+    float d = fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
     if (isSky(d)) return false;
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     vec4 clip = (fromB ? BToA : AToB) * vec4(p.xyz / p.w, 1.0);
     if (clip.w <= 1.0e-6) return false;
     to = clip.xy / clip.w * 0.5 + 0.5;
     if (offscreen(to) || !clean(!fromB, to)) return false;
-    float there = fromB ? texture(DepthA, to).r : texture(DepthB, to).r;
+    float there = fromB ? depthAt(DepthA, to) : depthAt(DepthB, to);
     float should = clip.z / clip.w;
     if (Params2.y < 0.5) should = should * 0.5 + 0.5;
     return !isSky(there) && abs(nearness(there) - nearness(should)) <= 0.02 * nearness(should);
@@ -4194,9 +4194,9 @@ bool itemAt(bool fromB, vec2 uv) {
 
 float sceneDepthB(vec2 uv) {
 #ifdef INTERPOLATE
-    return texture(DepthB, uv).r;
+    return depthAt(DepthB, uv);
 #else
-    return texture(DepthA, uv).r;
+    return depthAt(DepthA, uv);
 #endif
 }
 
@@ -4279,7 +4279,7 @@ void main() {
     if (out1 == 0.0) discard;
     if (heldFixed(useB)) discard;
     // How far the scenery moved: hardly, and the frame's own edge was left in the picture (rest and smear in warp()).
-    float d = useB ? sceneDepthB(outside) : texture(DepthA, outside).r;
+    float d = useB ? sceneDepthB(outside) : depthAt(DepthA, outside);
 #ifdef INTERPOLATE
     vec4 p = (useB ? BInvViewProj : AInvViewProj) * vec4(outside * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     if (p.w < 0.0) p = -p;
@@ -4332,7 +4332,7 @@ bool flatPiece(vec2 uvDst) {
 #ifdef FLOWTEX
     // (Optical flow found something moving there: the search follows it.)
     if (FlowParams.x > 0.5) {
-        float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
+        float d = fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
         if (!isSky(d)) {
             vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
             if ((fromB ? flowResidual(DepthB, at, p.xyz / p.w, false, true) : flowResidual(DepthA, at, p.xyz / p.w, false, false)) != vec2(0.0)) return false;
@@ -4468,7 +4468,7 @@ void main() {
         noGuess = o.hit && !o.tainted && !o.entity;
         if (noGuess && !(useB ? nearLocked(MaskB, uvDst, BFlags) : nearLocked(MaskA, uvDst, AFlags))) {
             vec2 at = clamp(o.uv, 0.0, 1.0);
-            float d = useB ? texture(DepthA, at).r : texture(DepthB, at).r;
+            float d = useB ? depthAt(DepthA, at) : depthAt(DepthB, at);
             if (isSky(d)) outside = offscreen(turnedTo(uvDst, useB));
             else {
                 vec4 clip = (useB ? AInvViewProj : BInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
@@ -4519,7 +4519,7 @@ void main() {
             float d = sceneryDepth(clamp(k == 0 ? uvDst : at, 0.0, 1.0), !useB);
             if (!isSky(d)) there = max(there, nearness(d));
         }
-        float d = useB ? texture(DepthB, clamp(p.uv, 0.0, 1.0)).r : texture(DepthA, clamp(p.uv, 0.0, 1.0)).r;
+        float d = useB ? depthAt(DepthB, clamp(p.uv, 0.0, 1.0)) : depthAt(DepthA, clamp(p.uv, 0.0, 1.0));
         float found = isSky(d) ? 0.0 : nearness(d);
         ask = there > 2.0 * found || (found == 0.0 && skyBeside(p.uv, useB)) || passesNear(uvDst, useB, found);
     }
@@ -4534,7 +4534,7 @@ void main() {
     }
 #else
     if (e > 0.0) {
-        float od = useB ? texture(DepthA, clamp(o.uv, 0.0, 1.0)).r : texture(DepthB, clamp(o.uv, 0.0, 1.0)).r;
+        float od = useB ? depthAt(DepthA, clamp(o.uv, 0.0, 1.0)) : depthAt(DepthB, clamp(o.uv, 0.0, 1.0));
         // (Only when that is about here: a guess that goes far away from this pixel says nothing about it. Unless the
         // spot is past that one's side of the screen, with scenery there and not a mob: then it is the best there is.)
         oSeesNear = !offscreen(o.uv) && !isSky(od);
@@ -4542,7 +4542,7 @@ void main() {
             vec2 at = turnedTo(uvDst, !useB), side = clamp(at, 0.0, 1.0);
             oSeesNear = offscreen(at)
 #ifdef MOBS
-                && abs(sceneryDepth(side, !useB) - (useB ? texture(DepthA, side).r : texture(DepthB, side).r)) <= 1.0e-7
+                && abs(sceneryDepth(side, !useB) - (useB ? depthAt(DepthA, side) : depthAt(DepthB, side))) <= 1.0e-7
 #endif
                 ;
         }
@@ -4550,7 +4550,7 @@ void main() {
         // Neither has the spot. Something right beside the camera hid it here, and what the other frame has is far behind that.
         // (What this one's guess is of: the surface it would show.)
         vec2 guess = clamp(p.uv, 0.0, 1.0);
-        float gd = useB ? texture(DepthB, guess).r : texture(DepthA, guess).r;
+        float gd = useB ? depthAt(DepthB, guess) : depthAt(DepthA, guess);
         oFar = o.reason == R_FILL && !o.entity && !offscreen(o.uv) && nearness(od) < 0.4 * max(p.near, isSky(gd) ? 0.0 : nearness(gd));
         other = made = o.color;
         otherReason = madeReason = o.reason;
@@ -4593,7 +4593,7 @@ void main() {
             float found = isSky(od) ? 0.0 : nearness(od);
             vec2 at;
             if (passesNear(uvDst, !useB, found) && trace(uvDst, !useB, at)) {
-                float d = useB ? texture(DepthA, at).r : texture(DepthB, at).r;
+                float d = useB ? depthAt(DepthA, at) : depthAt(DepthB, at);
                 if (!isSky(d) && nearness(d) > 1.5 * found) {
                     made = other = moveDarkening(useB ? sceneColor(WorldA, NoHandA, MaskA, at, AFlags)
                                                       : sceneColor(WorldB, NoHandB, MaskB, at, BFlags), at, uvDst) * lightChange(uvDst, !useB, at);
@@ -4686,9 +4686,9 @@ void main() {
         // The nearer of what the two frames found: what is behind it is hidden.
         bool nearer = false;
         if (pClean && !p.entity && o.hit && !o.tainted && !o.entity && !offscreen(o.uv)) {
-            float od = useB ? texture(DepthA, o.uv).r : texture(DepthB, o.uv).r;
+            float od = useB ? depthAt(DepthA, o.uv) : depthAt(DepthB, o.uv);
             vec2 at = clamp(p.uv, 0.0, 1.0);
-            float pd = useB ? texture(DepthB, at).r : texture(DepthA, at).r;
+            float pd = useB ? depthAt(DepthB, at) : depthAt(DepthA, at);
             if (!isSky(od) && (isSky(pd) || nearness(od) > 1.5 * nearness(pd))) {
                 color = o.color;
                 nearer = true;
@@ -4697,14 +4697,14 @@ void main() {
         // Nor may something close by be in the way that both searches missed.
         if (pClean && !p.entity && !nearer) {
             vec2 at = clamp(p.uv, 0.0, 1.0);
-            float pd = useB ? texture(DepthB, at).r : texture(DepthA, at).r, found = isSky(pd) ? 0.0 : nearness(pd);
+            float pd = useB ? depthAt(DepthB, at) : depthAt(DepthA, at), found = isSky(pd) ? 0.0 : nearness(pd);
             // (Then in the other frame, where its search found nothing: a far wall this one has sky in front of.)
             bool shown = false;
             for (int k = 0; k < 2 && !shown; k++) {
                 bool fromB = (k == 0) == useB;
                 if (k == 0 ? !(found == 0.0 && skyBeside(p.uv, useB)) && !passesNear(uvDst, useB, found) : found > 0.0 || o.hit || oFixed) continue;
                 if (!trace(uvDst, fromB, at)) continue;
-                float d = fromB ? texture(DepthB, at).r : texture(DepthA, at).r;
+                float d = fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
                 shown = !isSky(d) && nearness(d) > 1.5 * found;
                 if (shown) color = moveDarkening(fromB ? sceneColor(WorldB, NoHandB, MaskB, at, BFlags) : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
             }

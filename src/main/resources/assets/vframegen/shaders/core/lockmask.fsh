@@ -161,11 +161,11 @@ void main() {
     bool itemNear = Flags.y > 0.5 && near.r > 0.5, ownNear = Flags.w > 0.5 && near.g > 0.5;
     float hand = 0.0, beside = 0.0;
     if (Flags.x > 0.5 && near.b > 0.5) {
-        if (!isSky(texture(HandDepth, uv).r)) hand = 1.0;
+        if (!isSky(depthAt(HandDepth, uv))) hand = 1.0;
         beside = hand * 0.25;
         for (int y = -2; y <= 2 && beside == 0.0; y++) {
             for (int x = -2; x <= 2; x++) {
-                if (!isSky(texture(HandDepth, uv + vec2(x, y) * Params2.zw).r)) {
+                if (!isSky(depthAt(HandDepth, uv + vec2(x, y) * Params2.zw))) {
                     beside = 0.25;
                     break;
                 }
