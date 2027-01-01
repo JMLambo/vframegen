@@ -122,6 +122,14 @@ public final class ShaderPrep {
         if (job == null ? idle() : job.done) get(pipeline, subpass, false);
     }
 
+    /** Whether it is ready. If not it is worked on: now, or once nothing else is waited for. Render thread. */
+    static boolean have(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, boolean now) {
+        if (peek(pipeline, subpass) != null) return true;
+        if (now) ahead(pipeline, subpass);
+        else inCase(pipeline, subpass);
+        return peek(pipeline, subpass) != null;
+    }
+
     private static boolean idle() {
         for (Job job : JOBS.values()) if (!job.done) return false;
         return true;
@@ -184,6 +192,11 @@ public final class ShaderPrep {
     public static boolean waiting() {
         for (Job job : JOBS.values()) if (job.needed && !job.done) return true;
         return false;
+    }
+
+    /** What the next frame needs at least is ready: nothing is waited for. Render thread. */
+    static void goOn() {
+        for (Job job : JOBS.values()) job.basic = false;
     }
 
     /** Whether no frame can be generated yet. Starts what was asked for. Render thread, every frame, before anything is drawn for it. */

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Extra frames no longer stop when something new shows up**: the first time new things came on screen, like mobs, particles or water, the extra frames could stop for up to a minute while everything for them was being prepared. Now they keep going the whole time, and they also start sooner after you launch the game. For the first moments, small details can look a little less clean.
+- **Extra frames no longer stop when something new shows up**: the first time new things came on screen, like mobs, particles or water, the extra frames could stop for up to a minute while everything for them was being prepared. Now what's already prepared keeps them going until the rest is done. With Vulkan, they also start almost right away when you join a world. For the first moments, small details can look a little less clean.
 - **Blurred block edges stay in one piece**: with a shader pack that blurs things out of focus (depth of field), the soft, coloured edge of a block could break up or leave lines in the sky when you walked right up to it. In Interpolated mode, that soft edge now moves along with the block.
 - **Fewer thin lines next to block edges**: when you moved or turned fast, a block's edge could leave a thin, slightly coloured line in the sky a few steps away from it. The sky now ignores the block's edge colour.
 - **Less block colour where the background shows**: when a block moved over a spot, the extra frames could fill the gap with the block's colour instead of what was really behind it. They now use the background.
