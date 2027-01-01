@@ -22,6 +22,10 @@ uniform sampler2D Prev;    // the memory so far, in the previous frame's camera
 uniform sampler2D Surface; // depth with translucent blocks
 #endif
 
+#ifdef LIGHT
+uniform sampler2D Light;   // how the light changed from the previous frame to this one (lightspread.fsh)
+#endif
+
 layout(std140) uniform SceneMemory {
     mat4 PrevInvViewProj; // previous NDC -> position relative to the previous camera
     mat4 PrevToCur;       // position relative to the previous camera -> this frame's clip space
@@ -149,6 +153,13 @@ void main() {
         fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
     } else {
         fragColor = Params2.x > 0.5 ? remembered(uv) : vec4(0.0, 0.0, 0.0, -1.0);
+#ifdef LIGHT
+        if (fragColor.a > 1.0e-7) {
+            vec3 change = textureLod(Light, uv, 0.0).rgb;
+            float much = max(abs(change.r), max(abs(change.g), abs(change.b)));
+            fragColor.rgb = min(fragColor.rgb * exp(change * smoothstep(0.03, 0.1, much)), max(vec3(1.0), fragColor.rgb));
+        }
+#endif
     }
     // A broken colour (some packs write them to float images) would spread from frame to frame in here.
     if (any(isnan(fragColor)) || any(isinf(fragColor))) fragColor = vec4(0.0, 0.0, 0.0, -1.0);
