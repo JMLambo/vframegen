@@ -147,7 +147,7 @@ void main() {
     float d = depthAt(Depth, uv);
     bool entity = Params2.y > 0.5 && abs(depthAt(Terrain, uv) - d) > 1.0e-7;
 #ifdef PICTURE
-    d = textureLod(Surface, uv, 0.0).r;
+    d = depthAt(Surface, uv);
 #endif
     if (!entity && max(max(m.r, m.g), max(m.b, m.a)) <= 0.5) {
         fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
