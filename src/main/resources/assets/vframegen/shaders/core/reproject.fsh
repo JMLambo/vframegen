@@ -3284,6 +3284,25 @@ const int SOURCES = 2;
 const int SOURCES = 1;
 #endif
 
+#if defined(FILL) && !defined(INTERPOLATE)
+// Nothing is known here, and the block comes from some other spot of it: how much brighter the block is at this place of the
+// screen than there. (What water and ice mirror stays about in place: water close by came out far too bright.)
+float brighterThan(vec2 from) {
+    vec2 bright = vec2(0.0);
+    float n = 0.0;
+    for (int k = 0; k < 8; k++) {
+        float turn = 2.3999632 * float(k), r = 12.0 * sqrt(float(k) + 0.5);
+        vec2 by = vec2(cos(turn), sin(turn)) * r * Params2.zw, here = texCoord + by, there = from + by;
+        if (offscreen(here) || offscreen(there) || !layerClean(false, here) || !layerClean(false, there)) continue;
+        vec4 one = blockAt(false, here), two = blockAt(false, there);
+        if (one.a <= 0.0 || two.a <= 0.0) continue;
+        bright += vec2(dot(one.rgb, vec3(0.299, 0.587, 0.114)), dot(two.rgb, vec3(0.299, 0.587, 0.114)));
+        n += 1.0;
+    }
+    return mix(1.0, clamp(bright.x / max(bright.y, 0.01), 0.25, 1.0), smoothstep(1.0, 5.0, n));
+}
+#endif
+
 // Whether a mob or a particle is there, in front of the blocks: it says nothing about what is behind it.
 bool looseAt(bool fromB, vec2 uv) {
 #ifdef INTERPOLATE
@@ -4079,6 +4098,9 @@ void main() {
         }
 #endif
         if (have || made) c = mix(c, around, most);
+#ifndef INTERPOLATE
+        else if (c.a > 0.0 && missed.x > -8.0) c.rgb = min(c.rgb * mix(1.0, brighterThan(missed), most), 1.0);
+#endif
         else if (c == vec4(0.0) && missed.x > -8.0 && (missedB ? EntCount.w : EntCount.z) > 0.5) {
             float d = missedDepth();
             if (!isSky(d) && drawnByEntity(missed, d, missedB)) c = besideLoose();
