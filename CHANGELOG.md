@@ -41,7 +41,7 @@
 - **Your held item keeps its soft edge**: shader packs with depth of field give your held item a soft, slightly coloured edge. It was missing in the extra frames, so it could flicker while you turned. Now it's there all the time.
 - **No more flashes of sky when you come up out of the water**: right at the surface, the extra frames could show bright or black patches of sky for a moment with a shader pack. Those are gone.
 - **No more faint stains in the sky**: with a shader pack, turning fast could leave pale or dark smudges in the sky of the extra frames. Those are gone.
-- **Shorter wait the first time with OpenGL**: the game can freeze for a while the very first time the mod gets ready. On OpenGL that should now be a few seconds shorter.
+- **No more long freeze while the mod gets ready**: the first time you played with the mod, and again when you changed the render scale, the game could stand still for half a minute or more. The mod now gets ready in the background while you play. You only see normal frames until it's done, then the extra frames start by themselves. On OpenGL, a few short hitches are still possible the first time. Loading a shader pack can still take a while, because that part isn't the mod.
 - **A likely fix for the crash on RTX 50 cards**: with an NVIDIA RTX 50 card and Vulkan, the game could crash soon after you loaded a world with frame generation on. It looks like a problem in NVIDIA's driver, and VFrameGen now avoids the thing that seems to set it off.
 
 ## 1.0.0-beta.17.1
