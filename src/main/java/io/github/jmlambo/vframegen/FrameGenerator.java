@@ -1649,7 +1649,7 @@ public final class FrameGenerator {
         if (bitsData == null || bitsData.capacity() < most * 96) {
             if (bitsBuffer != null) bitsBuffer.close();
             bitsBuffer = null;
-            bitsData = ByteBuffer.allocateDirect(Math.max(most * 2, 512) * 96).order(java.nio.ByteOrder.nativeOrder());
+            bitsData = ByteBuffer.allocateDirect(Math.clamp(most * 2, 512, 2 * ParticleQuads.MAX) * 96).order(java.nio.ByteOrder.nativeOrder());
         }
         if (bitsBuffer == null) {
             bitsBuffer = RenderSystem.getDevice().createBuffer(() -> "VFrameGen particles", GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER | GpuBuffer.USAGE_COPY_DST, bitsData.capacity());
@@ -3934,7 +3934,6 @@ public final class FrameGenerator {
         pass.setUniform("Terrain" + id, s.terrainDepthView, nearest);
     }
 
-    /** Depth-buffer value at distance d in front of the camera, for projection proj. */
     /**
      * The depth from which on something is the held item. Iris squeezes the item's depth to 1/8 around the middle
      * (HandRenderer.DEPTH): 0.4375 to 0.5625, which the world only gets to within about 11 cm of the camera. A distance
@@ -3946,6 +3945,7 @@ public final class FrameGenerator {
         return ndcDepthAt(s.proj, 1.0f) > ndcDepthAt(s.proj, 100.0f) ? 0.4374f : 0.5626f;
     }
 
+    /** Depth-buffer value at distance d in front of the camera, for projection proj. */
     private float depthAt(Matrix4f proj, float d, boolean zeroToOne) {
         float ndc = ndcDepthAt(proj, d);
         return zeroToOne ? ndc : ndc * 0.5f + 0.5f;
@@ -4381,6 +4381,7 @@ public final class FrameGenerator {
     /** What CURVE wrote for the last real frame is there: it only goes a part of the way from it. */
     private boolean packCurveKnown;
     private net.minecraft.world.level.material.FogType packCurveInside;
+    private java.lang.ref.WeakReference<ClientLevel> packCurveLevel = new java.lang.ref.WeakReference<>(null);
     private boolean packBeforeCaptured, packAfterCaptured;
 
     /** From IrisPipelineMixin: the shader pack's scene, right before or right after translucent blocks are drawn into it. */
@@ -4453,9 +4454,10 @@ public final class FrameGenerator {
             packLastCurveView = packCurveView;
             packCurve = curve;
             packCurveView = curveView;
-            packPass(c, packCurveView, picture, false, packCurveKnown && packCurveInside == c.inside ? "CURVE" : "FIRST");
+            packPass(c, packCurveView, picture, false, packCurveKnown && packCurveInside == c.inside && packCurveLevel.get() == c.level ? "CURVE" : "FIRST");
             packCurveKnown = true;
             packCurveInside = c.inside;
+            if (packCurveLevel.get() != c.level) packCurveLevel = new java.lang.ref.WeakReference<>(c.level);
             packPass(c, packStatsView, picture, reversedZ, "STATS");
             packPass(c, c.noHandView, picture, reversedZ, "BEHIND");
             packPass(c, c.layerView, picture, false, "LAYER");

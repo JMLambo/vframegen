@@ -2195,7 +2195,7 @@ int bitSeen(bool fromB, vec4 at, out vec2 uv) {
 // texture that is not needed here). It is drawn below that one then. Taken along with it, its spot of the water had the
 // reflection of somewhere else: loose squares on the water.
 bool underBlock(bool fromB, vec4 at, vec2 uv) {
-    float d = fromB ? textureLod(BLOCKSB, uv, 0.0).r : textureLod(BLOCKSA, uv, 0.0).r;
+    float d = fromB ? depthAt(BLOCKSB, uv) : depthAt(BLOCKSA, uv);
     if (isSky(d)) return false;
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     return p.w > 1.0e-9 && 1.0 / p.w < at.w * 0.99 - 0.006;
