@@ -1943,14 +1943,26 @@ vec3 sharpMemory(vec2 uv, vec2 size) {
 }
 #endif
 
+#ifdef MEMORY
+// Where a remembered spot is in the output now. z: 0 behind the camera, or nothing remembered there, or the sky. near: its nearness.
+vec3 memoryLands(vec2 uv, vec2 size, out float near) {
+    near = offscreen(uv) ? -1.0 : texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), ivec2(size) - 1), 0).a;
+    if (near <= 1.0e-7) return vec3(0.0);
+    float d = Params2.x > 0.5 ? near : 1.0 - near;
+    vec4 p = AInvViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    vec4 clip = ADstViewProj * vec4(p.xyz / p.w, 1.0);
+    return clip.w <= 1.0e-6 ? vec3(0.0) : vec3(clip.xy / clip.w * 0.5 + 0.5, 1.0);
+}
+#endif
+
 // The remembered world at this output pixel. False: nothing remembered there.
 bool memoryAt(vec2 uvDst, out vec3 color) {
     color = vec3(0.0);
 #ifdef MEMORY
     vec2 size = vec2(textureSize(Memory, 0));
     vec3 sky = projectDirection(uvDst, AViewProjRot);
-    float best = -1.0;
-    vec2 bestUv = uvDst;
+    float best = -1.0, closestErr = 1.0e9;
+    vec2 bestUv = uvDst, closest = uvDst;
     for (int chain = sky.z < 0.5 ? 1 : 0; chain < 2; chain++) {
         vec2 uv = chain == 0 ? sky.xy : uvDst;
         for (int i = 0; i < 5; i++) {
@@ -1974,8 +1986,47 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
                 best = m.a;
                 bestUv = uv;
             }
+            if (m.a > 1.0e-7 && err < closestErr) {
+                closestErr = err;
+                closest = uv;
+            }
             if (err < 0.05) break;
             uv += uvDst - landed;
+        }
+    }
+    // A wall right beside the camera grows so much from one frame to the next that those steps did not get there in time. So by how
+    // it really moves around there, as in warp(): next to the held item, the wrong pieces of it were drawn.
+    if (best < 0.0 && closestErr < 400.0) {
+        vec2 uv = closest;
+        for (int i = 0; i < 5; i++) {
+            float near, beside;
+            uv = (floor(uv * size) + 0.5) / size; // (the depth there is that of the pixel's middle)
+            vec3 spot = memoryLands(uv, size, near);
+            if (spot.z < 0.5) break;
+            vec2 off = uvDst - spot.xy, across[2];
+            bool flatThere = true;
+            for (int k = 0; k < 2 && flatThere; k++) {
+                float by = 4.0 / (k == 0 ? size.x : size.y);
+                flatThere = false;
+                for (int side = 0; side < 2 && !flatThere; side++) {
+                    if (side == 1) by = -by;
+                    vec3 there = memoryLands(uv + (k == 0 ? vec2(by, 0.0) : vec2(0.0, by)), size, beside);
+                    flatThere = there.z > 0.5 && abs(beside - near) <= 0.1 * near;
+                    across[k] = (there.xy - spot.xy) / by;
+                }
+            }
+            if (!flatThere) break;
+            float det = across[0].x * across[1].y - across[1].x * across[0].y;
+            if (abs(det) < 0.02) break;
+            vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
+            if (max(abs(go.x * size.x), abs(go.y * size.y)) < 1.0) {
+                if (!offscreen(uv + go)) {
+                    best = near;
+                    bestUv = uv + go;
+                }
+                break;
+            }
+            uv += go;
         }
     }
     if (best >= 0.0) color = moveDarkening(sharpMemory(bestUv, size), bestUv, uvDst);
@@ -1993,12 +2044,21 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
 #if defined(INTERPOLATE) && defined(SMOOTHEDGES)
 // What a shader pack blurs (depth of field, with its coloured fringe) lies past the edge of a block close by as a soft rim, in
 // pixels of what is behind it. It goes where the block goes: left with the background, it came off the block in pieces.
+bool clean(bool fromB, vec2 uv);
+
 float rimDepth(vec2 at, bool fromB) {
     return fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
 }
 
 float rimNear(float d) {
     return isSky(d) ? 0.0 : nearness(d);
+}
+
+// Whether that is a block at least so near. (Not the held item, or the player's own body: with a shader pack they are in the
+// depth as well, but they stay where they are on the screen. Taken for a block, their outline was left behind in the scenery.)
+bool rimBlock(vec2 at, bool fromB, float least) {
+    if (rimNear(rimDepth(at, fromB)) <= least) return false;
+    return fromB ? !heldAt(MaskB, at, BFlags) && !nearLocked(MaskB, at, BFlags) : !heldAt(MaskA, at, AFlags) && !nearLocked(MaskA, at, AFlags);
 }
 
 // From how near a block counts: farther off it hardly moves against what is behind it.
@@ -2011,7 +2071,7 @@ bool rimAround(bool fromB, vec2 at, float mine, float reach) {
     vec2 off = reach / vec2(textureSize(DepthA, 0));
     for (int k = 0; k < 4; k++) {
         vec2 to = clamp(at + vec2((k & 1) == 0 ? -off.x : off.x, k < 2 ? -off.y : off.y), 0.0, 1.0);
-        if (rimNear(rimDepth(to, fromB)) > rimLeast(mine)) return true;
+        if (rimBlock(to, fromB, rimLeast(mine))) return true;
     }
     return false;
 }
@@ -2037,7 +2097,7 @@ bool rimEdge(bool fromB, vec2 at, float mine, float reach, out vec2 edge) {
     for (int k = 0; k < 24; k++) {
         float turn = 0.7854 * float(k & 7) + 0.3927 * float((k >> 3) & 1);
         edge = at + vec2(cos(turn), sin(turn)) * reach * (0.2 + 0.4 * float(k >> 3)) * px;
-        if (!offscreen(edge) && rimNear(rimDepth(edge, fromB)) > rimLeast(mine)) return true;
+        if (!offscreen(edge) && rimBlock(edge, fromB, rimLeast(mine))) return true;
     }
     return false;
 }
@@ -2080,6 +2140,8 @@ bool rimHere(bool fromB, vec2 uvDst, vec2 with, float mine, float reach, out vec
     vec3 bare;
     add = vec3(0.0);
     if (offscreen(with) || !rimEdge(fromB, with, mine, reach, edge) || !rimWith(fromB, uvDst, edge, with)) return false;
+    // (Nor what the held item adds there.)
+    if (!clean(fromB, with)) return false;
     if (rimNear(rimDepth(with, fromB)) > 1.3 * mine + 1.0e-4 || !rimEdge(fromB, with, mine, reach, edge) || !rimless(fromB, with, reach, bare)) return false;
     add = plainWorld(fromB, with) - bare;
     return true;
@@ -2095,7 +2157,7 @@ vec3 rimMoved(bool fromB, vec2 uvDst, vec2 uv, vec3 c) {
     bool seen = beside && rimWith(fromB, uvDst, edge, with);
     if (beside && !based) {
         // (Only this frame has the spot, or both have a rim there: all of it goes along with the block.)
-        if (seen && abs(rimNear(rimDepth(with, fromB)) - mine) <= 0.15 * mine + 1.0e-5) c = moveDarkening(plainWorld(fromB, with), with, uvDst);
+        if (seen && clean(fromB, with) && abs(rimNear(rimDepth(with, fromB)) - mine) <= 0.15 * mine + 1.0e-5) c = moveDarkening(plainWorld(fromB, with), with, uvDst);
         return c;
     }
     // (In one of the two frames the block hides that piece of background: then it is the other's to say.)
@@ -4334,11 +4396,11 @@ bool heldDepth(float d, bool fromB) {
 // (The held item is no scenery: taken for a block close by, pieces of it were drawn next to it.)
 float sceneryDepth(vec2 uv, bool fromB) {
 #ifdef MOBS
-    return terrainDepth(uv, fromB);
+    float d = terrainDepth(uv, fromB);
 #else
     float d = fromB ? depthAt(DepthB, uv) : depthAt(DepthA, uv);
-    return heldDepth(d, fromB) ? (Params2.x > 0.5 ? 0.0 : 1.0) : d;
 #endif
+    return heldDepth(d, fromB) ? (Params2.x > 0.5 ? 0.0 : 1.0) : d;
 }
 
 // Whether that line comes by something much nearer than what the search found (its nearness), a block close by that is

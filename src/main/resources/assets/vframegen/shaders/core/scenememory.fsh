@@ -95,6 +95,23 @@ vec3 moveDarkening(vec3 c, vec2 from, vec2 to) {
     return c * ((1.0 - qb * (1.0 - x)) / (1.0 - qa * (1.0 - x)));
 }
 
+// Where a remembered spot is in this frame. z: 0 behind the camera, or nothing remembered there, or the sky. near: its nearness in
+// the previous frame, now: in this one.
+vec3 lands(vec2 uv, out float near, out float now) {
+    now = 0.0;
+    near = any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) ? -1.0
+            : texelFetch(Prev, clamp(ivec2(uv * Params.zw), ivec2(0), ivec2(Params.zw) - 1), 0).a;
+    if (near <= 1.0e-7) return vec3(0.0);
+    float d = Params.x > 0.5 ? near : 1.0 - near;
+    vec4 p = PrevInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    vec4 clip = PrevToCur * vec4(p.xyz / p.w, 1.0);
+    if (clip.w <= 1.0e-6) return vec3(0.0);
+    float z = clip.z / clip.w;
+    if (Params.y < 0.5) z = z * 0.5 + 0.5;
+    now = max(Params.x > 0.5 ? z : 1.0 - z, 0.0);
+    return vec3(clip.xy / clip.w * 0.5 + 0.5, 1.0);
+}
+
 vec4 remembered(vec2 uvDst) {
     vec2 ndc = uvDst * 2.0 - 1.0;
     vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0);
@@ -105,7 +122,8 @@ vec4 remembered(vec2 uvDst) {
     bool behind = s.w <= 1.0e-6;
     vec2 skyUv = behind ? uvDst : (s.xy / s.w) * 0.5 + 0.5;
     vec4 best = vec4(0.0, 0.0, 0.0, -1.0);
-    vec2 bestUv = uvDst;
+    vec2 bestUv = uvDst, closest = uvDst;
+    float closestErr = 1.0e9;
     for (int chain = behind ? 1 : 0; chain < 2; chain++) {
         vec2 uv = chain == 0 ? skyUv : uvDst;
         for (int i = 0; i < 5; i++) {
@@ -133,8 +151,48 @@ vec4 remembered(vec2 uvDst) {
                 best = m;
                 bestUv = uv;
             }
+            if (m.a > 1.0e-7 && err < closestErr) {
+                closestErr = err;
+                closest = uv;
+            }
             if (err < 0.05) break;
             uv += uvDst - landed;
+        }
+    }
+    // A wall right beside the camera grows so much from one frame to the next that those steps did not get there in time, and it was
+    // forgotten. So by how it really moves around there (as in memoryAt() in reproject.fsh).
+    if (best.a < 0.0 && closestErr < 400.0) {
+        vec2 uv = closest;
+        for (int i = 0; i < 5; i++) {
+            float near, now, beside, other;
+            uv = (floor(uv * Params.zw) + 0.5) / Params.zw; // (the depth there is that of the pixel's middle)
+            vec3 spot = lands(uv, near, now);
+            if (spot.z < 0.5) break;
+            vec2 off = uvDst - spot.xy, across[2];
+            bool flatThere = true;
+            for (int k = 0; k < 2 && flatThere; k++) {
+                float by = 4.0 / (k == 0 ? Params.z : Params.w);
+                flatThere = false;
+                for (int side = 0; side < 2 && !flatThere; side++) {
+                    if (side == 1) by = -by;
+                    vec3 there = lands(uv + (k == 0 ? vec2(by, 0.0) : vec2(0.0, by)), beside, other);
+                    flatThere = there.z > 0.5 && abs(beside - near) <= 0.1 * near;
+                    across[k] = (there.xy - spot.xy) / by;
+                }
+            }
+            if (!flatThere) break;
+            float det = across[0].x * across[1].y - across[1].x * across[0].y;
+            if (abs(det) < 0.02) break;
+            vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
+            if (max(abs(go.x * Params.z), abs(go.y * Params.w)) < 1.0) {
+                vec2 to = uv + go;
+                if (all(greaterThanEqual(to, vec2(0.0))) && all(lessThanEqual(to, vec2(1.0)))) {
+                    best = vec4(0.0, 0.0, 0.0, now);
+                    bestUv = to;
+                }
+                break;
+            }
+            uv += go;
         }
     }
     if (best.a >= 0.0) best.rgb = moveDarkening(sharpPrev(bestUv, Params.zw), bestUv, uvDst);
