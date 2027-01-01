@@ -18,12 +18,33 @@ public final class TextureSlots {
     /** Plus the upscaled picture (the full-resolution pass after a render-scale frame). */
     public static final int WITH_UPSCALED = 13;
 
+    /** What OpenGL 3.3 promises at the least. */
+    private static final int PROMISED = 16;
+
     private static int count = -1;
+    /** The game's own number of slots, before GlStateManagerMixin made room for more (0: it did not). */
+    private static int before;
 
     private TextureSlots() {
     }
 
-    /** The slots a draw can read on the active backend (unknown until the device exists: no limit). */
+    /** For the game's list of texture slots, while it is made: how long it is to be. */
+    public static int enlarge(int slots) {
+        if (slots >= PROMISED) return slots;
+        before = slots;
+        return PROMISED;
+    }
+
+    /** Like count(), with the slots GlStateManagerMixin added. */
+    public static int room() {
+        int n = count();
+        return before > 0 && n == before ? PROMISED : n;
+    }
+
+    /**
+     * The slots a draw can read on the active backend (unknown until the device exists: no limit). Without the added ones:
+     * what costs GPU time and was off for want of slots (optical flow) stays off.
+     */
     public static int count() {
         if (count >= 0) return count;
         String backend = FrameGenerator.INSTANCE.backendName();
@@ -40,8 +61,9 @@ public final class TextureSlots {
                 VFrameGen.LOGGER.warn("Could not read the OpenGL texture slot count; assuming {}", n, e);
             }
         }
+        if (before > 0 && n == PROMISED) n = before;
         count = n;
-        VFrameGen.LOGGER.info("Texture slots per draw on {}: {}", backend, n == Integer.MAX_VALUE ? "unlimited" : n);
+        VFrameGen.LOGGER.info("Texture slots per draw on {}: {}", backend, n == Integer.MAX_VALUE ? "unlimited" : room());
         return n;
     }
 
@@ -50,6 +72,6 @@ public final class TextureSlots {
     }
 
     public static boolean fitsUpscaled() {
-        return count() >= WITH_UPSCALED;
+        return room() >= WITH_UPSCALED;
     }
 }

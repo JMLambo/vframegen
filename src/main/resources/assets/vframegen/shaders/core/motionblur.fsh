@@ -21,6 +21,8 @@
 // drawn with the GUI, so the GUI test took every darkened pixel for GUI and kept it unwarped (an
 // oval of moving world in the middle of a still frame). The real frame's GUI is drawn without it.
 
+#include <vframegen:depth.glsl>
+
 uniform sampler2D Color;  // the frame to show (world + GUI)
 uniform sampler2D Fixed;  // Src GUI mask (guimask.fsh): r GUI, g GUI or held item
 uniform sampler2D Depth;  // Src depth
@@ -93,7 +95,7 @@ vec3 crosshair(vec3 color, vec2 uv) {
 vec3 entityMotion(vec2 uv, float d, vec3 p) {
     int n = int(BlurEnt.x);
     if (n == 0) return vec3(0.0);
-    if (BlurEnt.y > 0.5 && abs(texture(Terrain, uv).r - d) <= 1.0e-7) return vec3(0.0);
+    if (BlurEnt.y > 0.5 && abs(depthAt(Terrain, uv) - d) <= 1.0e-7) return vec3(0.0);
     for (int i = 0; i < n; i++) {
         if (all(greaterThanEqual(p, Ent[i * 3].xyz)) && all(lessThanEqual(p, Ent[i * 3 + 1].xyz))) {
             return Ent[i * 3 + 2].xyz;
@@ -105,7 +107,7 @@ vec3 entityMotion(vec2 uv, float d, vec3 p) {
 vec3 blurred(vec2 uv, vec3 center) {
     if (Params.x <= 0.0 || fixedPixel(uv)) return center;
 
-    float d = texture(Depth, uv).r;
+    float d = depthAt(Depth, uv);
     vec2 ndc = uv * 2.0 - 1.0;
     vec4 p;
     if (isSky(d)) {

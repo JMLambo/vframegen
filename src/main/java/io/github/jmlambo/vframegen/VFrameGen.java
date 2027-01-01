@@ -38,6 +38,7 @@ public final class VFrameGen implements ClientModInitializer {
             while (capture.consumeClick()) requestCapture(mc);
             while (toggle.consumeClick()) toggle(mc);
             CompatAuto.tick(mc);
+            FrameGenerator.INSTANCE.prepareShaders(mc);
         });
 
         LOGGER.info("VFrameGen loaded (enabled={}, depthMode={}, pacing={})",
