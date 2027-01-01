@@ -15,6 +15,7 @@ import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
@@ -1271,6 +1272,7 @@ public final class FrameGenerator {
         if (!shown.usable() || !held.usable()) { skip("no-history"); return false; }
         if (mc.level == null || shown.level != mc.level || held.level != mc.level) { skip("level"); return false; }
         if (mc.isPaused()) { skip("paused"); return false; }
+        if (ShaderPrep.busy()) { skip("shaders"); return false; }
         if (cfg.disableWhileScreenOpen && mc.gui.screen() != null) { skip("screen"); return false; }
         if (needAcquired && !mc.windowSurface().isAcquired()) { skip("not-acquired"); return false; }
         if (!windowMatches(mc.gameRenderer)) { skip("size"); return false; }
@@ -1283,7 +1285,7 @@ public final class FrameGenerator {
     private boolean mayHold(Minecraft mc, FrameSlot finished) {
         FrameGenConfig cfg = VFrameGen.config();
         if (!finished.usable()) return false;
-        if (mc.isPaused()) return false;
+        if (mc.isPaused() || ShaderPrep.busy()) return false;
         if (cfg.disableWhileScreenOpen && mc.gui.screen() != null) return false;
         return mc.level != null && finished.level == mc.level;
     }
@@ -1384,6 +1386,7 @@ public final class FrameGenerator {
         if (a == null || !a.usable()) { skip("no-history"); return; }
         if (mc.level == null || mc.player == null || mc.level != a.level) { skip("level"); return; }
         if (mc.isPaused()) { skip("paused"); return; }
+        if (ShaderPrep.busy()) { skip("shaders"); return; }
         if (cfg.disableWhileScreenOpen && mc.gui.screen() != null) { skip("screen"); return; }
         GpuSurface surface = mc.windowSurface();
         // The present queue draws into images of its own: only the other ways of presenting need this
@@ -1768,8 +1771,7 @@ public final class FrameGenerator {
             encoder.copyTextureToTexture((k == 0 ? a : b).mask, marked[k], 0, 0, 0, 0, 0, w, h);
             if (labels) {
                 try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen labels", markedView[k], Optional.empty())) {
-                    markPass(pass, LABEL_STEP, a, b, linear, nearest);
-                    pass.draw(3, 1, 3 * k, 0);
+                    if (markPass(pass, LABEL_STEP, a, b, linear, nearest)) pass.draw(3, 1, 3 * k, 0);
                 }
             }
             int parts = !mobsDrawn ? 0 : k == 0 ? mobPartsA : mobPartsB;
@@ -1777,20 +1779,32 @@ public final class FrameGenerator {
             try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen mob mask",
                     markedView[k], Optional.empty(), markDepthView, OptionalDouble.of(0.0))) {
                 if (parts > 0) {
-                    markPass(pass, MARK_STEP, a, b, linear, nearest);
-                    pass.draw(36 * parts, 1, k == 0 ? 0 : 36 * FrameSlot.MAX_PARTS, 0);
+                    if (markPass(pass, MARK_STEP, a, b, linear, nearest)) pass.draw(36 * parts, 1, k == 0 ? 0 : 36 * FrameSlot.MAX_PARTS, 0);
                 }
                 if (bitsDrawn > 0) {
-                    markPass(pass, BIT_MARK_STEP, a, b, linear, nearest);
-                    pass.draw(6 * bitsDrawn, 1, k == 0 ? 0 : 6 * 8192, 0);
+                    if (markPass(pass, BIT_MARK_STEP, a, b, linear, nearest)) pass.draw(6 * bitsDrawn, 1, k == 0 ? 0 : 6 * 8192, 0);
                 }
             }
         }
     }
 
-    private void markPass(RenderPass pass, int step, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
+    /** Some of the shaders for the frame being generated are not ready (ShaderPrep): nothing of it is to be shown or kept. */
+    private boolean unprepared;
+
+    /** Whether that pipeline is ready, and set. False: there is nothing to draw with yet. */
+    private boolean use(RenderPass pass, RenderPipeline pipeline) {
+        CompiledRenderPipeline ready = ShaderPrep.get(pipeline);
+        if (ready == null) {
+            unprepared = true;
+            return false;
+        }
+        pass.setPipeline(ready);
+        return true;
+    }
+
+    private boolean markPass(RenderPass pass, int step, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
         boolean layers = step == BIT_MARK_STEP && layersOf(a, b);
-        pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, layers, false, false, false)));
+        if (!use(pass, pipeline(GpuFormat.RGBA8_UNORM, true, 0, step, false, false, false, false, layers, false, false, false))) return false;
         bindSource(pass, "A", a, a.maskView, false, linear, nearest);
         bindSource(pass, "B", b, b.maskView, false, linear, nearest);
         if (layers) {
@@ -1801,6 +1815,7 @@ public final class FrameGenerator {
         pass.setUniform("FrameGen", ubo);
         for (int m = 0; m < 4; m++) pass.setUniform(PARTS_UNIFORMS[m], partsUbo[m]);
         if (bitStep(step)) pass.setUniform("Bits", bitsBuffer);
+        return true;
     }
 
     /** The search for a generated frame, into target: variant 0 or 1 (reprojectPass), in two draws. */
@@ -1862,7 +1877,21 @@ public final class FrameGenerator {
             boolean flat = (step == 1 || layer) && variant != 2 && flatReady[layer ? 1 : 0] && flatFits(b != null, flowTex, mapLayers, memory, near, drawn, layer && belowReady);
             // (In both of the two draws of the world or in none: they would not match.)
             boolean light = (step == 1 || step == 2) && variant != 2 && lightReady && flatFits(true, flowTex, mapLayers, memoryReady, near, true, false);
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b), near, flat, light)));
+            boolean layers = variant != 2 && layersOf(a, b);
+            RenderPipeline bits = mob && bitsDrawn > 0 ? pipeline(colorFormat, true, variant, edge ? BIT_RING_STEP : BIT_STEP, false, mapLayers, false, false, layers, false, false, false) : null;
+            RenderPipeline fill = layer ? pipeline(colorFormat, b != null, variant, FILL_STEP, flowTex, mapLayers, smooth, memory, layers, near, flat, false) : null;
+            if (!use(pass, pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, layers, near, flat, light))) {
+                // (Asked for now as well: then they all get ready at the same time.)
+                if (bits != null) ShaderPrep.get(bits);
+                if (fill != null) ShaderPrep.get(fill);
+                return;
+            }
+            // The render scale can change by itself: what that needs is ready before it does.
+            if (variant != 2 && !unprepared && VFrameGen.config().dynamicRenderScale) {
+                ShaderPrep.inCase(pipeline(colorFormat, b != null, 1 - variant, step, flowTex, mapLayers, smooth, memory, layers, near, flat, light));
+                if (bits != null) ShaderPrep.inCase(pipeline(colorFormat, true, 1 - variant, edge ? BIT_RING_STEP : BIT_STEP, false, mapLayers, false, false, layers, false, false, false));
+                if (fill != null) ShaderPrep.inCase(pipeline(colorFormat, b != null, 1 - variant, FILL_STEP, flowTex, mapLayers, smooth, memory, layers, near, flat, false));
+            }
             if (light) pass.setUniform("Light", lightView[1], linear);
             if (flat) pass.setUniform("Map", flatMapView[layer ? 1 : 0], nearest);
             if (memory) pass.setUniform("Memory", layer ? pictureView[memoryAt] : memoryView[memoryAt], linear);
@@ -1889,8 +1918,7 @@ public final class FrameGenerator {
                 // The boxes of the parts in a, then those in b (mobparts.vsh).
                 if (mobPartsA > 0) pass.draw(36 * mobPartsA, 1, 0, 0);
                 if (mobPartsB > 0) pass.draw(36 * mobPartsB, 1, 36 * FrameSlot.MAX_PARTS, 0);
-                if (bitsDrawn > 0) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, true, variant, edge ? BIT_RING_STEP : BIT_STEP, false, mapLayers, false, false, variant != 2 && layersOf(a, b), false, false, false)));
+                if (bits != null && use(pass, bits)) {
                     pass.setUniform("Bits", bitsBuffer);
                     if (variant != 2 && layersOf(a, b)) {
                         // (As in markPass.)
@@ -1905,8 +1933,7 @@ public final class FrameGenerator {
             if (layer) {
                 // What is hidden in every real frame (with flat pieces: all that is not on one): only the pixels the first
                 // draw left. The same textures.
-                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, FILL_STEP, flowTex, mapLayers, smooth, memory, variant != 2 && layersOf(a, b), near, flat, false)));
-                pass.draw(3, 1, 0, 0);
+                if (use(pass, fill)) pass.draw(3, 1, 0, 0);
             }
         }
     }
@@ -2131,7 +2158,7 @@ public final class FrameGenerator {
         if (room != Integer.MAX_VALUE && slots > Math.min(room, 16)) return;
         FrameSlot shown = b != null && generatedAt >= 0.5f ? b : a; // (the item is that frame's)
         try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen held item's edge", target, Optional.empty())) {
-            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(colorFormat, b != null, variant, HELD_STEP, false, false, true, false, layersOf(a, b), false, false, false)));
+            if (!use(pass, pipeline(colorFormat, b != null, variant, HELD_STEP, false, false, true, false, layersOf(a, b), false, false, false))) return;
             pass.setUniform("HeldTiles", shown.flatTilesView[0], nearest);
             pass.setUniform("HeldDepth", shown.depthView, nearest);
             bindSource(pass, "A", a, a.maskView, false, linear, nearest);
@@ -2178,7 +2205,7 @@ public final class FrameGenerator {
                         .build();
             }
             try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen light change", lightView[0], Optional.empty())) {
-                pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline(GpuFormat.RGBA16_FLOAT, true, 0, LIGHT_STEP, false, false, true, false, layersOf(a, b), false, true, false)));
+                if (!use(pass, pipeline(GpuFormat.RGBA16_FLOAT, true, 0, LIGHT_STEP, false, false, true, false, layersOf(a, b), false, true, false))) return true;
                 pass.setUniform("Map", flatMapView[0], nearest);
                 bindSource(pass, "A", a, a.maskView, false, linear, nearest);
                 bindSource(pass, "B", b, b.maskView, false, linear, nearest);
@@ -2590,6 +2617,14 @@ public final class FrameGenerator {
             searchPasses(encoder, outView, 0, a, b, linear, nearest);
         }
         if (timer != null) encoder.writeTimestamp(timer, 1);
+        if (unprepared) {
+            // The real frame once more in its place. (Until all is ready there are only real frames: canInterpolate.)
+            unprepared = false;
+            markedA = markedB = -1;
+            lightFromNs = lightToNs = 0;
+            genSrc = null;
+            encoder.copyTextureToTexture(a.finalImage, outTex, 0, 0, 0, 0, 0, width, height);
+        }
         return encoder;
     }
 
@@ -4893,7 +4928,7 @@ public final class FrameGenerator {
         if (outTex != null) outTex.close();
         GpuDevice device = RenderSystem.getDevice();
         outTex = device.createTexture("VFrameGen output",
-                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC,
+                GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_COPY_DST,
                 color, w, h, 1, 1);
         outView = device.createTextureView(outTex);
         if (blurView != null) blurView.close();
