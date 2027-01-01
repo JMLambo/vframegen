@@ -173,6 +173,7 @@ layout(location = 0) out vec4 fragColor;
 const int R_GUI = 1, R_HAND = 2, R_LOCKED = 3, R_HIT = 4, R_FILL = 5, R_PAST_HAND = 6, R_ROTATION = 7, R_OFFSCREEN = 8;
 
 const int R_FLOW = 9, R_MEMORY = 10;
+const float RIM_SKY = 9.0, RIM = 4.0; // how far a blurred rim reaches in front of the sky and of anything else, in pixels of 1080 down the screen
 const float HALO = 12.0; // the same in mobparts.vsh
 
 struct Warp {
@@ -1987,6 +1988,134 @@ bool memoryAt(vec2 uvDst, out vec3 color) {
     return false;
 #endif
 }
+#endif
+
+#if defined(INTERPOLATE) && defined(SMOOTHEDGES)
+// What a shader pack blurs (depth of field, with its coloured fringe) lies past the edge of a block close by as a soft rim, in
+// pixels of what is behind it. It goes where the block goes: left with the background, it came off the block in pieces.
+float rimDepth(vec2 at, bool fromB) {
+    return fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
+}
+
+float rimNear(float d) {
+    return isSky(d) ? 0.0 : nearness(d);
+}
+
+// From how near a block counts: farther off it hardly moves against what is behind it.
+float rimLeast(float mine) {
+    return max(1.3 * mine + 1.0e-4, 0.02);
+}
+
+// Whether there can be any within reach of at: an edge of one takes in a corner around it.
+bool rimAround(bool fromB, vec2 at, float mine, float reach) {
+    vec2 off = reach / vec2(textureSize(DepthA, 0));
+    for (int k = 0; k < 4; k++) {
+        vec2 to = clamp(at + vec2((k & 1) == 0 ? -off.x : off.x, k < 2 ? -off.y : off.y), 0.0, 1.0);
+        if (rimNear(rimDepth(to, fromB)) > rimLeast(mine)) return true;
+    }
+    return false;
+}
+
+float rimReach(float d) {
+    return (isSky(d) ? RIM_SKY : RIM) / 1080.0 * float(textureSize(DepthA, 0).y);
+}
+
+#ifndef FIRST
+vec3 rimBy(bool fromB, vec2 uvDst) {
+#ifdef NEARTILES
+    return texelFetch(Near, ivec2(vec2((min(uvDst.x, 0.99999) + (fromB ? 1.0 : 0.0)) * 0.5, uvDst.y) * vec2(textureSize(Near, 0))), 0).xyz;
+#else
+    return vec3(0.0);
+#endif
+}
+
+// The nearest spot of something much nearer than mine within reach of at.
+bool rimEdge(bool fromB, vec2 at, float mine, float reach, out vec2 edge) {
+    edge = at;
+    if (!rimAround(fromB, at, mine, reach)) return false;
+    vec2 px = 1.0 / vec2(textureSize(DepthA, 0));
+    for (int k = 0; k < 24; k++) {
+        float turn = 0.7854 * float(k & 7) + 0.3927 * float((k >> 3) & 1);
+        edge = at + vec2(cos(turn), sin(turn)) * reach * (0.2 + 0.4 * float(k >> 3)) * px;
+        if (!offscreen(edge) && rimNear(rimDepth(edge, fromB)) > rimLeast(mine)) return true;
+    }
+    return false;
+}
+
+// Where a spot of one real frame is in the other one.
+bool rimOther(bool fromB, vec2 at, float d, out vec2 to) {
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    if (p.w < 0.0) p = -p;
+    vec4 clip = (fromB ? BToA : AToB) * (isSky(d) ? vec4(p.xyz, 0.0) : p);
+    to = clip.xy / max(clip.w, 1.0e-9) * 0.5 + 0.5;
+    return clip.w > 1.0e-9 && !offscreen(to);
+}
+
+// The same spot of the background in the other frame, if that has it with nothing close by next to it: without any rim, then.
+bool rimless(bool fromB, vec2 at, float reach, out vec3 color) {
+    vec2 to, edge;
+    float d = rimDepth(at, fromB), mine = rimNear(d);
+    color = vec3(0.0);
+    if (!rimOther(fromB, at, d, to)) return false;
+    float there = rimNear(rimDepth(to, !fromB));
+    if (abs(there - mine) > 0.15 * mine) return false;
+    if (rimEdge(!fromB, to, mine, reach, edge)) return false;
+    if (fromB ? nearLocked(MaskA, to, AFlags) || texture(MaskA, to).b > 0.5 : nearLocked(MaskB, to, BFlags) || texture(MaskB, to).b > 0.5) return false;
+    color = plainWorld(!fromB, to);
+    return true;
+}
+
+// Where this pixel was in a real frame, had it moved as a spot there did.
+bool rimWith(bool fromB, vec2 uvDst, vec2 spot, out vec2 with) {
+    float d = rimDepth(spot, fromB);
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(spot * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    vec4 clip = (fromB ? BDstViewProj : ADstViewProj) * vec4(p.xyz / p.w, 1.0);
+    with = uvDst + spot - (clip.xy / max(clip.w, 1.0e-4) * 0.5 + 0.5);
+    return !isSky(d) && clip.w > 1.0e-4 && !offscreen(with);
+}
+
+// What the rim of a block that is next to this pixel now adds to it. with: about where the pixel was, had it moved as that block.
+bool rimHere(bool fromB, vec2 uvDst, vec2 with, float mine, float reach, out vec3 add) {
+    vec2 edge;
+    vec3 bare;
+    add = vec3(0.0);
+    if (offscreen(with) || !rimEdge(fromB, with, mine, reach, edge) || !rimWith(fromB, uvDst, edge, with)) return false;
+    if (rimNear(rimDepth(with, fromB)) > 1.3 * mine + 1.0e-4 || !rimEdge(fromB, with, mine, reach, edge) || !rimless(fromB, with, reach, bare)) return false;
+    add = plainWorld(fromB, with) - bare;
+    return true;
+}
+
+// Puts that right for a pixel of the background, found at uv in one of the two frames.
+vec3 rimMoved(bool fromB, vec2 uvDst, vec2 uv, vec3 c) {
+    float own = rimDepth(uv, fromB), mine = rimNear(own), reach = rimReach(own);
+    vec2 edge, with = uv;
+    vec3 add = vec3(0.0);
+    bool beside = rimEdge(fromB, uv, mine, reach, edge), based = beside && rimless(fromB, uv, reach, add);
+    if (based) c = moveDarkening(add, uv, uvDst);
+    bool seen = beside && rimWith(fromB, uvDst, edge, with);
+    if (beside && !based) {
+        // (Only this frame has the spot, or both have a rim there: all of it goes along with the block.)
+        if (seen && abs(rimNear(rimDepth(with, fromB)) - mine) <= 0.15 * mine + 1.0e-5) c = moveDarkening(plainWorld(fromB, with), with, uvDst);
+        return c;
+    }
+    // (In one of the two frames the block hides that piece of background: then it is the other's to say.)
+    for (int k = 0; k < 2; k++) {
+        bool useB = (k == 0) == fromB;
+        if (k == 1) seen = false;
+        if (!seen) {
+            vec3 by = rimBy(useB, uvDst);
+            seen = by.z > 0.1;
+            with = uvDst + by.xy;
+        }
+        if (!seen) {
+            vec2 to = uv;
+            seen = (k == 0 || rimOther(fromB, uv, own, to)) && rimEdge(useB, to, mine, 2.0 * reach, edge) && rimWith(useB, uvDst, edge, with);
+        }
+        if (seen && rimHere(useB, uvDst, with, mine, reach, add)) return colourClamp(c + add);
+    }
+    return c;
+}
+#endif
 #endif
 
 #ifdef SMOOTHEDGES
@@ -4770,6 +4899,8 @@ void main() {
         float d = useB ? depthAt(DepthB, clamp(p.uv, 0.0, 1.0)) : depthAt(DepthA, clamp(p.uv, 0.0, 1.0));
         float found = isSky(d) ? 0.0 : nearness(d);
         ask = there > 2.0 * found || (found == 0.0 && skyBeside(p.uv, useB)) || passesNear(uvDst, useB, found);
+        // (The soft rim of a block close by: rimMoved.)
+        if (!ask && !p.part) ask = rimAround(useB, clamp(p.uv, 0.0, 1.0), found, 1.5 * rimReach(d));
     }
     if (e > 0.0 || ask) {
 #ifdef MOBS
@@ -4967,7 +5098,10 @@ void main() {
                 shown = !isSky(d) && nearness(d) > 1.5 * found;
                 if (shown) color = moveDarkening(fromB ? sceneColor(WorldB, NoHandB, MaskB, at, BFlags) : sceneColor(WorldA, NoHandA, MaskA, at, AFlags), at, uvDst);
             }
+            nearer = shown;
         }
+        if (!nearer && !p.rim && (pClean ? e <= 0.0 && !p.entity : e > 0.0 && have && !missing && o.hit && !o.tainted && !o.entity && !offscreen(o.uv)))
+            color = rimMoved(pClean ? useB : !useB, uvDst, clamp(pClean ? p.uv : o.uv, 0.0, 1.0), color);
 #endif
 #endif
     }
