@@ -251,8 +251,13 @@ bool inItemBox(vec3 p, bool fromB, bool things) {
 // Set by entityMotion: the point is in the box of a mob known to stand still, and on nothing that moves.
 bool atRest = false;
 
+// Set by a search for the spot it looks at: the held item is there, which is no mob. (Its depth is not the scenery's either, and
+// it takes up so much of the screen that asking all mobs about it took longer than everything else here.)
+bool onHeld = false;
+
 vec3 entityMotion(vec3 p, bool fromB, float k) {
     onPart = atRest = false;
+    if (onHeld) return vec3(0.0);
     int n = int(fromB ? EntCount.y : EntCount.x);
     int body = -1, whole = -1, best = -1;
     bool resting = false;
@@ -443,6 +448,9 @@ float terrainDepth(vec2 uv, bool fromB) {
     return depthAt(TerrainA, uv);
 }
 
+#endif
+
+#if defined(MOBS) || defined(DRAWN)
 // Which part of a mob drew a source pixel, as MOBMARKS found it: counted from 1, around at 120. 0: none.
 int partAt(vec2 uv, bool fromB) {
     // (The mask can have more pixels than the depth it was made from: the one in the middle of this depth's.)
@@ -458,6 +466,9 @@ int partAt(vec2 uv, bool fromB) {
     return n == 255 ? 0 : n > 128 ? n - 128 : n;
 }
 
+#endif
+
+#ifdef MOBS
 bool mobAt(vec2 uv, bool fromB) {
     // (Marks are 1 to 120, and 129 to 248 on the held item: 0 and 255 are the mask's own.)
 #ifdef INTERPOLATE
@@ -492,6 +503,12 @@ bool bitAt(vec2 uv, bool fromB) {
 #endif
 
 // Held item, from the mask built once per real frame (lockmask.fsh).
+// Whether the held item itself is at that spot of a source.
+bool heldAt(sampler2D mask, vec2 uv, vec4 flags) {
+    vec4 m = texture(mask, uv);
+    return (flags.x > 0.5 && m.r > 0.5) || (flags.y > 0.5 && m.a > 0.5);
+}
+
 bool nearLocked(sampler2D mask, vec2 uv, vec4 flags) {
     return flags.y > 0.5 && texture(mask, uv).g > 0.5;
 }
@@ -1261,7 +1278,9 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 bool drawn = drawnByEntity(uvc, d, fromB);
 #endif
                 bool sky = isSky(d);
+                onHeld = drawn && heldAt(mask, uvc, flags);
                 vec3 spot = sky ? vec3(uvDst + (uvc - skyUv), 1.0) : landingSpot(depthTex, uvc, d, drawn, invViewProj, dstViewProj, fromB);
+                onHeld = false;
                 if (spot.z < 0.5) break; // behind the output camera: this chain can't go on
                 vec2 landed = spot.xy;
                 float errPx = length((landed - uvDst) * screen);
@@ -2967,6 +2986,24 @@ vec3 loosePicture(bool fromB, vec2 uv) {
     return texelFetch(WorldA, clamp(ivec2(uv * vec2(textureSize(WorldA, 0))), ivec2(0), textureSize(WorldA, 0) - 1), 0).rgb;
 }
 
+#ifdef DRAWN
+// The motion of the mob part that drew a source pixel, by the mark it has: no walk through all mobs (entityMotion). False: none.
+bool markedMotion(vec2 uv, vec3 pos, bool fromB, out vec3 motion) {
+    motion = vec3(0.0);
+    int mark = partAt(uv, fromB);
+    if (mark < 1 || mark > 120) return false;
+    vec4 p = vec4(pos, 1.0);
+    // (The numbers start again at 120: the one of them that the point is on.)
+    for (int k = mark - 1; k < 256; k += 120) {
+        vec3 q = vec3(dot(partRow(fromB, k, 0), p), dot(partRow(fromB, k, 1), p), dot(partRow(fromB, k, 2), p));
+        if (max(max(abs(q.x), abs(q.y)), abs(q.z)) > 1.02) continue;
+        motion = vec3(dot(partRow(fromB, k, 3), p), dot(partRow(fromB, k, 4), p), dot(partRow(fromB, k, 5), p)) - pos;
+        return true;
+    }
+    return false;
+}
+#endif
+
 float blockFar = 1.0e9; // set by layerAt: how far away the block it found is in the output
 
 #ifdef DRAWN
@@ -3074,8 +3111,18 @@ vec4 layerAt(vec2 uvDst, sampler2D layer, sampler2D depthTex, sampler2D mask, ma
                 // A mob in front of the blocks hides them where it is in the output. (The blocks themselves are in
                 // no mob, only sometimes in the padded box around one.)
                 block = texelFetch(layer, clamp(ivec2(uvc * vec2(size)), ivec2(0), size - 1), 0).a > 0.0;
-                if (!block && drawnByEntity(uvc, d, fromB)) {
-                    vec3 motion = entityMotion(pos, fromB, 1.0);
+                #ifdef KNOWNBITS
+                // (A marked particle is never taken as it is, below: no need to look for the mob it could be on.)
+                if (!block && !heldAt(mask, uvc, flags) && !bitAt(uvc, fromB) && drawnByEntity(uvc, d, fromB)) {
+#else
+                if (!block && !heldAt(mask, uvc, flags) && drawnByEntity(uvc, d, fromB)) {
+#endif
+                    vec3 motion;
+#ifdef DRAWN
+                    if (markedMotion(uvc, pos, fromB, motion)) onPart = true;
+                    else
+#endif
+                    motion = entityMotion(pos, fromB, 1.0);
                     pos += motion;
                     // In no mob's box: a particle.
                     loose = !onPart && !atRest && motion == vec3(0.0) && (fromB ? EntCount.w : EntCount.z) > 0.5;
@@ -3447,7 +3494,19 @@ bool pictureBetween(vec2 uvDst, vec2 spot[2], out vec3 color) {
     // On this side: up to the item, if that comes first.
     float room = far;
     bool inner = layerClean(gone, border);
-    for (int i = 0; i < 6 && inner && !layerClean(gone, border - way * room * 1.1); i++) room *= 0.7;
+    if (inner && !layerClean(gone, border - way * room * 1.1)) {
+        // (Back and forth in what there is, to the pixel: shortened in steps, one row took from far off the next: stripes.)
+        float low = 0.0, high = room * 1.1;
+        for (float d = 2.0; d < high; d *= 1.4) {
+            if (!layerClean(gone, border - way * d)) high = d; else low = d;
+        }
+        for (int i = 0; i < 6; i++) {
+            float mid = 0.5 * (low + high);
+            if (layerClean(gone, border - way * mid)) low = mid; else high = mid;
+        }
+        low = max(low - 1.0, 1.0);
+        room = low - abs(mod(far, 2.0 * low) - low);
+    }
     if (inner) color = moveDarkening(pictureAt(gone, border - way * room), border - way * room, uvDst);
     // On the other: from where the item ends there.
     float clear = 0.0, hidden = 0.0;
@@ -3462,7 +3521,15 @@ bool pictureBetween(vec2 uvDst, vec2 spot[2], out vec3 color) {
     }
     clear += 1.0;
     room = clear;
-    for (int i = 0; i < 6 && (offscreen(under + way * (clear + room)) || !layerClean(!gone, under + way * (clear + room))); i++) room *= 0.6;
+    if (offscreen(under + way * (clear + room)) || !layerClean(!gone, under + way * (clear + room))) {
+        float low = 0.0, high = room;
+        for (int i = 0; i < 8; i++) {
+            float mid = 0.5 * (low + high);
+            vec2 at = under + way * (clear + mid);
+            if (!offscreen(at) && layerClean(!gone, at)) low = mid; else high = mid;
+        }
+        room = low;
+    }
     vec2 to = under + way * (clear + room);
     if (offscreen(to)) return inner;
     vec3 outer = moveDarkening(pictureAt(!gone, to), to, uvDst);
@@ -3550,7 +3617,8 @@ float sameHere(out vec3 shown) {
         // (The item's smear in the picture is right where it is.)
         vec4 a = textureLod(MaskA, to, 0.0), b = textureLod(MaskB, to, 0.0);
         bool held = offscreen(to) || max(a.r, b.r) > 0.5 || max(a.g, b.g) > 0.5 || max(a.a, b.a) > 0.5;
-        if (held || blockAt(false, to).a <= 0.0 || blockAt(true, to).a <= 0.0) {
+        // (Not a mob or a particle: those are somewhere else by now.)
+        if (held || (blockAt(false, to).a <= 0.0 && looseAt(false, to)) || (blockAt(true, to).a <= 0.0 && looseAt(true, to))) {
             if (k == 0) return 0.0;
             continue;
         }
@@ -3559,7 +3627,7 @@ float sameHere(out vec3 shown) {
         off += unlike(one, two);
         n += 1.0;
     }
-    return n < 4.0 ? 0.0 : 1.0 - smoothstep(0.04, 0.1, off / n);
+    return n < 4.0 ? 0.0 : 1.0 - smoothstep(0.1, 0.2, off / n);
 }
 #endif
 
@@ -3866,6 +3934,19 @@ void main() {
             if (spot[k].x < -8.0) {
                 vec3 turned = projectDirection(texCoord, k == 1 ? BViewProjRot : AViewProjRot);
                 spot[k] = turned.z > 0.5 ? turned.xy : texCoord;
+            }
+        }
+        // Right beside the held item, and behind it in both: the frame that the item is from shows what is beside it there, in place.
+        // (The average of what is around was a pale outline of the item in front of something dark.)
+        if (!offscreen(spot[0]) && !offscreen(spot[1]) && !layerClean(false, spot[0]) && !layerClean(true, spot[1])
+                && !layerClean(useB, texCoord) && !(useB ? heldAt(MaskB, texCoord, BFlags) : heldAt(MaskA, texCoord, AFlags))) {
+            bool particle = false; // (that has moved on)
+#ifdef KNOWNBITS
+            particle = bitAt(texCoord, useB);
+#endif
+            if (!particle) {
+                fragColor = vec4(pictureAt(useB, texCoord) * dim, 1.0);
+                return;
             }
         }
         vec3 between;
