@@ -56,6 +56,7 @@ layout(std140) uniform FrameGen {
     // lower left corner and size (output pixels, y up); empty without one.
     vec4 LayerA;
     vec4 LayerB;
+    vec4 DepthScale; // xy: size of every depth texture here (pixels), less 0.002 (depth.glsl)
 };
 
 const float SQUARE = 64.0, REACH = 32.0;

@@ -7,6 +7,8 @@
 // r: brightness in B, g: in A. b, a: squared distance from the middle of the screen in B and in A (uv units).
 // r = -1: no such pair (off A's screen, or the held item).
 
+#include <vframegen:depth.glsl>
+
 uniform sampler2D WorldA;
 uniform sampler2D WorldB;
 uniform sampler2D DepthB;
@@ -37,7 +39,7 @@ void main() {
     vec2 uv = texCoord;
     fragColor = vec4(-1.0, 0.0, 0.0, 0.0);
     if (marked(MaskB, uv)) return;
-    float d = textureLod(DepthB, uv, 0.0).r;
+    float d = depthAt(DepthB, uv);
     // The sky as something very far away, so that it has a place too.
     d = Params.x > 0.5 ? max(d, 1.0e-5) : min(d, 1.0 - 1.0e-5);
     vec4 p = BInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
