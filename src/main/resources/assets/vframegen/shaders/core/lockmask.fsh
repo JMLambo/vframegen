@@ -12,6 +12,8 @@
 // a: the held item itself: what a generated frame keeps still (b keeps the rest clean, so
 //    it need not freeze the 3 px of g). Without a shader pack, a = g.
 
+#include <vframegen:depth.glsl>
+
 uniform sampler2D Depth;
 uniform sampler2D HandDepth;
 uniform sampler2D Terrain;    // depth before entities were drawn
@@ -46,7 +48,7 @@ bool nearDepth(float d) {
 }
 
 bool nearAt(vec2 uv) {
-    return nearDepth(Params2.y > 0.5 ? texture(HandDepth, uv).r : texture(Depth, uv).r);
+    return nearDepth(Params2.y > 0.5 ? depthAt(HandDepth, uv) : depthAt(Depth, uv));
 }
 
 // Whether the view ray, carried on past pos, meets the body itself (a narrower box than OwnLo/Hi,
@@ -74,8 +76,8 @@ bool itemWithin(vec2 uv, float r) {
 // depth taken just before the held item: First-person Model draws the body after the depth that
 // Depth holds (from before translucents).
 bool ownAt(vec2 uv) {
-    float d = texture(FullDepth, uv).r;
-    if (isSky(d) || abs(texture(Terrain, uv).r - d) <= 1.0e-7) return false;
+    float d = depthAt(FullDepth, uv);
+    if (isSky(d) || abs(depthAt(Terrain, uv) - d) <= 1.0e-7) return false;
     float ndcZ = OwnLo.w > 0.5 ? d : d * 2.0 - 1.0;
     vec4 p = InvViewProj * vec4(uv * 2.0 - 1.0, ndcZ, 1.0);
     if (abs(p.w) < 1.0e-12) return false;
@@ -141,7 +143,7 @@ void main() {
     vec4 near = OwnExtra.z > 0.0 ? texelFetch(Tiles, ivec2(gl_FragCoord.xy / OwnExtra.z), 0) : vec4(1.0);
     bool itemNear = Flags.y > 0.5 && near.r > 0.5, ownNear = Flags.w > 0.5 && near.g > 0.5;
     float hand = 0.0;
-    if (Flags.x > 0.5 && !isSky(texture(HandDepth, uv).r)) hand = 1.0;
+    if (Flags.x > 0.5 && !isSky(depthAt(HandDepth, uv))) hand = 1.0;
     float locked = 0.0;
     if (itemNear || ownNear) {
         // Every texel within 3 px (a disc), so a thin item edge leaves no gaps.

@@ -10,6 +10,8 @@
 //
 // rgb: the world. a: its depth as a nearness (0: sky, bigger: nearer), -1: nothing remembered.
 
+#include <vframegen:depth.glsl>
+
 uniform sampler2D World;
 uniform sampler2D Depth;
 uniform sampler2D Mask;    // lockmask.fsh
@@ -134,8 +136,8 @@ vec4 remembered(vec2 uvDst) {
 void main() {
     vec2 uv = texCoord;
     vec4 m = textureLod(Mask, uv, 0.0);
-    float d = textureLod(Depth, uv, 0.0).r;
-    bool entity = Params2.y > 0.5 && abs(textureLod(Terrain, uv, 0.0).r - d) > 1.0e-7;
+    float d = depthAt(Depth, uv);
+    bool entity = Params2.y > 0.5 && abs(depthAt(Terrain, uv) - d) > 1.0e-7;
     if (!entity && max(max(m.r, m.g), max(m.b, m.a)) <= 0.5) {
         fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
     } else {
