@@ -87,7 +87,7 @@ public final class FrameGenerator {
      */
     private static final float PACK_REACH = 0.015f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
-    private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 2 * 16;
+    private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 3 * 16;
 
     /** What vanilla's blit + present show at the end of this loop. */
     public enum Present { VANILLA, HELD }
@@ -1983,6 +1983,8 @@ public final class FrameGenerator {
             putMinimap(ub, bb);
             putMapLayer(ub, a);
             putMapLayer(ub, bb);
+            // Both sources and all their depth textures are made in one size (FrameSlot.create).
+            ub.putVec4(a.depth.getWidth(0), a.depth.getHeight(0), 0f, 0f);
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
             // The parts (only the ones in use carry meaning; the rest are never read).
