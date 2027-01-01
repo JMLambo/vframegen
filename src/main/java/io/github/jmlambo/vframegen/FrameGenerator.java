@@ -1284,10 +1284,11 @@ public final class FrameGenerator {
     /** May the frame that just finished be held back (instead of shown at once)? */
     private boolean mayHold(Minecraft mc, FrameSlot finished) {
         FrameGenConfig cfg = VFrameGen.config();
-        if (!finished.usable()) return false;
-        if (mc.isPaused() || ShaderPrep.busy()) return false;
-        if (cfg.disableWhileScreenOpen && mc.gui.screen() != null) return false;
-        return mc.level != null && finished.level == mc.level;
+        // (ShaderPrep.busy: every time, it starts what was asked for.)
+        String why = ShaderPrep.busy() ? "shaders" : !finished.usable() ? "no-history" : mc.isPaused() ? "paused"
+                : cfg.disableWhileScreenOpen && mc.gui.screen() != null ? "screen" : mc.level == null || finished.level != mc.level ? "level" : null;
+        if (why != null) skip(why);
+        return why == null;
     }
 
     /** Close enough in time and camera to generate frames between. */
@@ -1791,9 +1792,51 @@ public final class FrameGenerator {
     /** Some of the shaders for the frame being generated are not ready (ShaderPrep): nothing of it is to be shown or kept. */
     private boolean unprepared;
 
+    // What a generated frame can do without, each with shaders of its own. Which of them come together changes all the time
+    // (a mob, a particle or water comes into view), and a mix that was not there before takes seconds to compile, up to a
+    // minute. No frames were generated for that long. Now they go on with the best mix that is ready, and for that a frame
+    // with none of these (0) is made ready before anything else.
+    private static final int MIX_MOBS = 1, MIX_PARTICLES = 2, MIX_MEMORY = 4, MIX_NEAR = 8, MIX_FLAT = 16, MIX_LIGHT = 32,
+            MIX_BELOW = 64, MIX_FLOW = 128,
+            MIX_ALL = 511; // (one more than all of them together: to try whatever there is)
+    /** What the frame being generated may use. */
+    private int mix = MIX_ALL;
+    /** What the last frame that was not held back would have used, and the mixes that are ready, by what else the shaders depend on. */
+    private int mixWanted;
+    private final java.util.Map<String, java.util.Set<Integer>> mixesReady = new java.util.HashMap<>();
+    /** A mix was not ready after all: none but the plainest until the wait is over. */
+    private boolean mixPlainest;
+    /** How often this frame was begun again with another mix. */
+    private int mixTries;
+
+    private boolean may(int what) {
+        return (mix & what) != 0;
+    }
+
+    private int mixFor(String kind) {
+        if (!ShaderPrep.ON) return MIX_ALL;
+        java.util.Set<Integer> ready = mixesReady.get(kind);
+        if (ready == null || !ready.contains(0) || mixTries > 1) return 0;
+        if (!ShaderPrep.waiting()) {
+            mixPlainest = false;
+            return MIX_ALL;
+        }
+        int best = 0;
+        if (!mixPlainest) {
+            for (int one : ready) if ((one & ~mixWanted) == 0 && Integer.bitCount(one) > Integer.bitCount(best)) best = one;
+        }
+        return best;
+    }
+
+    private int mixUsed() {
+        return (mobsDrawn ? MIX_MOBS : 0) | (bitsDrawn > 0 ? MIX_PARTICLES : 0) | (memoryReady ? MIX_MEMORY : 0) | (nearReady ? MIX_NEAR : 0)
+                | (flatReady[0] ? MIX_FLAT : 0) | (lightReady ? MIX_LIGHT : 0) | (belowReady ? MIX_BELOW : 0) | (flow != null ? MIX_FLOW : 0);
+    }
+
     /** Whether that pipeline is ready, and set. False: there is nothing to draw with yet. */
     private boolean use(RenderPass pass, RenderPipeline pipeline) {
-        CompiledRenderPipeline ready = ShaderPrep.get(pipeline);
+        // (A mix that stands in for another is only used if all of it is ready.)
+        CompiledRenderPipeline ready = mix == 0 || mix == MIX_ALL ? ShaderPrep.get(pipeline) : ShaderPrep.peek(pipeline);
         if (ready == null) {
             unprepared = true;
             return false;
@@ -1835,15 +1878,15 @@ public final class FrameGenerator {
         }
         // Moving mobs first: the world, built without them, is then only worked out where none is in front of it.
         markSources(encoder, a, b, linear, nearest);
-        nearReady = markNear(encoder, a, b, nearest);
-        flatReady[0] = moveFlat(encoder, 0, w, h, a, b, nearest);
-        lightReady = flatReady[0] && b != null && measureLight(encoder, a, b, linear, nearest);
-        flatReady[1] = layersOf(a, b) && !debugView && moveFlat(encoder, 1, w, h, a, b, nearest);
+        nearReady = may(MIX_NEAR) && markNear(encoder, a, b, nearest);
+        flatReady[0] = may(MIX_FLAT) && moveFlat(encoder, 0, w, h, a, b, nearest);
+        lightReady = may(MIX_LIGHT) && flatReady[0] && b != null && measureLight(encoder, a, b, linear, nearest);
+        flatReady[1] = may(MIX_FLAT) && layersOf(a, b) && !debugView && moveFlat(encoder, 1, w, h, a, b, nearest);
         if (mobsDrawn) reprojectPass(encoder, target, variant, MOB_STEP, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 1, a, b, linear, nearest);
         reprojectPass(encoder, target, variant, 2, a, b, linear, nearest);
         // Translucent blocks, over the world behind them.
-        belowReady = layersOf(a, b) && !debugView && belowFits(b != null, mapLayersFit(variant, a, b, false));
+        belowReady = may(MIX_BELOW) && layersOf(a, b) && !debugView && belowFits(b != null, mapLayersFit(variant, a, b, false));
         if (belowReady) {
             if (belowTex == null) {
                 GpuDevice device = RenderSystem.getDevice();
@@ -1882,12 +1925,18 @@ public final class FrameGenerator {
             RenderPipeline fill = layer ? pipeline(colorFormat, b != null, variant, FILL_STEP, flowTex, mapLayers, smooth, memory, layers, near, flat, false) : null;
             if (!use(pass, pipeline(colorFormat, b != null, variant, step, flowTex, mapLayers, smooth, memory, layers, near, flat, light))) {
                 // (Asked for now as well: then they all get ready at the same time.)
+                if (mix != 0 && mix != MIX_ALL) return;
                 if (bits != null) ShaderPrep.get(bits);
                 if (fill != null) ShaderPrep.get(fill);
                 return;
             }
             // The render scale can change by itself: what that needs is ready before it does.
-            if (variant != 2 && !unprepared && VFrameGen.config().dynamicRenderScale) {
+            if (variant != 2 && !unprepared && mix == 0 && VFrameGen.config().dynamicRenderScale) {
+                // (The plainest at once, before the big ones: it takes the scale down in the first seconds most of all.)
+                ShaderPrep.ahead(pipeline(colorFormat, b != null, 1 - variant, step, false, mapLayers, smooth, false, layers, false, false, false));
+                if (fill != null) ShaderPrep.ahead(pipeline(colorFormat, b != null, 1 - variant, FILL_STEP, false, mapLayers, smooth, false, layers, false, false, false));
+                if (variant == 0 && step == 1) ShaderPrep.ahead(pipeline(colorFormat, b != null, 2, 0, false, mapLayersFit(2, a, b, false), false, false, false, false, false, false));
+            } else if (variant != 2 && !unprepared && VFrameGen.config().dynamicRenderScale) {
                 ShaderPrep.inCase(pipeline(colorFormat, b != null, 1 - variant, step, flowTex, mapLayers, smooth, memory, layers, near, flat, light));
                 if (bits != null) ShaderPrep.inCase(pipeline(colorFormat, true, 1 - variant, edge ? BIT_RING_STEP : BIT_STEP, false, mapLayers, false, false, layers, false, false, false));
                 if (fill != null) ShaderPrep.inCase(pipeline(colorFormat, b != null, 1 - variant, FILL_STEP, flowTex, mapLayers, smooth, memory, layers, near, flat, false));
@@ -2531,6 +2580,10 @@ public final class FrameGenerator {
         genPos.set(dstPos);
         boolean lowRes = generateAtRenderScale(b != null);
 
+        String mixKind = colorFormat.name() + (b != null) + lowRes + layersOf(a, b);
+        mix = mixFor(mixKind);
+        ShaderPrep.basic = mix == 0;
+
         GpuQueryPool timer = startGpuTimer(device, encoder);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -2562,14 +2615,14 @@ public final class FrameGenerator {
             putEntities(ub, b != null ? b : a, b != null ? a : null, 1f - t, dstViewProjRot, dstPos);
             mobPartsB = partsUsed;
             // (Either will do: a lone mob that was off the screen in one of the two is only in the other.)
-            bitsDrawn = parts && MOBS && useDepth && a.hasTerrainDepth && b.hasTerrainDepth ? putParticles(encoder, a, b, t) : 0;
-            mobsDrawn = MOBS && mobPartsA + mobPartsB + bitsDrawn > 0 && useDepth && a.hasTerrainDepth && b.hasTerrainDepth;
+            bitsDrawn = may(MIX_PARTICLES) && parts && MOBS && useDepth && a.hasTerrainDepth && b.hasTerrainDepth ? putParticles(encoder, a, b, t) : 0;
+            mobsDrawn = may(MIX_MOBS) && MOBS && mobPartsA + mobPartsB + bitsDrawn > 0 && useDepth && a.hasTerrainDepth && b.hasTerrainDepth;
             partsOut = null;
-            flow = b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
+            flow = may(MIX_FLOW) && b != null && VFrameGen.config().opticalFlow && TextureSlots.fitsFlow() ? flowFor(a, b) : null;
             // Not kept up where the pass that searches has no texture slot left to read it.
             int searchPass = lowRes ? 1 : 0;
             if (b != null && shaderPack && useDepth) EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), reversedZ, zeroToOne);
-            memoryReady = memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
+            memoryReady = may(MIX_MEMORY) && memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
                     && updateMemory(encoder, a, (lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL) || layersOf(a, b), darkening, darkeningKind);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
@@ -2617,13 +2670,32 @@ public final class FrameGenerator {
             searchPasses(encoder, outView, 0, a, b, linear, nearest);
         }
         if (timer != null) encoder.writeTimestamp(timer, 1);
-        if (unprepared) {
-            // The real frame once more in its place. (Until all is ready there are only real frames: canInterpolate.)
+        ShaderPrep.basic = false;
+        java.util.Set<Integer> mixes = mixesReady.computeIfAbsent(mixKind, k -> new java.util.HashSet<>());
+        if (mix == MIX_ALL) mixWanted = mixUsed();
+        if (!unprepared) {
+            mixes.add(mixUsed());
+            if (mix == 0) mixes.add(0);
+        } else {
             unprepared = false;
             markedA = markedB = -1;
             lightFromNs = lightToNs = 0;
             genSrc = null;
-            encoder.copyTextureToTexture(a.finalImage, outTex, 0, 0, 0, 0, 0, width, height);
+            if (mix == 0) {
+                // The real frame once more in its place. (Until these are ready there are only real frames: canInterpolate.)
+                mixes.clear();
+                encoder.copyTextureToTexture(a.finalImage, outTex, 0, 0, 0, 0, 0, width, height);
+            } else {
+                // This very frame again, with what is ready.
+                if (mix != MIX_ALL) mixPlainest = true;
+                encoder.submit();
+                mixTries++;
+                try {
+                    return renderPass(dstPos, a, b, t);
+                } finally {
+                    mixTries--;
+                }
+            }
         }
         return encoder;
     }

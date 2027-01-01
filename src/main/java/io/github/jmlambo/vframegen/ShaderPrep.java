@@ -26,9 +26,11 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Gets the big shaders of generated frames ready in the background. A graphics driver takes up to half a minute for all of
@@ -42,7 +44,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class ShaderPrep {
     /** Off with -Dvframegen.asyncShaders=false: compiled when first used, as any other. */
-    private static final boolean ON = !"false".equals(System.getProperty("vframegen.asyncShaders"));
+    static final boolean ON = !"false".equals(System.getProperty("vframegen.asyncShaders"));
 
     private static final class Job {
         final PipelineCache cache;
@@ -51,6 +53,12 @@ public final class ShaderPrep {
         volatile boolean done;
         /** Somebody asked for it to draw with, rather than to have it in case. */
         boolean needed;
+        /** No frame at all can be generated without it (see basic). */
+        boolean basic;
+        final long sinceNs = System.nanoTime();
+        /** Compiles it. Only the first call does: it can wait in both lines (see urgent). */
+        Runnable work;
+        final AtomicBoolean started = new AtomicBoolean();
         /** OpenGL: the shaders as the driver gets them, and the program made of them. */
         Map<ShaderType, String> sources;
         int linking;
@@ -67,9 +75,30 @@ public final class ShaderPrep {
     private static final List<Job> LEFT = new ArrayList<>(); // (the same, of shaders loaded anew since)
     private static final ThreadLocal<Job> COMPILING = new ThreadLocal<>();
     /** Asked for in this frame, not started yet. (Any other shader the frame compiles itself would wait for them in the driver.) */
-    private static final List<Runnable> ASKED = new ArrayList<>();
+    private static final List<Task> ASKED = new ArrayList<>();
     private static @Nullable ExecutorService threads;
+    /** For what no frame can do without: that does not wait for a big one to be done, which can take a quarter of a minute. */
+    private static @Nullable ExecutorService urgent;
+    private static long asked;
+
+    /** What is needed most goes first, and then what was asked for first. */
+    private record Task(int order, long number, Runnable work) implements Runnable, Comparable<Task> {
+        @Override
+        public void run() {
+            work.run();
+        }
+
+        @Override
+        public int compareTo(Task o) {
+            return order != o.order ? Integer.compare(order, o.order) : Long.compare(number, o.number);
+        }
+    }
+
     private static @Nullable Job handOver;
+    /** Set while a frame is drawn with only what every generated frame needs: what is asked for then is waited for. */
+    static boolean basic;
+    private static boolean ahead;
+
     /** Not tried again in case. */
     private static final java.util.Set<RenderPipeline> failed = new java.util.HashSet<>();
 
@@ -89,7 +118,20 @@ public final class ShaderPrep {
     public static void inCase(RenderPipeline pipeline) {
         if (!ON || failed.contains(pipeline)) return;
         Job job = JOBS.get(pipeline);
-        if (job == null ? JOBS.isEmpty() : job.done) get(pipeline, false);
+        if (job == null ? idle() : job.done) get(pipeline, false);
+    }
+
+    private static boolean idle() {
+        for (Job job : JOBS.values()) if (!job.done) return false;
+        return true;
+    }
+
+    /** As inCase, but now, and before what is only better to have. */
+    public static void ahead(RenderPipeline pipeline) {
+        if (!ON || failed.contains(pipeline)) return;
+        ahead = true;
+        get(pipeline, false);
+        ahead = false;
     }
 
     private static @Nullable CompiledRenderPipeline get(RenderPipeline pipeline, boolean needed) {
@@ -107,15 +149,21 @@ public final class ShaderPrep {
         if (job == null) {
             job = new Job(cache, pipeline.getLocation().toString());
             job.needed = needed;
+            job.basic = needed && basic;
             JOBS.put(key, job);
             start(job, pipeline, in);
             return null;
         }
         job.needed |= needed;
+        if (needed && basic && !job.basic) {
+            job.basic = true;
+            ASKED.add(new Task(0, asked++, job.work));
+        }
         if (!job.done) return null;
         JOBS.remove(key);
         ready = finish(job);
         if (ready != null) {
+            if (VFrameGen.config().debugStatsLog) VFrameGen.LOGGER.info("Shader ready after {} s: {}", Math.round((System.nanoTime() - job.sinceNs) / 1e8) / 10.0, job.name);
             cache.insert(key, ready);
             return ready;
         }
@@ -124,10 +172,23 @@ public final class ShaderPrep {
         return needed ? RenderSystem.getCompiledPipeline(pipeline) : null;
     }
 
-    /** Whether something that is needed is not ready yet. Starts what was asked for. Render thread, every frame, before anything is drawn for it. */
+    /** The pipeline if it is ready, else null, and then nothing is done about it. Render thread. */
+    public static @Nullable CompiledRenderPipeline peek(RenderPipeline pipeline) {
+        PipelineCache cache = ON ? RenderSystemAccessor.vframegen$getCurrentPipelineCache() : null;
+        return cache == null ? RenderSystem.getCompiledPipeline(pipeline) : ((PipelineCacheAccessor) cache).vframegen$cache().get(pipeline);
+    }
+
+    /** Whether something that was asked for to draw with is not ready yet. Render thread. */
+    public static boolean waiting() {
+        for (Job job : JOBS.values()) if (job.needed && !job.done) return true;
+        return false;
+    }
+
+    /** Whether no frame can be generated yet. Starts what was asked for. Render thread, every frame, before anything is drawn for it. */
     public static boolean busy() {
         if (JOBS.isEmpty() && LEFT.isEmpty()) return false;
-        for (Runnable job : ASKED) threads.execute(job);
+        java.util.Collections.sort(ASKED);
+        for (Task job : ASKED) (job.order == 0 ? urgent : threads).execute(job);
         ASKED.clear();
         PipelineCache cache = RenderSystemAccessor.vframegen$getCurrentPipelineCache();
         for (Iterator<Job> i = JOBS.values().iterator(); i.hasNext(); ) {
@@ -143,7 +204,7 @@ public final class ShaderPrep {
             CompiledRenderPipeline old = finish(job);
             if (old != null) old.close();
         }
-        for (Job job : JOBS.values()) if (job.needed && !job.done) return true;
+        for (Job job : JOBS.values()) if (job.basic && !job.done) return true;
         return false;
     }
 
@@ -164,18 +225,15 @@ public final class ShaderPrep {
     private static void start(Job job, RenderPipeline pipeline, PipelineCacheAccessor in) {
         if (threads == null) {
             // (Two: each takes a processor core all the while, and the game goes on beside them.)
-            threads = Executors.newFixedThreadPool(2, r -> {
-                Thread t = new Thread(r, "VFrameGen shaders");
-                t.setDaemon(true);
-                t.setPriority(Thread.MIN_PRIORITY);
-                return t;
-            });
+            threads = workers();
+            urgent = workers();
             if ("OpenGL".equalsIgnoreCase(RenderSystem.getDevice().getDeviceInfo().backendName())) Linker.open();
         }
         synchronized (READING) {
             READING.merge(job.cache, 1, Integer::sum);
         }
-        ASKED.add(() -> {
+        job.work = () -> {
+            if (!job.started.compareAndSet(false, true)) return;
             COMPILING.set(job);
             try {
                 job.pending = in.vframegen$device().compilePipeline(pipeline, in.vframegen$source(), Runnable::run).join();
@@ -186,7 +244,19 @@ public final class ShaderPrep {
                 read(job.cache);
                 if (job.sources == null || job.pending == null || !Linker.add(job)) job.done = true;
             }
+        };
+        ASKED.add(new Task(job.basic ? 0 : ahead ? 1 : job.needed ? 2 : 3, asked++, job.work));
+    }
+
+    private static ExecutorService workers() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 10L, TimeUnit.SECONDS, new PriorityBlockingQueue<>(), r -> {
+            Thread t = new Thread(r, "VFrameGen shaders");
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY);
+            return t;
         });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
     }
 
     private static void read(PipelineCache cache) {
@@ -215,9 +285,10 @@ public final class ShaderPrep {
     public static void shutdown() {
         if (threads == null) return;
         threads.shutdownNow();
+        urgent.shutdownNow();
         Linker.stop = true;
         try {
-            if (!threads.awaitTermination(40, TimeUnit.SECONDS)) VFrameGen.LOGGER.warn("Shaders still compiling at shutdown");
+            if (!threads.awaitTermination(40, TimeUnit.SECONDS) || !urgent.awaitTermination(40, TimeUnit.SECONDS)) VFrameGen.LOGGER.warn("Shaders still compiling at shutdown");
             if (Linker.thread != null) Linker.thread.join(40_000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
