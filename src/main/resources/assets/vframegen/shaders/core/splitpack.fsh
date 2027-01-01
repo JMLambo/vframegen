@@ -383,6 +383,17 @@ void main() {
         vec4 haze = mix(texelFetch(Curve, ivec2(1 + STEPS + one, 0), 0), texelFetch(Curve, ivec2(1 + STEPS + two, 0), 0), fract(place));
         float use = d > 0.0 ? clear.a : 0.0; // (The sky: STATS has seen to it.)
         vec3 much = mix(stats.rgb, clear.rgb, use), more = haze.rgb * use;
+        vec3 lit = pow(scene(After, at), power);
+        float there = hazeStep(nearness(texelFetch(Surface, at, 0).r));
+        int p1 = int(there), p2 = min(p1 + 1, STEPS - 1);
+        vec3 m1 = mix(texelFetch(Curve, ivec2(1 + p1, 0), 0).rgb, texelFetch(Curve, ivec2(1 + p2, 0), 0).rgb, fract(there));
+        vec3 h1 = mix(texelFetch(Curve, ivec2(1 + STEPS + p1, 0), 0).rgb, texelFetch(Curve, ivec2(1 + STEPS + p2, 0), 0).rgb, fract(there));
+        float over = dot(lit * stats.rgb, luma) / max(dot(lit * m1 + h1, luma), 1.0e-6);
+        // The table is of the whole screen: somewhere dark it has far too much haze, and the ground came out pale beside the block.
+        // As much too much as it says about the block itself here.
+        over = mix(1.0, min(over, 1.0), use * (1.0 - smoothstep(0.3, 0.6, over)));
+        much *= over;
+        more *= over;
         behind = tone(before * much + more);
         // The scene is raw: grainy shadows, unsmoothed edges. What the pack did about that is in the finished picture,
         // and belongs to the world behind as far as that is what is seen here.

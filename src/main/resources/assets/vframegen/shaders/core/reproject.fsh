@@ -3626,6 +3626,27 @@ bool waterAt(bool fromB, vec2 at) {
 }
 
 #ifdef FILL
+// Whether a block of that frame hides what is here, and there is no other one right past its edge.
+bool openPast(bool fromB) {
+    // (Only with the sky behind it: the ground behind a block is less well known, and that was a pale line along ice.)
+    vec3 sky = projectDirection(texCoord, fromB ? BViewProjRot : AViewProjRot);
+    vec2 at = sky.xy;
+    if (sky.z < 0.5 || offscreen(at) || blockAt(fromB, at).a <= 0.0 || !isSky(fromB ? depthAt(TerrainB, at) : depthAt(TerrainA, at)) || !clearOf(fromB, at)) return false;
+    float d = fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    p = (fromB ? BDstViewProj : ADstViewProj) * vec4(p.xyz / p.w, 1.0);
+    if (p.w < 1.0e-4) return false;
+    // (The way the block went past here, and a little more. In a few steps: a gap between two walls can be narrow.)
+    vec2 gone = (texCoord - (p.xy / p.w * 0.5 + 0.5)) / Params2.zw;
+    float far = length(gone);
+    if (far < 1.0) return false;
+    for (float i = 1.0; i < 6.0; i++) {
+        vec2 to = at + gone * (i < 4.0 ? i * 0.34 : 1.0 + (i * 2.0 - 6.0) / far) * Params2.zw;
+        if (!offscreen(to) && isSky(fromB ? depthAt(DepthB, to) : depthAt(DepthA, to))) return true;
+    }
+    return false;
+}
+
 // For what no real frame shows: whether both show the same right here on the screen, over some of the surface around (the camera
 // turned along a floor, or what a block mirrors, which stays). Better than anything made up. How sure that is.
 float sameHere(out vec3 shown) {
@@ -3674,7 +3695,7 @@ float brighterHere(bool fromB, vec2 at, out float still) {
     still = 0.0; // how sure it is that all of it stays, not only how bright it is
     if (blockAt(false, texCoord).a <= 0.0 || blockAt(true, texCoord).a <= 0.0) return 1.0;
     vec3 sum = vec3(0.0);
-    float n = 0.0, apart = 0.0;
+    float n = 0.0, m = 0.0, apart = 0.0;
     for (int k = 0; k < 16; k++) {
         float turn = 2.3999632 * float(k), r = 7.0 * sqrt(float(k) + 0.5);
         vec2 by = vec2(cos(turn), sin(turn)) * r * Params2.zw, here = texCoord + by, there = at + by;
@@ -3682,15 +3703,20 @@ float brighterHere(bool fromB, vec2 at, out float still) {
         if (blockAt(false, here).a <= 0.0 || blockAt(true, here).a <= 0.0 || blockAt(fromB, there).a <= 0.0) continue;
         vec3 l = vec3(0.299, 0.587, 0.114);
         vec3 one = pictureAt(false, here), two = pictureAt(true, here);
-        sum += vec3(dot(one, l), dot(two, l), dot(pictureAt(fromB, there), l));
+        vec3 bright = vec3(dot(one, l), dot(two, l), dot(pictureAt(fromB, there), l));
+        // (Not the soft edge of something that moved on: with few spots left, each of them drew it here as a thin line.)
+        float alike = 1.0 - smoothstep(0.2, 0.5, abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02));
+        sum += bright * alike;
+        m += alike;
         apart += unlike(one, two);
         n += 1.0;
     }
-    if (n < 5.0) return 1.0;
-    sum /= n;
-    still = 1.0 - smoothstep(0.03, 0.07, apart / n);
+    if (n < 5.0 || m <= 0.0) return 1.0;
+    sum /= m;
+    // (And at this very spot too: what had an edge here in one of them left a faint copy of it behind.)
+    still = 1.0 - smoothstep(0.03, 0.07, max(apart / n, unlike(pictureAt(false, texCoord), pictureAt(true, texCoord))));
     float same = 1.0 - smoothstep(0.06, 0.15, abs(sum.x - sum.y) / max(max(sum.x, sum.y), 0.02));
-    return mix(1.0, clamp(mix(sum.x, sum.y, Mix.x) / max(sum.z, 0.005), 0.6, 1.7), same * smoothstep(3.0, 8.0, n));
+    return mix(1.0, clamp(mix(sum.x, sum.y, Mix.x) / max(sum.z, 0.005), 0.6, 1.7), same * smoothstep(5.0, 13.0, m));
 }
 
 // A shader pack bends what is seen through water, and mirrors things in it. That part of the block's colour does not move with
@@ -3962,6 +3988,9 @@ void main() {
     if (most > 0.0 && c == vec4(0.0) && !blocksAround(under)) return;
 #endif
 #if defined(FILL) && defined(INTERPOLATE) && defined(BELOW)
+    // Hidden by a block alone, and that ends before here: as it is right past its end there. When that is open, so is this.
+    // (A strip in the block's own colour was made up along the edge of a wall, where sky came into view.)
+    for (int k = 0; k < 2 && most >= 1.0; k++) if (openPast((k == 0) == useB)) return;
     vec3 shown = vec3(0.0);
     float same = most >= 1.0 ? sameHere(shown) : 0.0;
     // Water: as it shows where the ground below it is, as in layerBent.
