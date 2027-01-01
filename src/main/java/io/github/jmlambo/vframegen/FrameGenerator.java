@@ -1984,7 +1984,7 @@ public final class FrameGenerator {
             putMapLayer(ub, a);
             putMapLayer(ub, bb);
             // Both sources and all their depth textures are made in one size (FrameSlot.create).
-            ub.putVec4(a.depth.getWidth(0) - 0.002f, a.depth.getHeight(0) - 0.002f, 0f, 0f);
+            ub.putVec4(a.depth.getWidth(0), a.depth.getHeight(0), 0f, 0f);
             ByteBuffer data = ub.get();
             encoder.writeToBuffer(ubo.slice(), data);
             // The parts (only the ones in use carry meaning; the rest are never read).
