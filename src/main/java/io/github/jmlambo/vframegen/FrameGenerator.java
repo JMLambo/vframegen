@@ -1850,6 +1850,8 @@ public final class FrameGenerator {
         if (Compat.shaderPackActive() && !flatFailed && heldEdgeFits(two)) {
             ready &= ShaderPrep.have(pipeline(format, two, variant, HELD_STEP, false, false, true, false, layers, false, false, false), Passes.color(format).subpass(0), now);
         }
+        // (Not counted: only better next to the held item.)
+        if (Compat.shaderPackActive()) plainMemory(format, two, variant, map, layers, now);
         // (The full-resolution pass on top of its upscale.)
         if (variant == 1) ready &= ShaderPrep.have(pipeline(format, two, 2, 0, false, s != null && mapLayersFit(2, s, two ? s : null, false), false, false, false, false, false, false), Passes.color(format).subpass(0), now);
         // (Not counted: it is the same one for every kind.)
@@ -1858,6 +1860,15 @@ public final class FrameGenerator {
         belowReady = below;
         bitsDrawn = bits;
         return ready;
+    }
+
+    /**
+     * Whether the plainest frames can use the remembered scenery as well: one more shader, of the only step that reads it. Without it, torn
+     * pieces of other scenery were next to the held item for as long as the rest took to compile, after every update.
+     */
+    private boolean plainMemory(GpuFormat format, boolean two, int variant, boolean mapLayers, boolean layers, boolean now) {
+        return !memoryFailed && memoryFits(two, variant, false, mapLayers)
+                && ShaderPrep.have(pipeline(format, two, variant, 2, false, mapLayers, true, true, layers, false, false, false), Passes.colorDepth(format).subpass(0), now);
     }
 
     /**
@@ -2703,7 +2714,8 @@ public final class FrameGenerator {
             // Not kept up where the pass that searches has no texture slot left to read it.
             int searchPass = lowRes ? 1 : 0;
             if (b != null && shaderPack && useDepth) EdgeDarkening.sample(encoder, a, b, otherViewProj(b, a), reversedZ, zeroToOne);
-            memoryReady = may(MIX_MEMORY) && memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
+            memoryReady = (may(MIX_MEMORY) || mix == 0 && shaderPack && plainMemory(colorFormat, b != null, searchPass, mapLayersFit(searchPass, a, b, false),
+                    layersOf(a, b), !"OpenGL".equalsIgnoreCase(backendName()))) && memoryFits(b != null, searchPass, flow != null, mapLayersFit(searchPass, a, b, flow != null))
                     && updateMemory(encoder, a, (lowRes && cfg.upscaler != FrameGenConfig.Upscaler.TEMPORAL) || layersOf(a, b), darkening, darkeningKind);
             ub.putMat4f(otherViewProj(a, bb)).putMat4f(otherViewProj(bb, a));
             // A flow texel times (fw, fh) is a uv offset.
