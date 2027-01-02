@@ -101,6 +101,8 @@ final class FrameSlot {
     final float[] ownTag = new float[4];
     final float[] ownTagAt = new float[3];
     boolean ownTagPending;
+    /** How many see-through parts of the held item its mask has (HeldGlow). */
+    int glows;
     /** Xaero's Minimap as laid out for this frame (Compat.xaeroMinimapState). */
     boolean hasMinimap;
     final float[] minimap = new float[11];

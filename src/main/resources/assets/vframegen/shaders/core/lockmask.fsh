@@ -11,6 +11,7 @@
 // b: within the pack's reach of the held item. Blur and chromatic aberration smear the item's colour that
 //    far into the world next to it, so a pixel there must not be moved elsewhere in a generated frame. (0.52, not 1:
 //    guidim.fsh adds its own on top.)
+// r: 0.3: see-through parts of the item that left no depth, and the pack's reach around them (Glow).
 // a: the held item itself: what a generated frame keeps still (b keeps the rest clean, so
 //    it need not freeze the 3 px of g). Without a shader pack, a = g.
 
@@ -20,6 +21,10 @@ uniform sampler2D Depth;
 uniform sampler2D HandDepth;
 uniform sampler2D Terrain;    // depth before entities were drawn
 uniform sampler2D FullDepth;  // depth of the whole world, right before the held item
+#ifndef TILES
+uniform sampler2D World;      // the picture with the held item
+uniform sampler2D NoHand;     // ...and right before it (without a shader pack)
+#endif
 #ifndef TILES
 uniform sampler2D Tiles; // where the held item or the own body is near at all (this shader with TILES, run first)
 #endif
@@ -32,7 +37,9 @@ layout(std140) uniform MaskParams {
     vec4 OwnHi;   // max (w: water surface height around the body)
     vec4 OwnTag;  // third person: screen rectangle of the name tag (xMin, yMin, xMax, yMax), empty if zw <= xy
     vec4 OwnExtra; // x: how far bodyBehind shrinks the box on each side (x, z), y: shader pack reach (pixels, 0: off),
-                   // z: size of a tile (pixels, 0: no tiles)
+                   // z: size of a tile (pixels, 0: no tiles), w: how many quads there are in Glow
+    vec4 GlowBox;  // all of those (xMin, yMin, xMax, yMax)
+    vec4 Glow[32]; // see-through parts of the held item, such as a torch's flame: two corners each, four to a quad (0 to 1)
 };
 
 layout(location = 0) in vec2 texCoord;
@@ -90,6 +97,26 @@ bool ownAt(vec2 uv) {
     return all(greaterThanEqual(pos, OwnLo.xyz)) && all(lessThanEqual(pos, OwnHi.xyz));
 }
 
+// Whether one of the see-through parts of the item is within r pixels.
+bool glowWithin(vec2 uv, float r) {
+    vec2 around = r * Params2.zw;
+    if (OwnExtra.w < 0.5 || any(lessThan(uv, GlowBox.xy - around)) || any(greaterThan(uv, GlowBox.zw + around))) return false;
+    for (int q = 0; q < int(OwnExtra.w); q++) {
+        vec4 ab = Glow[2 * q], cd = Glow[2 * q + 1];
+        vec2 p[4] = vec2[4](ab.xy, ab.zw, cd.xy, cd.zw);
+        vec2 x = (p[2] - p[0]) / Params2.zw, y = (p[3] - p[1]) / Params2.zw;
+        float side = x.x * y.y - x.y * y.x < 0.0 ? -1.0 : 1.0;
+        bool inside = true;
+        for (int k = 0; k < 4 && inside; k++) {
+            vec2 along = (p[(k + 1) & 3] - p[k]) / Params2.zw, to = (uv - p[k]) / Params2.zw;
+            float len = length(along);
+            if (len > 1.0e-3 && (along.x * to.y - along.y * to.x) * side < -r * len) inside = false;
+        }
+        if (inside) return true;
+    }
+    return false;
+}
+
 #ifdef TILES
 // Whether ownAt could be true anywhere in this texel (never false where it is: a little room for where in it).
 bool maybeOwn(ivec2 at, vec2 size) {
@@ -110,7 +137,7 @@ void main() {
     float around = max(OwnExtra.y, 3.0) + 1.0;
     ivec2 size = Params2.y > 0.5 ? textureSize(HandDepth, 0) : textureSize(Depth, 0);
     vec2 lo = clamp((tile - around) * Params2.zw, 0.0, 1.0), hi = clamp((tile + OwnExtra.z + around) * Params2.zw, 0.0, 1.0);
-    bool item = false, own = false;
+    bool item = OwnExtra.w > 0.5 && all(lessThan(lo, GlowBox.zw)) && all(greaterThan(hi, GlowBox.xy)), own = false;
     if (Flags.y > 0.5) {
         ivec2 from = ivec2(floor(lo * vec2(size))), to = min(ivec2(floor(hi * vec2(size))), size - 1);
         for (int y = from.y; y <= to.y && !item; y++) {
@@ -196,6 +223,19 @@ void main() {
         // Only the item's own pixels stay still: a pixel beside it, copied unmoved, shows that frame's
         // background there, a dark or light outline around the item when the scenery changes.
         if (Flags.w <= 0.5 && locked > 0.5) tight = nearAt(uv) ? 1.0 : 0.0;
+    }
+    // See-through parts of it, without any depth.
+    if (tight < 0.5 && hand < 0.5 && OwnExtra.w > 0.5) {
+        if (OwnExtra.y > 0.0) {
+            if (glowWithin(uv, OwnExtra.y)) {
+                hand = 0.3;
+                reach = 0.52;
+            }
+        } else if (glowWithin(uv, 1.0)) {
+            // (Only what can be seen of it: the rest of the quad is nothing but the world.)
+            vec3 more = abs(textureLod(World, uv, 0.0).rgb - textureLod(NoHand, uv, 0.0).rgb);
+            if (max(more.r, max(more.g, more.b)) > 0.04) hand = locked = tight = 1.0;
+        }
     }
     fragColor = vec4(hand, max(locked, beside), reach, tight);
 }
