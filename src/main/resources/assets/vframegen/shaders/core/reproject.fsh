@@ -538,6 +538,71 @@ bool offscreen(vec2 uv) {
     return any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)));
 }
 
+#ifndef FIRST
+float sourceDepth(bool fromB, vec2 uv) {
+#ifdef INTERPOLATE
+    if (fromB) return depthAt(DepthB, uv);
+#endif
+    return depthAt(DepthA, uv);
+}
+
+// Where the line of sight of an output pixel meets a surface of a source, taken as flat, from a spot on that surface.
+// A surface close to the camera moves by a lot more or less from one pixel to the next, and stepping by how far off it landed
+// went back and forth past the right spot, or ended behind the camera: holes in a post right beside it, and strips and patches
+// of the wrong place in a wall. 1 / depth changes evenly across the picture on a flat surface, so this is right in one step.
+bool meetFlat(vec2 uvDst, vec2 start, bool fromB, out vec2 at, out float near) {
+#ifdef INTERPOLATE
+    mat4 invViewProj = fromB ? BInvViewProj : AInvViewProj, viewProjRot = fromB ? BViewProjRot : AViewProjRot;
+    vec4 moved = fromB ? BDstViewProj[3] : ADstViewProj[3];
+#else
+    mat4 invViewProj = AInvViewProj, viewProjRot = AViewProjRot;
+    vec4 moved = ADstViewProj[3];
+#endif
+    vec2 px = 1.0 / vec2(textureSize(DepthA, 0)), uv = start, ndc = uvDst * 2.0 - 1.0;
+    at = start;
+    near = -1.0;
+    // The line of sight in the source: at distance 1 / q it is at c1 + c0 * q (clip space).
+    vec4 a = DstInvViewProjRot * vec4(ndc, 1.0, 1.0), b = DstInvViewProjRot * vec4(ndc, 0.5, 1.0), eye = DstInvViewProjRot * moved;
+    vec3 front = Params2.x > 0.5 ? a.xyz / a.w : b.xyz / b.w, back = Params2.x > 0.5 ? b.xyz / b.w : a.xyz / a.w;
+    vec4 c0 = viewProjRot * vec4(front - eye.xyz / eye.w, 1.0), c1 = viewProjRot * vec4(normalize(back - front), 0.0);
+    for (int i = 0; i < 5; i++) {
+        if (offscreen(uv)) return false;
+        uv = (floor(uv / px) + 0.5) * px;
+        float d = sourceDepth(fromB, uv);
+        if (isSky(d) || drawnByEntity(uv, d, fromB)) return false;
+        near = nearness(d);
+        float here = (invViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w; // 1 / depth
+        vec3 slope = vec3(0.0); // by x, by y, and in the middle of the screen
+        for (int k = 0; k < 2; k++) {
+            vec2 by = k == 0 ? vec2(4.0 * px.x, 0.0) : vec2(0.0, 4.0 * px.y);
+            bool flatThere = false;
+            for (int side = 0; side < 2 && !flatThere; side++) {
+                if (side == 1) by = -by;
+                if (offscreen(uv + by)) continue;
+                float e = sourceDepth(fromB, uv + by);
+                if (isSky(e) || abs(nearness(e) - near) > 0.1 * near) continue;
+                slope[k] = ((invViewProj * vec4((uv + by) * 2.0 - 1.0, Params2.y > 0.5 ? e : e * 2.0 - 1.0, 1.0)).w - here) / (2.0 * (by.x + by.y));
+                flatThere = true;
+            }
+            if (!flatThere) return false;
+        }
+        slope.z = here - dot(slope.xy, uv * 2.0 - 1.0);
+        float q = dot(slope, c1.xyw) / (1.0 - dot(slope, c0.xyw));
+        vec4 c = c1 + c0 * q;
+        if (!(q > 1.0e-5) || !(c.w > 1.0e-5)) return false; // behind the camera, or along the surface
+        at = (c.xy / c.w) * 0.5 + 0.5;
+        // (Within the pixel: this is it.)
+        vec2 go = abs(at - uv) / px;
+        if (max(go.x, go.y) < 1.0) {
+            float e = sourceDepth(fromB, clamp(at, 0.0, 1.0));
+            return !offscreen(at) && !isSky(e) && abs(nearness(e) - near) <= 0.1 * near;
+        }
+        uv = at;
+    }
+    return false;
+}
+#endif
+
 // The world at uv, without the held item. World and NoHand differ only where the hand was, so
 // NoHand is read only there: with render scale it is the low-resolution image from before the
 // upscaler, and reading it everywhere made generated frames soft next to the upscaled real frames
@@ -1282,7 +1347,16 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
                 onHeld = drawn && heldAt(mask, uvc, flags);
                 vec3 spot = sky ? vec3(uvDst + (uvc - skyUv), 1.0) : landingSpot(depthTex, uvc, d, drawn, invViewProj, dstViewProj, fromB);
                 onHeld = false;
-                if (spot.z < 0.5) break; // behind the output camera: this chain can't go on
+                if (spot.z < 0.5) {
+                    // Behind the output camera: this chain can't go on. (The surface itself can go on to where it is in view.)
+#ifndef FIRST
+                    if (!sky && !mob && !drawn && closest.x < 0.0) {
+                        closest = uvc;
+                        closestNear = nearness(d);
+                    }
+#endif
+                    break;
+                }
                 vec2 landed = spot.xy;
                 float errPx = length((landed - uvDst) * screen);
                 float near = sky ? -1.0 : nearness(d);
@@ -1324,60 +1398,24 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
             }
         }
 #ifndef FIRST
-        // A surface close to the camera moves by a lot more or less from one pixel to the next, and stepping by how far off
-        // it landed went back and forth past the right spot: holes in a post right beside the camera. So for what was not
-        // found, steps by how the surface really moves around there.
+        // What was not found: to where the line of sight meets the surface that the search came by.
         // (Also when it did find something, but came by something much nearer: that hides what it found.)
         if (closest.x >= 0.0 && (!haveHit || (closestErr < 400.0 && closestNear > 1.3 * bestHitNear))) {
-            vec2 px = 1.0 / vec2(textureSize(depthTex, 0)), uv = closest;
-            for (int i = 0; i < 5; i++) {
-                if (offscreen(uv)) break;
-                uv = (floor(uv / px) + 0.5) * px;
-                float d = depthAt(depthTex, uv);
-                if (isSky(d) || drawnByEntity(uv, d, fromB)) break;
-                vec3 spot = landingSpot(depthTex, uv, d, false, invViewProj, dstViewProj, fromB);
-                if (spot.z < 0.5) break;
-                vec2 off = uvDst - spot.xy, across[2];
-                float near = nearness(d);
-                bool flatThere = true;
-                for (int k = 0; k < 2 && flatThere; k++) {
-                    vec2 by = k == 0 ? vec2(4.0 * px.x, 0.0) : vec2(0.0, 4.0 * px.y);
-                    vec3 there = vec3(0.0);
-                    flatThere = false;
-                    for (int side = 0; side < 2 && !flatThere; side++) {
-                        if (side == 1) by = -by;
-                        if (offscreen(uv + by)) continue;
-                        float e = depthAt(depthTex, uv + by);
-                        if (isSky(e) || abs(nearness(e) - near) > 0.1 * near) continue;
-                        there = landingSpot(depthTex, uv + by, e, false, invViewProj, dstViewProj, fromB);
-                        flatThere = there.z > 0.5;
-                    }
-                    across[k] = (there.xy - spot.xy) / (k == 0 ? by.x : by.y);
+            vec2 at;
+            float near;
+            if (meetFlat(uvDst, closest, fromB, at, near)) {
+                // (Right beside something nearer it has some of that one's smoothed edge: the other frame may have it clean.)
+                bool beside = false;
+                for (int k = 0; k < 4 && !beside; k++) {
+                    float turn = 1.5708 * float(k), n = depthAt(depthTex, clamp(at + vec2(cos(turn), sin(turn)) * 4.0 / vec2(textureSize(depthTex, 0)), 0.0, 1.0));
+                    beside = !isSky(n) && nearness(n) > near * 1.25;
                 }
-                if (!flatThere) break;
-                float det = across[0].x * across[1].y - across[1].x * across[0].y;
-                if (abs(det) < 0.02) break;
-                vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
-                // (Within the pixel: this is it.)
-                if (max(abs(go.x / px.x), abs(go.y / px.y)) < 1.0) {
-                    float e = depthAt(depthTex, clamp(uv + go, 0.0, 1.0));
-                    if (offscreen(uv + go) || isSky(e) || abs(nearness(e) - near) > 0.1 * near) break;
-                    // (Right beside something nearer it has some of that one's smoothed edge: the other frame may have it clean.)
-                    bool beside = false;
-                    for (int k = 0; k < 4 && !beside; k++) {
-                        float turn = 1.5708 * float(k);
-                        vec2 to = clamp(uv + go + vec2(cos(turn), sin(turn)) * 4.0 * px, 0.0, 1.0);
-                        float n = depthAt(depthTex, to);
-                        beside = !isSky(n) && nearness(n) > near * 1.25;
-                    }
-                    if (beside) break;
+                if (!beside) {
                     haveHit = true;
-                    bestHit = uv + go;
+                    bestHit = at;
                     bestHitNear = minHitNear = maxHitNear = near;
                     w.flowed = w.entity = w.part = false;
-                    break;
                 }
-                uv += go;
             }
         }
 #endif
@@ -4332,7 +4370,15 @@ void main() {
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
 #ifdef FILL
     // No block anywhere around what is hidden: nothing to make up, the world there is drawn already.
-    if (most > 0.0 && c == vec4(0.0) && !blocksAround(under)) return;
+    // (Not found in either: c is from wherever the search gave up, and says nothing.)
+    if (most > 0.0 && (most >= 1.0 || c == vec4(0.0)) && !blocksAround(under)) return;
+    // Nor right beside a wall, where the search ends behind the camera or goes past: a frame that shows that very spot has no block
+    // there.
+    for (int k = 0; k < SOURCES && most >= 1.0; k++) {
+        vec2 at;
+        float near;
+        if (layerClean(k == 1, texCoord) && meetFlat(texCoord, texCoord, k == 1, at, near) && clearOf(k == 1, at) && blockAt(k == 1, at).a <= 0.0) return;
+    }
 #endif
 #if defined(FILL) && defined(INTERPOLATE) && defined(BELOW)
     // Hidden by a block alone, and that ends before here: as it is right past its end there. When that is open, so is this.
@@ -4530,6 +4576,12 @@ bool skyBeside(vec2 at, bool fromB) {
 #endif
 
 #if defined(SMOOTHEDGES) && defined(INTERPOLATE) && !defined(FIRST)
+// How far from the output's camera a spot of a source is.
+float farHere(vec2 uv, float d, bool fromB) {
+    vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+    return ((fromB ? BDstViewProj : ADstViewProj) * vec4(p.xyz / p.w, 1.0)).w;
+}
+
 // Follows the line of sight of an output pixel through a source, from far away to the camera, to where it first goes
 // behind something the source shows. The search in warp() steps by how far off it lands, which can go back and forth
 // between two surfaces and miss a third one: the far wall that shows above a near one.
@@ -5319,7 +5371,8 @@ void main() {
             float od = useB ? depthAt(DepthA, o.uv) : depthAt(DepthB, o.uv);
             vec2 at = clamp(p.uv, 0.0, 1.0);
             float pd = useB ? depthAt(DepthB, at) : depthAt(DepthA, at);
-            if (!isSky(od) && (isSky(pd) || nearness(od) > 1.5 * nearness(pd))) {
+            // (Both from the output's camera: the same wall is a lot nearer in the later frame, and its picture was swapped for that.)
+            if (!isSky(od) && (isSky(pd) || farHere(o.uv, od, !useB) * 1.5 < farHere(at, pd, useB))) {
                 color = o.color;
                 nearer = true;
             }
