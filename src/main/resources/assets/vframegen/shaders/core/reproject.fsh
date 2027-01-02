@@ -1614,13 +1614,14 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // is not: real frames show the item's soft edge, so the rim around the item flickered between the two.
         // So the frame's own pixels stay, and give way as the motion grows. The rim is so thin that its
         // soft edge matters more than its scenery being a few pixels off.
-        w.rest = 1.0 - (rim ? smoothstep(3.0, 16.0, movedPx) : smoothstep(1.0, 6.0, movedPx));
+        // (Within a shader pack's reach of the item as long as HELDEDGE counts on it: a thin line there had neither.)
+        w.rest = 1.0 - (flags.y > 0.5 && texture(mask, uvDst).b > 0.5 ? smoothstep(1.5, 3.0, movedPx) : rim ? smoothstep(3.0, 16.0, movedPx) : smoothstep(1.0, 6.0, movedPx));
         if (w.rest > 0.0) w.still = sceneColor(world, noHand, mask, uvDst, flags);
     }
     if (w.tainted) {
         // A smear a few pixels off is not seen, but other scenery in its place (softer, without the smear)
         // is: in slow turns the area around the item flickered. So it only gives way as it moves farther.
-        w.smear = smoothstep(4.0, 14.0, movedPx);
+        w.smear = smoothstep(1.5, 3.0, movedPx);
         if (w.smear <= 0.0) w.tainted = false;
     }
     if (contested) {
@@ -2285,9 +2286,9 @@ bool mobAtBorder(bool fromB, vec2 uv) {
 float freeOf(bool fromB, vec2 uv) {
     if (offscreen(uv)) return 0.0;
     for (int i = 0; i < 5; i++) {
-        float far = (4.0 + float(i)) / (1080.0 * Params2.w);
-        for (int k = 0; k < 12; k++) {
-            float turn = 0.5236 * (float(k) + 0.5 * float(i & 1));
+        float far = (17.0 + 2.0 * float(i)) / (1080.0 * Params2.w);
+        for (int k = 0; k < 24; k++) {
+            float turn = 0.2618 * (float(k) + 0.5 * float(i & 1));
             vec2 at = uv + vec2(cos(turn), sin(turn)) * far * Params2.zw;
             if (fromB ? texture(MaskB, at).a > 0.5 : texture(MaskA, at).a > 0.5) return float(i) * 0.25;
         }
@@ -4811,15 +4812,15 @@ bool heldGlow(bool fromB, vec2 at, float near, out float reach, out vec3 share, 
 #endif
     float out1 = 0.0;
     // (Between two parts of the item, straight away from one is the other: then to the side.)
-    for (int k = 0; k < 5 && out1 == 0.0; k++) {
-        float turn = 0.7854 * float((k + 1) / 2) * ((k & 1) == 0 ? 1.0 : -1.0);
+    for (int k = 0; k < 11 && out1 == 0.0; k++) {
+        float turn = 0.3927 * float((k + 1) / 2) * ((k & 1) == 0 ? 1.0 : -1.0);
         vec2 to = way / Params2.zw;
         to = vec2(to.x * cos(turn) - to.y * sin(turn), to.x * sin(turn) + to.y * cos(turn)) * Params2.zw;
-        for (int i = 1; i < 14; i++) {
-            vec2 spot = at - to * float(i) * 3.0 * unit;
+        for (int i = 1; i < 20; i++) {
+            vec2 spot = at - to * float(i) * 4.0 * unit;
             if (offscreen(spot) || itemAt(fromB, spot)) break;
             if (!clean(fromB, spot)) continue;
-            out1 = float(i) * 3.0 * unit;
+            out1 = float(i) * 4.0 * unit;
             outside = spot - to * unit;
             way = to;
             break;
@@ -4887,9 +4888,9 @@ void main() {
             // (With the blocks in a layer of their own, the picture they lie over has nothing of the item to begin with. Else:
             // hardly moved, and the frame's own edge was left in the picture, rest and smear in warp().)
 #ifdef LAYERS
-            much = m.g > 0.5 ? 1.0 : smoothstep(4.0, 14.0, moved);
+            much = m.g > 0.5 ? 1.0 : smoothstep(1.5, 3.0, moved);
 #else
-            much = m.g > 0.5 ? smoothstep(3.0, 16.0, moved) : smoothstep(4.0, 14.0, moved);
+            much = smoothstep(1.5, 3.0, moved);
 #endif
             share = mine;
             item = own;
@@ -5238,7 +5239,7 @@ void main() {
             if (missing) {
                 have = remembered;
                 madeReason = R_MEMORY;
-                makeUp = !have && (pClean || !p.hit);
+                makeUp = !have && (pClean || !p.hit || p.tainted);
                 over = oe > 0.0 ? oe : e;
                 if (oe > 0.0) {
                     made = have ? mix(other, seen, oe) : other;
