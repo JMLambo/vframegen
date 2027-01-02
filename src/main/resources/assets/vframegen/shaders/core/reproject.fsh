@@ -1615,13 +1615,13 @@ Warp warp(vec2 uvDst, sampler2D world, sampler2D depthTex, sampler2D mask, sampl
         // So the frame's own pixels stay, and give way as the motion grows. The rim is so thin that its
         // soft edge matters more than its scenery being a few pixels off.
         // (Within a shader pack's reach of the item as long as HELDEDGE counts on it: a thin line there had neither.)
-        w.rest = 1.0 - (flags.y > 0.5 && texture(mask, uvDst).b > 0.5 ? smoothstep(1.5, 3.0, movedPx) : rim ? smoothstep(3.0, 16.0, movedPx) : smoothstep(1.0, 6.0, movedPx));
+        w.rest = 1.0 - (rim ? smoothstep(3.0, 9.0, movedPx) : texture(mask, uvDst).b > 0.5 ? smoothstep(3.0, 9.0, movedPx) : smoothstep(1.0, 6.0, movedPx));
         if (w.rest > 0.0) w.still = sceneColor(world, noHand, mask, uvDst, flags);
     }
     if (w.tainted) {
         // A smear a few pixels off is not seen, but other scenery in its place (softer, without the smear)
         // is: in slow turns the area around the item flickered. So it only gives way as it moves farther.
-        w.smear = smoothstep(1.5, 3.0, movedPx);
+        w.smear = smoothstep(3.0, 9.0, movedPx);
         if (w.smear <= 0.0) w.tainted = false;
     }
     if (contested) {
@@ -2282,18 +2282,39 @@ bool mobAtBorder(bool fromB, vec2 uv) {
 #endif
 
 #ifdef INTERPOLATE
-// How far a spot of a real frame is from the held item: 0: right beside it, 1: 8 pixels (at 1080p) or more.
-float freeOf(bool fromB, vec2 uv) {
-    if (offscreen(uv)) return 0.0;
-    for (int i = 0; i < 5; i++) {
-        float far = (17.0 + 2.0 * float(i)) / (1080.0 * Params2.w);
-        for (int k = 0; k < 24; k++) {
-            float turn = 0.2618 * (float(k) + 0.5 * float(i & 1));
-            vec2 at = uv + vec2(cos(turn), sin(turn)) * far * Params2.zw;
-            if (fromB ? texture(MaskB, at).a > 0.5 : texture(MaskA, at).a > 0.5) return float(i) * 0.25;
+// A guess for the scenery at a spot of a real frame that has some of the held item blurred over it (seen: what it shows
+// there): no further from that than the item can have changed it. That is towards the item's own colours, and less and less
+// of them farther out. So the scenery's own details stay, and only the glow goes.
+vec3 withoutItem(bool fromB, vec2 uv, vec3 seen, vec3 guess) {
+    if (offscreen(uv)) return guess;
+    vec3 apart = abs(guess - seen);
+    if (max(apart.r, max(apart.g, apart.b)) < 0.02) return guess; // (the same anyway)
+    float unit = 1.0 / (1080.0 * Params2.w);
+    vec3 low = vec3(1.0e3), high = vec3(-1.0e3);
+    float away = -1.0;
+    for (int i = 0; i < 7 && away < 0.0; i++) {
+        float far = 1.5 + 2.0 * float(i) + 0.2 * float(i * i); // 1.5 to 21 pixels (at 1080p)
+        for (int k = 0; k < 12; k++) {
+            float turn = 0.5236 * (float(k) + 0.5 * float(i & 1));
+            vec2 way = vec2(cos(turn), sin(turn)) * Params2.zw;
+            vec2 at = uv + way * max(far * unit, 1.0);
+            if (fromB ? texture(MaskB, at).a <= 0.5 : texture(MaskA, at).a <= 0.5) continue;
+            // (Further in as well: its edge is often a line of another colour.)
+            for (int j = 0; j < 2; j++) {
+                vec2 to = uv + way * max((far + 2.0 + 8.0 * float(j)) * unit, 1.0);
+                if (offscreen(to) || (fromB ? texture(MaskB, to).a <= 0.5 : texture(MaskA, to).a <= 0.5)) to = at;
+                vec3 c = plainWorld(fromB, to);
+                low = min(low, c);
+                high = max(high, c);
+            }
+            away = max(far - 3.0, 0.0);
         }
     }
-    return 1.0;
+    if (away < 0.0) return seen;
+    // (Measured in Euphoria Patches: most of it close by, a third at 13 pixels, none from about 20.)
+    float most = 0.86 * max(1.0 - away * away / 400.0, 0.0);
+    vec3 one = (seen - most * high) / (1.0 - most), two = (seen - most * low) / (1.0 - most);
+    return clamp(guess, min(seen, one), max(seen, two));
 }
 #endif
 
@@ -4888,9 +4909,9 @@ void main() {
             // (With the blocks in a layer of their own, the picture they lie over has nothing of the item to begin with. Else:
             // hardly moved, and the frame's own edge was left in the picture, rest and smear in warp().)
 #ifdef LAYERS
-            much = m.g > 0.5 ? 1.0 : smoothstep(1.5, 3.0, moved);
+            much = m.g > 0.5 ? 1.0 : smoothstep(3.0, 9.0, moved);
 #else
-            much = smoothstep(1.5, 3.0, moved);
+            much = m.g > 0.5 ? smoothstep(3.0, 9.0, moved) : smoothstep(3.0, 9.0, moved);
 #endif
             share = mine;
             item = own;
@@ -5385,15 +5406,28 @@ void main() {
             color = mix(under, made, over);
             reason = madeUp;
         }
-        // But what a real frame has there, if only the item is not right beside it: the glow is held back as far out as the widest
-        // blur goes, and mostly there is next to nothing of it after a few pixels. Better than any guess.
-        float pFree = p.hit && p.tainted ? freeOf(useB, p.uv) : 0.0, oFree = o.hit && o.tainted ? freeOf(!useB, o.uv) : 0.0;
-        if (max(pFree, oFree) > 0.0) color = mix(color, pFree >= oFree ? p.color : other, max(pFree, oFree));
+        // And what a real frame has there says a lot, if only some of the item is blurred over it.
+        if (p.hit && p.tainted) color = withoutItem(useB, p.uv, p.color, color);
+        else if (!p.hit && o.hit && o.tainted) color = withoutItem(!useB, o.uv, other, color);
     }
 #endif
     if (!pFixed) {
-        if (p.hit && p.tainted) color = mix(p.color, color, p.smear);
+        bool own = p.hit && p.tainted;
+        if (own) color = mix(p.color, color, p.smear);
         color = mix(color, p.still, p.rest);
+#ifdef SMOOTHEDGES
+        // (And what came from anywhere else, beside the item: HELDEDGE counts on the frame's own edge there as well, as long
+        // as next to nothing moves. Lines along the item had neither.)
+        if (!own && p.rest <= 0.0 && (useB ? BFlags.y > 0.5 && texture(MaskB, uvDst).b > 0.5 : AFlags.y > 0.5 && texture(MaskA, uvDst).b > 0.5)) {
+            // (How far what that frame shows right here moves, as HELDEDGE measures it.)
+            float d = useB ? depthAt(DepthB, uvDst) : depthAt(DepthA, uvDst);
+            vec4 at = (useB ? BInvViewProj : AInvViewProj) * vec4(uvDst * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+            if (at.w < 0.0) at = -at;
+            at = (useB ? BDstViewProj : ADstViewProj) * at;
+            float by = at.w <= 1.0e-9 ? 100.0 : length((at.xy / at.w * 0.5 + 0.5 - uvDst) / Params2.zw) * 1080.0 * Params2.w;
+            color = mix(p.still, color, smoothstep(3.0, 9.0, by));
+        }
+#endif
     }
 #endif
 
