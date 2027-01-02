@@ -2255,17 +2255,17 @@ float itemBand(vec2 uv, vec2 uvDst, bool fromB) {
     float d = fromB ? depthAt(DepthB, uv) : depthAt(DepthA, uv);
     if (isSky(d)) return 0.0;
     float closer = ((fromB ? BInvViewProj : AInvViewProj) * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w * farHere(uv, d, fromB);
-    float much = smoothstep(1.15, 1.5, closer);
+    float much = smoothstep(1.02, 1.12, closer);
     if (much <= 0.0) return 0.0;
     closer = min(closer, 2.5);
-    vec2 reach = 0.012 * vec2(closer * closer * Params2.z / Params2.w, closer);
+    vec2 reach = 0.028 * vec2(closer * closer * Params2.z / Params2.w, closer);
     float on = 0.0;
-    for (int k = 0; k < 20; k++) {
-        float turn = 2.3999632 * float(k), r = sqrt((float(k) + 0.5) / 20.0);
+    for (int k = 0; k < 32; k++) {
+        float turn = 2.3999632 * float(k), r = sqrt((float(k) + 0.5) / 32.0);
         vec2 to = uv + vec2(cos(turn), sin(turn)) * r * reach;
         if (!offscreen(to) && !clean(fromB, to)) on += 1.0;
     }
-    return much * smoothstep(0.0, 0.4, on / 20.0);
+    return much * smoothstep(0.0, 0.4, on / 32.0);
 }
 #endif
 
