@@ -1945,14 +1945,10 @@ vec3 sharpMemory(vec2 uv, vec2 size) {
 #endif
 
 #ifdef MEMORY
-// Where a remembered spot is in the output now. z: 0 behind the camera, or nothing remembered there, or the sky. near: its nearness.
-vec3 memoryLands(vec2 uv, vec2 size, out float near) {
-    near = offscreen(uv) ? -1.0 : texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), ivec2(size) - 1), 0).a;
-    if (near <= 1.0e-7) return vec3(0.0);
-    float d = Params2.x > 0.5 ? near : 1.0 - near;
-    vec4 p = AInvViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
-    vec4 clip = ADstViewProj * vec4(p.xyz / p.w, 1.0);
-    return clip.w <= 1.0e-6 ? vec3(0.0) : vec3(clip.xy / clip.w * 0.5 + 0.5, 1.0);
+// How many pixels the line of sight goes at first, from the sky in, by what is added to 1 / distance.
+float moves(vec4 c0, vec4 c1, vec2 size) {
+    vec4 c = c1 + c0 * 0.01;
+    return c.w > 1.0e-4 && c1.w > 1.0e-4 ? clamp(length((c.xy / c.w - c1.xy / c1.w) * 0.5 * size) * 100.0, 1.0, 1.0e5) : 400.0;
 }
 #endif
 
@@ -1960,75 +1956,84 @@ vec3 memoryLands(vec2 uv, vec2 size, out float near) {
 bool memoryAt(vec2 uvDst, out vec3 color) {
     color = vec3(0.0);
 #ifdef MEMORY
-    vec2 size = vec2(textureSize(Memory, 0));
-    vec3 sky = projectDirection(uvDst, AViewProjRot);
-    float best = -1.0, closestErr = 1.0e9;
-    vec2 bestUv = uvDst, closest = uvDst;
-    for (int chain = sky.z < 0.5 ? 1 : 0; chain < 2; chain++) {
-        vec2 uv = chain == 0 ? sky.xy : uvDst;
-        for (int i = 0; i < 5; i++) {
-            if (offscreen(uv)) break;
-            vec4 m = memoryTexel(uv, size);
-            if (m.a < 0.0) break;
-            vec2 landed;
-            if (m.a <= 1.0e-7) {
-                if (sky.z < 0.5) break;
-                landed = uvDst + (uv - sky.xy);
-            } else {
-                float d = Params2.x > 0.5 ? m.a : 1.0 - m.a;
-                vec4 p = AInvViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
-                if (abs(p.w) < 1.0e-12) break;
-                vec4 clip = ADstViewProj * vec4(p.xyz / p.w, 1.0);
-                if (clip.w <= 1.0e-6) break;
-                landed = (clip.xy / clip.w) * 0.5 + 0.5;
-            }
-            float err = length((landed - uvDst) * size);
-            if (err < 1.0 && m.a > best) {
+    vec2 size = vec2(textureSize(Memory, 0)), ndc = uvDst * 2.0 - 1.0, bestUv = uvDst;
+    float best = -1.0;
+    vec4 a = DstInvViewProjRot * vec4(ndc, 1.0, 1.0), b = DstInvViewProjRot * vec4(ndc, 0.5, 1.0);
+    vec3 dir = b.xyz / b.w - a.xyz / a.w;
+    if (Params2.x < 0.5) dir = -dir;
+    vec4 eye = DstInvViewProjRot * ADstViewProj[3];
+    // At distance 1 / q the line of sight is at c1 + c0 * q (A's clip space).
+    vec4 c0 = AViewProjRot * vec4(-eye.xyz / eye.w, 1.0), c1 = AViewProjRot * vec4(normalize(dir), 0.0);
+    // From the camera out to where the line of sight first goes behind something that was there. (Two searches from this very spot and from
+    // the sky's came first: behind the item they started at a spot with nothing remembered, so walking along a wall it
+    // was never found, and what had been far behind it before showed through.)
+    float perQ = moves(c0, c1, size), q = 6.0, low = 0.5 / perQ, shrink = pow(low / q, 1.0 / 19.0), lo = 0.0, hi = 0.0, offLo = 0.0, offHi = 0.0, off = 0.0;
+    int halving = 0;
+    bool before = true; // (known, one step nearer)
+    for (int i = 0; i < 20 + 3 * 10; i++) {
+        float now = q;
+        if (halving > 0) {
+            // (By the line between the two, and every third time the middle: an edge in there is no line.)
+            float part = clamp(offHi / max(offHi - offLo, 1.0e-9), 0.02, 0.98);
+            now = halving % 3 == 0 ? 0.5 * (lo + hi) : mix(hi, lo, part);
+        }
+        vec4 c = c1 + c0 * now, m = vec4(0.0, 0.0, 0.0, -1.0);
+        vec2 uv = c.w > 1.0e-4 ? c.xy / c.w * 0.5 + 0.5 : vec2(-1.0);
+        bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+        if (inside) m = halving > 0 ? memoryTexel(uv, size) : texelFetch(Memory, clamp(ivec2(uv * size), ivec2(0), ivec2(size) - 1), 0);
+        bool known = m.a >= 0.0;
+        off = now;
+        if (known && m.a > 1.0e-7) {
+            float d = Params2.x > 0.5 ? m.a : 1.0 - m.a;
+            off = now - c.w * (AInvViewProj * vec4(uv * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w;
+        }
+        if (halving > 0) {
+            bool close = known && abs(off) * perQ < (halving < 9 ? 0.03 : 0.7);
+            if (close) {
                 best = m.a;
                 bestUv = uv;
-            }
-            if (m.a > 1.0e-7 && err < closestErr) {
-                closestErr = err;
-                closest = uv;
-            }
-            if (err < 0.05) break;
-            uv += uvDst - landed;
-        }
-    }
-    // A wall right beside the camera grows so much from one frame to the next that those steps did not get there in time. So by how
-    // it really moves around there, as in warp(): next to the held item, the wrong pieces of it were drawn.
-    if (best < 0.0 && closestErr < 400.0) {
-        vec2 uv = closest;
-        for (int i = 0; i < 5; i++) {
-            float near, beside;
-            uv = (floor(uv * size) + 0.5) / size; // (the depth there is that of the pixel's middle)
-            vec3 spot = memoryLands(uv, size, near);
-            if (spot.z < 0.5) break;
-            vec2 off = uvDst - spot.xy, across[2];
-            bool flatThere = true;
-            for (int k = 0; k < 2 && flatThere; k++) {
-                float by = 4.0 / (k == 0 ? size.x : size.y);
-                flatThere = false;
-                for (int side = 0; side < 2 && !flatThere; side++) {
-                    if (side == 1) by = -by;
-                    vec3 there = memoryLands(uv + (k == 0 ? vec2(by, 0.0) : vec2(0.0, by)), size, beside);
-                    flatThere = there.z > 0.5 && abs(beside - near) <= 0.1 * near;
-                    across[k] = (there.xy - spot.xy) / by;
-                }
-            }
-            if (!flatThere) break;
-            float det = across[0].x * across[1].y - across[1].x * across[0].y;
-            if (abs(det) < 0.02) break;
-            vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
-            if (max(abs(go.x * size.x), abs(go.y * size.y)) < 1.0) {
-                if (!offscreen(uv + go)) {
-                    best = near;
-                    bestUv = uv + go;
-                }
                 break;
             }
-            uv += go;
+            if (!known || halving > 9) {
+                // (Behind the edge of something: what is there was not seen from there. Maybe further out.)
+                halving = 0;
+                q = lo * shrink;
+                before = true;
+                if (!known || q < low) break;
+                continue;
+            }
+            if (off < 0.0) {
+                lo = now;
+                offLo = off;
+            } else {
+                hi = now;
+                offHi = off;
+            }
+            halving++;
+            continue;
         }
+        if (known && off < 0.0) {
+            // (Out of a part that nothing is known of, and already behind something: that is where it went.)
+            if (!before) break;
+            if (hi > 0.0) {
+                lo = now;
+                offLo = off;
+                halving = 1;
+                continue;
+            }
+        } else if (known) {
+            hi = now;
+            offHi = off;
+            // The sky, or too far off to have moved.
+            if (q <= low * 1.001) {
+                best = m.a;
+                bestUv = uv;
+                break;
+            }
+        }
+        before = known;
+        q = max(q * shrink, low);
+        if (i >= 20 && halving == 0 && q <= low) break;
     }
     if (best >= 0.0) color = moveDarkening(sharpMemory(bestUv, size), bestUv, uvDst);
 #if defined(LIGHT) && defined(INTERPOLATE)

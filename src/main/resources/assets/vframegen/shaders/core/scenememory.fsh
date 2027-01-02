@@ -95,108 +95,103 @@ vec3 moveDarkening(vec3 c, vec2 from, vec2 to) {
     return c * ((1.0 - qb * (1.0 - x)) / (1.0 - qa * (1.0 - x)));
 }
 
-// Where a remembered spot is in this frame. z: 0 behind the camera, or nothing remembered there, or the sky. near: its nearness in
-// the previous frame, now: in this one.
-vec3 lands(vec2 uv, out float near, out float now) {
-    now = 0.0;
-    near = any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) ? -1.0
-            : texelFetch(Prev, clamp(ivec2(uv * Params.zw), ivec2(0), ivec2(Params.zw) - 1), 0).a;
-    if (near <= 1.0e-7) return vec3(0.0);
-    float d = Params.x > 0.5 ? near : 1.0 - near;
-    vec4 p = PrevInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
-    vec4 clip = PrevToCur * vec4(p.xyz / p.w, 1.0);
-    if (clip.w <= 1.0e-6) return vec3(0.0);
-    float z = clip.z / clip.w;
-    if (Params.y < 0.5) z = z * 0.5 + 0.5;
-    now = max(Params.x > 0.5 ? z : 1.0 - z, 0.0);
-    return vec3(clip.xy / clip.w * 0.5 + 0.5, 1.0);
+// How many pixels the line of sight goes at first, from the sky in, by what is added to 1 / distance.
+float moves(vec4 c0, vec4 c1, vec2 size) {
+    vec4 c = c1 + c0 * 0.01;
+    return c.w > 1.0e-4 && c1.w > 1.0e-4 ? clamp(length((c.xy / c.w - c1.xy / c1.w) * 0.5 * size) * 100.0, 1.0, 1.0e5) : 400.0;
 }
 
+vec4 landed(vec2 uv, vec2 uvDst, float near) {
+    if (near > 1.0e-7) {
+        float d = Params.x > 0.5 ? near : 1.0 - near;
+        vec4 p = PrevInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+        vec4 clip = PrevToCur * vec4(p.xyz / p.w, 1.0);
+        // Its depth as this camera sees it.
+        float z = clip.z / clip.w;
+        if (Params.y < 0.5) z = z * 0.5 + 0.5;
+        near = max(Params.x > 0.5 ? z : 1.0 - z, 0.0);
+    }
+    return vec4(moveDarkening(sharpPrev(uv, Params.zw), uv, uvDst), near);
+}
+
+// What was remembered at this spot, moved to this frame's camera.
 vec4 remembered(vec2 uvDst) {
     vec2 ndc = uvDst * 2.0 - 1.0;
-    vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0);
-    vec4 b = CurInvRot * vec4(ndc, 0.5, 1.0);
+    vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0), b = CurInvRot * vec4(ndc, 0.5, 1.0);
     vec3 dir = b.xyz / b.w - a.xyz / a.w;
     if (Params.x < 0.5) dir = -dir;
-    vec4 s = PrevRot * vec4(dir, 0.0);
-    bool behind = s.w <= 1.0e-6;
-    vec2 skyUv = behind ? uvDst : (s.xy / s.w) * 0.5 + 0.5;
-    vec4 best = vec4(0.0, 0.0, 0.0, -1.0);
-    vec2 bestUv = uvDst, closest = uvDst;
-    float closestErr = 1.0e9;
-    for (int chain = behind ? 1 : 0; chain < 2; chain++) {
-        vec2 uv = chain == 0 ? skyUv : uvDst;
-        for (int i = 0; i < 5; i++) {
-            if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
-            vec4 m = prevAt(uv);
-            if (m.a < 0.0) break;
-            vec2 landed;
-            if (m.a <= 1.0e-7) {
-                if (behind) break;
-                landed = uvDst + (uv - skyUv);
+    vec4 eye = CurInvRot * PrevToCur[3];
+    // At distance 1 / q the line of sight is at c1 + c0 * q (the previous frame's clip space).
+    vec4 c0 = PrevRot * vec4(-eye.xyz / eye.w, 1.0), c1 = PrevRot * vec4(normalize(dir), 0.0);
+    vec4 none = vec4(0.0, 0.0, 0.0, -1.0);
+    // From the camera out to where the line of sight first goes behind something that was there. (Two searches from this very spot and from
+    // the sky's came first: behind the item they started at a spot with nothing remembered, so walking along a wall it
+    // was never found, and what had been far behind it before showed through.)
+    float perQ = moves(c0, c1, Params.zw), q = 6.0, low = 0.5 / perQ, shrink = pow(low / q, 1.0 / 19.0), lo = 0.0, hi = 0.0, offLo = 0.0, offHi = 0.0, off = 0.0;
+    int halving = 0;
+    bool before = true; // (known, one step nearer)
+    for (int i = 0; i < 20 + 3 * 10; i++) {
+        float now = q;
+        if (halving > 0) {
+            // (By the line between the two, and every third time the middle: an edge in there is no line.)
+            float part = clamp(offHi / max(offHi - offLo, 1.0e-9), 0.02, 0.98);
+            now = halving % 3 == 0 ? 0.5 * (lo + hi) : mix(hi, lo, part);
+        }
+        vec4 c = c1 + c0 * now, m = vec4(0.0, 0.0, 0.0, -1.0);
+        vec2 uv = c.w > 1.0e-4 ? c.xy / c.w * 0.5 + 0.5 : vec2(-1.0);
+        bool inside = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+        if (inside) m = halving > 0 ? prevAt(uv) : texelFetch(Prev, clamp(ivec2(uv * Params.zw), ivec2(0), ivec2(Params.zw) - 1), 0);
+        bool known = m.a >= 0.0;
+        off = now;
+        if (known && m.a > 1.0e-7) {
+            float d = Params.x > 0.5 ? m.a : 1.0 - m.a;
+            off = now - c.w * (PrevInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0)).w;
+        }
+        if (halving > 0) {
+            bool close = known && abs(off) * perQ < (halving < 9 ? 0.1 : 0.7);
+            if (close) {
+                return landed(uv, uvDst, m.a);
+            }
+            if (!known || halving > 9) {
+                // (Behind the edge of something: what is there was not seen from there. Maybe further out.)
+                halving = 0;
+                q = lo * shrink;
+                before = true;
+                if (!known || q < low) break;
+                continue;
+            }
+            if (off < 0.0) {
+                lo = now;
+                offLo = off;
             } else {
-                float d = Params.x > 0.5 ? m.a : 1.0 - m.a;
-                vec4 p = PrevInvViewProj * vec4(uv * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
-                if (abs(p.w) < 1.0e-12) break;
-                vec4 clip = PrevToCur * vec4(p.xyz / p.w, 1.0);
-                if (clip.w <= 1.0e-6) break;
-                landed = (clip.xy / clip.w) * 0.5 + 0.5;
-                // Its depth as this camera sees it.
-                float z = clip.z / clip.w;
-                if (Params.y < 0.5) z = z * 0.5 + 0.5;
-                m.a = max(Params.x > 0.5 ? z : 1.0 - z, 0.0);
+                hi = now;
+                offHi = off;
             }
-            float err = length((landed - uvDst) * Params.zw);
-            if (err < 1.0 && m.a > best.a) {
-                best = m;
-                bestUv = uv;
-            }
-            if (m.a > 1.0e-7 && err < closestErr) {
-                closestErr = err;
-                closest = uv;
-            }
-            if (err < 0.05) break;
-            uv += uvDst - landed;
+            halving++;
+            continue;
         }
-    }
-    // A wall right beside the camera grows so much from one frame to the next that those steps did not get there in time, and it was
-    // forgotten. So by how it really moves around there (as in memoryAt() in reproject.fsh).
-    if (best.a < 0.0 && closestErr < 400.0) {
-        vec2 uv = closest;
-        for (int i = 0; i < 5; i++) {
-            float near, now, beside, other;
-            uv = (floor(uv * Params.zw) + 0.5) / Params.zw; // (the depth there is that of the pixel's middle)
-            vec3 spot = lands(uv, near, now);
-            if (spot.z < 0.5) break;
-            vec2 off = uvDst - spot.xy, across[2];
-            bool flatThere = true;
-            for (int k = 0; k < 2 && flatThere; k++) {
-                float by = 4.0 / (k == 0 ? Params.z : Params.w);
-                flatThere = false;
-                for (int side = 0; side < 2 && !flatThere; side++) {
-                    if (side == 1) by = -by;
-                    vec3 there = lands(uv + (k == 0 ? vec2(by, 0.0) : vec2(0.0, by)), beside, other);
-                    flatThere = there.z > 0.5 && abs(beside - near) <= 0.1 * near;
-                    across[k] = (there.xy - spot.xy) / by;
-                }
+        if (known && off < 0.0) {
+            // (Out of a part that nothing is known of, and already behind something: that is where it went.)
+            if (!before) break;
+            if (hi > 0.0) {
+                lo = now;
+                offLo = off;
+                halving = 1;
+                continue;
             }
-            if (!flatThere) break;
-            float det = across[0].x * across[1].y - across[1].x * across[0].y;
-            if (abs(det) < 0.02) break;
-            vec2 go = vec2(across[1].y * off.x - across[1].x * off.y, across[0].x * off.y - across[0].y * off.x) / det;
-            if (max(abs(go.x * Params.z), abs(go.y * Params.w)) < 1.0) {
-                vec2 to = uv + go;
-                if (all(greaterThanEqual(to, vec2(0.0))) && all(lessThanEqual(to, vec2(1.0)))) {
-                    best = vec4(0.0, 0.0, 0.0, now);
-                    bestUv = to;
-                }
-                break;
+        } else if (known) {
+            hi = now;
+            offHi = off;
+            // The sky, or too far off to have moved.
+            if (q <= low * 1.001) {
+                return landed(uv, uvDst, m.a);
             }
-            uv += go;
         }
+        before = known;
+        q = max(q * shrink, low);
+        if (i >= 20 && halving == 0 && q <= low) break;
     }
-    if (best.a >= 0.0) best.rgb = moveDarkening(sharpPrev(bestUv, Params.zw), bestUv, uvDst);
-    return best;
+    return none;
 }
 
 void main() {
