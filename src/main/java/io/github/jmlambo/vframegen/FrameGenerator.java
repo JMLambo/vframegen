@@ -1868,7 +1868,7 @@ public final class FrameGenerator {
      */
     private boolean plainMemory(GpuFormat format, boolean two, int variant, boolean mapLayers, boolean layers, boolean now) {
         return !memoryFailed && memoryFits(two, variant, false, mapLayers)
-                && ShaderPrep.have(pipeline(format, two, variant, 2, false, mapLayers, true, true, layers, false, false, false), Passes.colorDepth(format).subpass(0), now);
+                && ShaderPrep.have(pipeline(format, two, variant, 2, false, mapLayers, true, true, layers, false, false, false), now);
     }
 
     /**
