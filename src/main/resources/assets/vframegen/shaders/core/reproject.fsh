@@ -4486,15 +4486,17 @@ void main() {
     if (!useB && fixedAt(texCoord, WorldA, MaskA, FinalA, AFlags, false)) return;
 #ifdef FILL
     // No block anywhere around what is hidden: nothing to make up, the world there is drawn already.
-    // (Not found in either: c is from wherever the search gave up, and says nothing.)
-    if (most > 0.0 && (most >= 1.0 || c == vec4(0.0)) && !blocksAround(under)) return;
     // Nor right beside a wall, where the search ends behind the camera or goes past: a frame that shows that very spot has no block
-    // there.
+    // there. Behind the held item in it, the blocks around that spot count, not those around where the search gave up.
     for (int k = 0; k < SOURCES && most >= 1.0; k++) {
         vec2 at;
         float near;
-        if (layerClean(k == 1, texCoord) && meetFlat(texCoord, texCoord, k == 1, at, near) && clearOf(k == 1, at) && blockAt(k == 1, at).a <= 0.0) return;
+        if (!clearOf(k == 1, texCoord)) continue;
+        if (meetFlat(texCoord, texCoord, k == 1, at, near) && clearOf(k == 1, at) && blockAt(k == 1, at).a <= 0.0) return;
+        if (flatSlope != vec3(0.0) && !offscreen(at) && blockAt(k == 1, texCoord).a <= 0.0) under[(k == 1) == useB ? 0 : 1] = at;
     }
+    // (Not found in either: c is from wherever the search gave up, and says nothing.)
+    if (most > 0.0 && (most >= 1.0 || c == vec4(0.0)) && !blocksAround(under)) return;
 #endif
 #if defined(FILL) && defined(INTERPOLATE) && defined(BELOW)
     // Hidden by a block alone, and that ends before here: as it is right past its end there. When that is open, so is this.
@@ -4831,13 +4833,17 @@ bool revealed(vec2 beside, vec2 uvDst, out vec3 color) {
 
 #if (defined(SIMPLE) || defined(LIGHT) || defined(HELDEDGE)) && defined(INTERPOLATE)
 // Where a spot of a real frame's world is in the other one. False: that one does not see it.
+// closer: how much nearer the camera is to it in one of them than in the other.
+float closer = 1.0;
 bool alsoIn(bool fromB, vec2 at, out vec2 to) {
     to = at;
+    closer = 1.0;
     float d = fromB ? depthAt(DepthB, at) : depthAt(DepthA, at);
     if (isSky(d)) return false;
     vec4 p = (fromB ? BInvViewProj : AInvViewProj) * vec4(at * 2.0 - 1.0, Params2.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     vec4 clip = (fromB ? BToA : AToB) * vec4(p.xyz / p.w, 1.0);
     if (clip.w <= 1.0e-6) return false;
+    closer = max(clip.w * p.w, 1.0 / max(clip.w * p.w, 1.0e-6)); // (p.w: 1 / depth)
     to = clip.xy / clip.w * 0.5 + 0.5;
     if (offscreen(to) || !clean(!fromB, to)) return false;
     float there = fromB ? depthAt(DepthA, to) : depthAt(DepthB, to);
@@ -4989,7 +4995,8 @@ bool heldGlow(bool fromB, vec2 at, float near, out float reach, out vec3 share, 
 #ifdef INTERPOLATE
     // Mostly the other frame has that very spot of the scenery out of the item's reach: then it is the difference.
     vec2 to;
-    if (alsoIn(fromB, at, to)) {
+    // (Not a wall right beside the camera: it is so much larger in one of them that its own detail is a difference as well.)
+    if (alsoIn(fromB, at, to) && closer < 1.5) {
         sure = true;
         moved = length((to - at) / Params2.zw) * 1080.0 * Params2.w * (fromB ? 1.0 - Mix.x : Mix.x);
         scenery = moveDarkening(finished(!fromB, to), to, at);
@@ -5061,7 +5068,7 @@ void main() {
 #endif
     if (flags.y < 0.5 || m.b <= 0.5 || m.a > 0.5) discard;
     vec3 share = vec3(0.0), item = vec3(0.0), scenery = vec3(0.0);
-    float most = 0.0, much = 0.0, reach = 0.0;
+    float most = 0.0, much = 0.0, reach = 0.0, far1 = 1.0;
     // What the scenery itself has there (the next block's darker side) looks the same in one frame, and was a smudge next to the
     // item. That moves, the item stays: only what both frames have at this distance from it.
     for (int k = 0; k < GLOWS; k++) {
@@ -5072,6 +5079,9 @@ void main() {
             if (k == 0) discard;
             break;
         }
+#ifdef INTERPOLATE
+        far1 = max(far1, closer);
+#endif
         if (k == 0) {
             // (With the blocks in a layer of their own, the picture they lie over has nothing of the item to begin with. Else:
             // hardly moved, and the frame's own edge was left in the picture, rest and smear in warp().)
@@ -5093,6 +5103,10 @@ void main() {
     }
     if (heldFixed(useB)) discard;
     share *= much;
+#ifdef INTERPOLATE
+    // (Nor is the scenery behind it there in the output: no colour of that.)
+    if (far1 > 1.5) share = vec3(most = dot(share, vec3(0.3333)));
+#endif
     fragColor = vec4((share * item + (most - share) * scenery) * dim, most);
 }
 #else
