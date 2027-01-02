@@ -17,13 +17,12 @@ uniform sampler2D Depth;
 uniform sampler2D Mask;    // lockmask.fsh
 uniform sampler2D Terrain; // depth before entities
 uniform sampler2D Prev;    // the memory so far, in the previous frame's camera
+#ifndef LIGHT
+uniform sampler2D Light;   // how the light on it has changed (the LIGHT pass)
+#endif
 #ifdef PICTURE
 // The finished picture instead, translucent blocks in it: remembered by their depth.
 uniform sampler2D Surface; // depth with translucent blocks
-#endif
-
-#ifdef LIGHT
-uniform sampler2D Light;   // how the light changed from the previous frame to this one (lightspread.fsh)
 #endif
 
 layout(std140) uniform SceneMemory {
@@ -31,7 +30,7 @@ layout(std140) uniform SceneMemory {
     mat4 PrevToCur;       // position relative to the previous camera -> this frame's clip space
     mat4 CurInvRot;       // this frame's NDC -> direction
     mat4 PrevRot;         // direction -> previous clip space
-    vec4 Params;          // x: reversed Z, y: depth range zero-to-one, zw: size in pixels
+    vec4 Params;          // x: reversed Z, y: depth range zero-to-one, zw: size of Prev in pixels
     vec4 Params2;         // x: Prev holds something, y: Terrain is valid, zw: the pack's darkening (moveDarkening)
 };
 
@@ -118,18 +117,20 @@ vec4 landed(vec2 uv, vec2 uvDst, float near) {
 vec4 remembered(vec2 uvDst) {
     vec2 ndc = uvDst * 2.0 - 1.0;
     vec4 a = CurInvRot * vec4(ndc, 1.0, 1.0), b = CurInvRot * vec4(ndc, 0.5, 1.0);
-    vec3 dir = b.xyz / b.w - a.xyz / a.w;
-    if (Params.x < 0.5) dir = -dir;
+    // (From a point on the line of sight, not from the camera's own spot: view bobbing moves it a little besides that. Walking,
+    // everything remembered was a few pixels further off with every real frame.)
+    vec3 near = Params.x > 0.5 ? a.xyz / a.w : b.xyz / b.w, dir = Params.x > 0.5 ? b.xyz / b.w - near : a.xyz / a.w - near;
     vec4 eye = CurInvRot * PrevToCur[3];
     // At distance 1 / q the line of sight is at c1 + c0 * q (the previous frame's clip space).
-    vec4 c0 = PrevRot * vec4(-eye.xyz / eye.w, 1.0), c1 = PrevRot * vec4(normalize(dir), 0.0);
+    vec4 c0 = PrevRot * vec4(near - eye.xyz / eye.w, 1.0), c1 = PrevRot * vec4(normalize(dir), 0.0);
     vec4 none = vec4(0.0, 0.0, 0.0, -1.0);
     // From the camera out to where the line of sight first goes behind something that was there. (Two searches from this very spot and from
     // the sky's came first: behind the item they started at a spot with nothing remembered, so walking along a wall it
     // was never found, and what had been far behind it before showed through.)
     float perQ = moves(c0, c1, Params.zw), q = 6.0, low = 0.5 / perQ, shrink = pow(low / q, 1.0 / 19.0), lo = 0.0, hi = 0.0, offLo = 0.0, offHi = 0.0, off = 0.0;
     int halving = 0;
-    bool before = true; // (known, one step nearer)
+    bool before = true, edge = false, enter = false; // (known, one step nearer; halving towards the border of what is known, or from it)
+    float last = 0.0; // the step before
     for (int i = 0; i < 20 + 3 * 10; i++) {
         float now = q;
         if (halving > 0) {
@@ -152,17 +153,32 @@ vec4 remembered(vec2 uvDst) {
             if (close) {
                 return landed(uv, uvDst, m.a);
             }
+            if (!known && enter && halving <= 9) {
+                hi = now;
+                offHi = -offLo;
+                halving++;
+                continue;
+            }
+            if (!known && edge && halving <= 9) {
+                // (Past the border of what is remembered: nearer to the known side.)
+                lo = now;
+                offLo = -offHi;
+                halving++;
+                continue;
+            }
             if (!known || halving > 9) {
                 // (Behind the edge of something: what is there was not seen from there. Maybe further out.)
                 halving = 0;
                 q = lo * shrink;
-                before = true;
-                if (!known || q < low) break;
+                before = !edge;
+                if (enter || (edge ? q < low : !known || q < low)) break;
+                edge = false;
                 continue;
             }
             if (off < 0.0) {
                 lo = now;
                 offLo = off;
+                edge = false;
             } else {
                 hi = now;
                 offHi = off;
@@ -172,11 +188,23 @@ vec4 remembered(vec2 uvDst) {
         }
         if (known && off < 0.0) {
             // (Out of a part that nothing is known of, and already behind something: that is where it went.)
-            if (!before) break;
+            if (!before) {
+                if (last <= 0.0) break;
+                // (Or in between: something right inside the side of the picture, when the camera goes up a step.)
+                lo = now;
+                offLo = off;
+                hi = last;
+                offHi = -off;
+                halving = 1;
+                edge = false;
+                enter = true;
+                continue;
+            }
             if (hi > 0.0) {
                 lo = now;
                 offLo = off;
                 halving = 1;
+                edge = false;
                 continue;
             }
         } else if (known) {
@@ -187,13 +215,73 @@ vec4 remembered(vec2 uvDst) {
                 return landed(uv, uvDst, m.a);
             }
         }
+        if (!known && inside && before && hi > 0.0) {
+            // (From in front of something into a part that nothing is known of. It can have gone behind it right before that: along a
+            // wall beside the camera one step is wider than what came into view since.)
+            lo = now;
+            offLo = -offHi;
+            halving = 1;
+            edge = true;
+            continue;
+        }
         before = known;
+        last = q;
         q = max(q * shrink, low);
         if (i >= 20 && halving == 0 && q <= low) break;
     }
     return none;
 }
 
+// Whether this frame shows the scenery there.
+bool shows(vec2 uv) {
+    vec4 m = textureLod(Mask, uv, 0.0);
+    if (max(max(m.r, m.g), max(m.b, m.a)) > 0.5) return false;
+    return Params2.y < 0.5 || abs(depthAt(Terrain, uv) - depthAt(Depth, uv)) <= 1.0e-7;
+}
+
+#ifdef LIGHT
+// A small picture: how much brighter the scenery is now than in the memory so far (logarithm, each colour). The light on it changes while it
+// is hidden: the player's own shadow goes along with the camera, so what was remembered beside a wall came back too bright or too
+// dark, in the shape of the held item. What can be seen around the item tells by how much, the nearest most. (Small, so that it is smooth: worked
+// out for every pixel, it took on the scenery's own details, and that grew with every real frame.)
+void main() {
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    if (Params2.x < 0.5) return;
+    vec4 eye = CurInvRot * PrevToCur[3];
+    eye.xyz /= eye.w;
+    vec2 unit = max(Params.w / 1080.0, 0.5) / Params.zw;
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int k = 0; k < 24; k++) {
+        float turn = 0.2618 * float(k), far = 4.0;
+        vec2 way = vec2(cos(turn), sin(turn)) * unit;
+        int seen = 0;
+        for (int i = 0; i < 26 && seen < 6; i++) {
+            vec2 at = texCoord + way * far;
+            float much = 1.0 / (far * far + 400.0);
+            far += max(8.0, far * 0.12);
+            if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) break;
+            if (!shows(at)) continue;
+            float d = depthAt(Depth, at);
+            if ((Params.x > 0.5 ? d : 1.0 - d) < 1.0e-6) continue; // (the sky)
+            vec4 p = CurInvRot * vec4(at * 2.0 - 1.0, Params.y > 0.5 ? d : d * 2.0 - 1.0, 1.0);
+            vec4 c = PrevRot * vec4(p.xyz / p.w - eye.xyz, 1.0);
+            if (c.w < 1.0e-4) continue;
+            vec2 old = c.xy / c.w * 0.5 + 0.5;
+            if (any(lessThan(old, vec2(0.0))) || any(greaterThan(old, vec2(1.0)))) continue;
+            vec4 m = prevAt(old);
+            float z = c.z / c.w;
+            if (Params.y < 0.5) z = z * 0.5 + 0.5;
+            z = Params.x > 0.5 ? z : 1.0 - z;
+            if (m.a < 0.0 || abs(m.a - z) > 0.03 * z) continue; // (something else was there)
+            sum += clamp(log((moveDarkening(textureLod(World, at, 0.0).rgb, at, texCoord) + 0.01) / (moveDarkening(m.rgb, old, texCoord) + 0.01)), -1.0, 1.0) * much;
+            total += much;
+            seen++;
+        }
+    }
+    if (total > 0.0) fragColor.rgb = sum / total;
+}
+#else
 void main() {
     vec2 uv = texCoord;
     vec4 m = textureLod(Mask, uv, 0.0);
@@ -202,18 +290,23 @@ void main() {
 #ifdef PICTURE
     d = depthAt(Surface, uv);
 #endif
-    if (!entity && max(max(m.r, m.g), max(m.b, m.a)) <= 0.5) {
-        fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
-    } else {
-        fragColor = Params2.x > 0.5 ? remembered(uv) : vec4(0.0, 0.0, 0.0, -1.0);
-#ifdef LIGHT
-        if (fragColor.a > 1.0e-7) {
-            vec3 change = textureLod(Light, uv, 0.0).rgb;
-            float much = max(abs(change.r), max(abs(change.g), abs(change.b)));
-            fragColor.rgb = min(fragColor.rgb * exp(change * smoothstep(0.03, 0.1, much)), max(vec3(1.0), fragColor.rgb));
+    bool shown = !entity && max(max(m.r, m.g), max(m.b, m.a)) <= 0.5, beside = false;
+    // (The last of the item's colour goes on a little past the pack's reach. Remembered, it stayed there as a thin line.)
+    if (shown) {
+        vec2 by = max(Params.w / 190.0, 1.5) / Params.zw;
+        for (int k = 0; k < 4; k++) {
+            if (textureLod(Mask, uv + by * vec2((k & 1) == 0 ? -0.7 : 0.7, k < 2 ? -0.7 : 0.7), 0.0).b > 0.5) beside = true;
         }
-#endif
+    }
+    fragColor = vec4(0.0, 0.0, 0.0, -1.0);
+    if (Params2.x > 0.5 && (!shown || beside)) {
+        fragColor = remembered(uv);
+        if (fragColor.a > 1.0e-7) fragColor.rgb *= exp(textureLod(Light, uv, 0.0).rgb);
+    }
+    if (shown && (!beside || fragColor.a <= 1.0e-7)) {
+        fragColor = vec4(textureLod(World, uv, 0.0).rgb, max(Params.x > 0.5 ? d : 1.0 - d, 0.0));
     }
     // A broken colour (some packs write them to float images) would spread from frame to frame in here.
     if (any(isnan(fragColor)) || any(isinf(fragColor))) fragColor = vec4(0.0, 0.0, 0.0, -1.0);
 }
+#endif

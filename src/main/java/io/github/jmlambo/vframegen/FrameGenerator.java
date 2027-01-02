@@ -13,6 +13,7 @@ import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.device.GpuSurface;
 import com.mojang.renderpearl.api.device.SurfaceException;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
@@ -82,9 +83,10 @@ public final class FrameGenerator {
     private static final float LOCKED_DISTANCE = 0.2f;
     /**
      * How far a shader pack smears the held item's colour into the world around it (depth of field with
-     * chromatic aberration: up to 25 px at 1080p in Complementary and Euphoria Patches), as a share of the screen height.
+     * chromatic aberration: up to 25 px at 1080p in Complementary and Euphoria Patches, and a little more
+     * beside a bright item), as a share of the screen height.
      */
-    private static final float PACK_REACH = 0.0232f;
+    private static final float PACK_REACH = 0.027f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
     private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 3 * 16;
 
@@ -113,7 +115,7 @@ public final class FrameGenerator {
     private static final int PARTS_UBO_SIZE = PARTS_BLOCK_PARTS * 8 * 16;
     private final ByteBuffer partsData = org.lwjgl.system.MemoryUtil.memAlloc(PARTS_UBO_SIZE).order(java.nio.ByteOrder.nativeOrder());
     private GpuBuffer maskUbo;
-    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 4 * 16;
+    private static final int MASK_UBO_SIZE = 2 * 16 + 64 + 4 * 16 + 16 + HeldGlow.MAX * 32;
     private RenderPipeline maskPipeline;
     // Motion blur (motionblur.fsh): its output, and the camera of the frame shown before.
     private GpuTexture blurTex;
@@ -499,6 +501,7 @@ public final class FrameGenerator {
         frameTerrainDepthCaptured = false;
         frameOwnBodyDrawn = false;
         NameTags.beginFrame();
+        HeldGlow.beginFrame();
         frameHandCaptured = false;
         frameWorldCaptured = false;
         building = null;
@@ -1628,6 +1631,13 @@ public final class FrameGenerator {
     private static final int LIGHT_STEP = 12;
     /** The soft edge of the held item, over the finished picture (HELDEDGE in reproject.fsh). */
     private static final int HELD_STEP = 13;
+    /** What the scenery loses there first, each colour by its own share (HELDTAKE). */
+    private static final int HELD_TAKE_STEP = 14;
+    private static final BlendFunction TAKE_SHARE = new BlendFunction(BlendFactor.ZERO, BlendFactor.ONE_MINUS_SRC_COLOR);
+
+    private static boolean heldStep(int step) {
+        return step == HELD_STEP || step == HELD_TAKE_STEP;
+    }
     private static boolean bitStep(int step) {
         return step == BIT_STEP || step == BIT_MARK_STEP || step == BIT_RING_STEP;
     }
@@ -1847,8 +1857,9 @@ public final class FrameGenerator {
             ready &= ShaderPrep.have(pipeline(format, two, variant, step, false, map, step <= 2, false, layers, false, false, false), Passes.colorDepth(format).subpass(0), now);
         }
         // (Part of every frame with a shader pack: without it the item's edge blinked until this was ready.)
-        if (Compat.shaderPackActive() && !flatFailed && heldEdgeFits(two)) {
+        if (Compat.shaderPackActive() && !flatFailed && heldEdgeFits(two, 0)) {
             ready &= ShaderPrep.have(pipeline(format, two, variant, HELD_STEP, false, false, true, false, layers, false, false, false), Passes.color(format).subpass(0), now);
+            ready &= ShaderPrep.have(pipeline(format, two, variant, HELD_TAKE_STEP, false, false, true, false, layers, false, false, false), Passes.color(format).subpass(0), now);
         }
         // (Not counted: only better next to the held item.)
         if (Compat.shaderPackActive()) plainMemory(format, two, variant, map, layers, now);
@@ -2079,11 +2090,16 @@ public final class FrameGenerator {
     private long memoryNs, memoryDrawnNs;
     /** With the camera still, the memory is redrawn this often (the world can change). */
     private static final long MEMORY_REFRESH_NS = 200_000_000L;
+    /** What was remembered outlives a hitch this long: dropped, the held item left a ragged patch right after it. */
+    private static final long MEMORY_GAP_NS = 10_000_000_000L;
     private java.lang.ref.WeakReference<ClientLevel> memoryLevel = new java.lang.ref.WeakReference<>(null);
     private net.minecraft.world.level.material.FogType memoryInside;
     private final Vector3d memoryPos = new Vector3d();
     private final Matrix4f memoryViewProjRot = new Matrix4f();
-    private final RenderPipeline[] memoryPipeline = new RenderPipeline[2]; // second: with the light taken along
+    private RenderPipeline memoryPipeline, memoryLightPipeline;
+    /** How the light on the remembered scenery changed since the last real frame: small, so that it is smooth. */
+    private GpuTexture memoryLightTex;
+    private GpuTextureView memoryLightView;
     private GpuBuffer memoryUbo;
 
     // Where things close to the camera went (neartiles.vsh), for the search in reproject.fsh.
@@ -2278,14 +2294,18 @@ public final class FrameGenerator {
     private float generatedAt;
 
     /** Whether the draw in heldEdge has texture slots for all it reads. */
-    private static boolean heldEdgeFits(boolean twoSources) {
-        int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + 2, room = TextureSlots.room();
+    private static boolean heldEdgeFits(boolean twoSources, int more) {
+        int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + 2 + more, room = TextureSlots.room();
         return room == Integer.MAX_VALUE || slots <= Math.min(room, 16);
+    }
+
+    private RenderPipeline heldPipeline(FrameSlot a, FrameSlot b, int variant, int step, boolean glow) {
+        return pipeline(colorFormat, b != null, variant, step, false, false, true, glow, layersOf(a, b), false, false, false);
     }
 
     /** Lays the held item's soft edge over the generated frame, only in the tiles around it (heldtiles.vsh). */
     private void heldEdge(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
-        if (flatFailed || !heldEdgeFits(b != null)) return;
+        if (flatFailed || !heldEdgeFits(b != null, 0)) return;
         FrameSlot shown = b != null && generatedAt >= 0.5f ? b : a; // (the item is that frame's)
         // (Not only when the flat pieces are moved as well: then the edge was gone in every generated frame without them,
         // such as while their shaders were not ready, or without the depth from before the entities.)
@@ -2297,14 +2317,27 @@ public final class FrameGenerator {
             return;
         }
         try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen held item's edge", Passes.color(target), target, Optional.empty())) {
-            if (!use(pass, pipeline(colorFormat, b != null, variant, HELD_STEP, false, false, true, false, layersOf(a, b), false, false, false))) return;
-            pass.setUniform("HeldTiles", shown.flatTilesView[0], nearest);
-            pass.setUniform("HeldDepth", shown.depthView, nearest);
-            bindSource(pass, "A", a, a.maskView, false, linear, nearest);
-            if (b != null) bindSource(pass, "B", b, b.maskView, false, linear, nearest);
-            pass.setUniform("FrameGen", ubo);
-            for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
-            pass.draw(6 * shown.flatTiles[0].getWidth(0) * shown.flatTiles[0].getHeight(0), 1, 0, 0);
+            // (With a flame or such on it, what is remembered behind that as well: once that is ready, and as long as it has a slot.)
+            boolean glow = shown.glows > 0 && memoryReady && heldEdgeFits(b != null, 1);
+            RenderPipeline take = heldPipeline(a, b, variant, HELD_TAKE_STEP, glow), add = heldPipeline(a, b, variant, HELD_STEP, glow);
+            if (glow && (!ShaderPrep.have(add, pass.activeSubpass(), true) | !ShaderPrep.have(take, pass.activeSubpass(), true))) {
+                glow = false;
+                take = heldPipeline(a, b, variant, HELD_TAKE_STEP, false);
+                add = heldPipeline(a, b, variant, HELD_STEP, false);
+            }
+            // (Both or neither: one alone is a dark or a far too bright edge.)
+            if (!use(pass, add)) return;
+            for (RenderPipeline draw : new RenderPipeline[]{take, add}) {
+                if (!use(pass, draw)) return;
+                pass.setUniform("HeldTiles", shown.flatTilesView[0], nearest);
+                pass.setUniform("HeldDepth", shown.depthView, nearest);
+                if (glow) pass.setUniform("Memory", memoryView[memoryAt], nearest);
+                bindSource(pass, "A", a, a.maskView, false, linear, nearest);
+                if (b != null) bindSource(pass, "B", b, b.maskView, false, linear, nearest);
+                pass.setUniform("FrameGen", ubo);
+                for (int k = 0; k < 4; k++) pass.setUniform(PARTS_UNIFORMS[k], partsUbo[k]);
+                pass.draw(6 * shown.flatTiles[0].getWidth(0) * shown.flatTiles[0].getHeight(0), 1, 0, 0);
+            }
         }
     }
 
@@ -2315,8 +2348,6 @@ public final class FrameGenerator {
     private RenderPipeline lightSpreadPipeline;
     // How far that change has come by the generated frame (lightgone.fsh), and the same made even.
     private final RenderPipeline[] lightGonePipeline = new RenderPipeline[2];
-    // The real frames it is the change between.
-    private long lightFromNs, lightToNs;
     private boolean lightReady, lightFailed;
 
     /** Measures how the light changed between a and b, on the flat pieces both see. False: not to be used. */
@@ -2385,8 +2416,6 @@ public final class FrameGenerator {
                     pass.draw(3, 1, 0, 0);
                 }
             }
-            lightFromNs = a.extractNs;
-            lightToNs = b.extractNs;
             return true;
         } catch (RuntimeException | LinkageError e) {
             lightFailed = true;
@@ -2396,7 +2425,6 @@ public final class FrameGenerator {
     }
 
     private void closeLight() {
-        lightFromNs = lightToNs = 0;
         for (int i = 0; i < 3; i++) {
             if (lightView[i] != null) lightView[i].close();
             if (lightTex[i] != null) lightTex[i].close();
@@ -2461,36 +2489,32 @@ public final class FrameGenerator {
         if (memoryValid && memoryNs == a.extractNs) return true;
         try {
             GpuDevice device = RenderSystem.getDevice();
-            if (memoryTex[0] == null || memoryTex[0].getWidth(0) != renderWidth || memoryTex[0].getHeight(0) != renderHeight) {
-                closeMemory();
-                for (int k = 0; k < 2; k++) {
-                    memoryTex[k] = device.createTexture("VFrameGen remembered scenery", GpuTexture.USAGE_RENDER_ATTACHMENT
-                            | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT, renderWidth, renderHeight, 1, 1);
-                    memoryView[k] = device.createTextureView(memoryTex[k]);
-                }
-            }
+            // (Only the one drawn into now: what is in the other still counts after the render scale changed.)
+            int to = 1 - memoryAt;
+            memorySized(device, to, memoryTex, memoryView, "VFrameGen remembered scenery");
+            if (memoryTex[memoryAt] == null) memorySized(device, memoryAt, memoryTex, memoryView, "VFrameGen remembered scenery");
             if (memoryUbo == null) {
                 memoryUbo = device.createBuffer(() -> "VFrameGen remembered scenery uniforms", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, MEMORY_UBO_SIZE);
             }
-            // (What is remembered was in the light of its frame, and the player's own shadow can have come over it since.)
-            boolean light = lightView[1] != null && lightFromNs == memoryNs && lightToNs == a.extractNs;
-            int lit = light ? 1 : 0;
-            if (memoryPipeline[lit] == null) memoryPipeline[lit] = memoryPipeline(false, light);
+            if (memoryPipeline == null) memoryPipeline = memoryPipeline(0);
+            if (memoryLightPipeline == null) memoryLightPipeline = memoryPipeline(2);
+            if (memoryLightTex == null) {
+                memoryLightTex = device.createTexture("VFrameGen light on remembered scenery", GpuTexture.USAGE_RENDER_ATTACHMENT
+                        | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT, 64, 36, 1, 1);
+                memoryLightView = device.createTextureView(memoryLightTex);
+            }
             // Without a shader pack the layer has what is behind the held item.
             // Between two real frames next to nothing is hidden in both, and what is around it does as well.
             boolean picture = a.layered && Compat.shaderPackActive() && !interpolated();
-            if (picture && pictureTex[0] == null) {
-                for (int k = 0; k < 2; k++) {
-                    pictureTex[k] = device.createTexture("VFrameGen remembered picture", GpuTexture.USAGE_RENDER_ATTACHMENT
-                            | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT, renderWidth, renderHeight, 1, 1);
-                    pictureView[k] = device.createTextureView(pictureTex[k]);
-                }
+            if (picture) {
+                memorySized(device, to, pictureTex, pictureView, "VFrameGen remembered picture");
+                if (pictureTex[memoryAt] == null || !pictureValid) memorySized(device, memoryAt, pictureTex, pictureView, "VFrameGen remembered picture");
             }
-            if (picture && picturePipeline == null) picturePipeline = memoryPipeline(true, false);
+            if (picture && picturePipeline == null) picturePipeline = memoryPipeline(1);
             // After a teleport, a pause or another world, what it holds is somewhere else.
             FrameGenConfig cfg = VFrameGen.config();
             boolean keep = memoryValid && memoryLevel.get() == a.level && memoryInside == a.inside && a.extractNs > memoryNs
-                    && a.extractNs - memoryNs < 1_000_000_000L && a.pos.distance(memoryPos) <= cfg.maxCameraJumpBlocks;
+                    && a.extractNs - memoryNs < MEMORY_GAP_NS && a.pos.distance(memoryPos) <= cfg.maxCameraJumpBlocks;
             Matrix4f viewProjRot = new Matrix4f(a.proj).mul(a.viewRot);
             // The camera stood still: what it holds is still right, and drawing it again would cost for nothing.
             if (keep && pictureValid == picture && a.extractNs - memoryDrawnNs < MEMORY_REFRESH_NS && a.pos.distanceSquared(memoryPos) < 1.0e-10
@@ -2506,30 +2530,40 @@ public final class FrameGenerator {
                                 (float) (memoryPos.y - a.pos.y), (float) (memoryPos.z - a.pos.z)))
                         .putMat4f(new Matrix4f(viewProjRot).invert())
                         .putMat4f(memoryViewProjRot)
-                        .putVec4(reversedZ ? 1f : 0f, device.getDeviceInfo().isZZeroToOne() ? 1f : 0f, renderWidth, renderHeight)
+                        .putVec4(reversedZ ? 1f : 0f, device.getDeviceInfo().isZZeroToOne() ? 1f : 0f, memoryTex[memoryAt].getWidth(0), memoryTex[memoryAt].getHeight(0))
                         .putVec4(keep ? 1f : 0f, a.hasTerrainDepth ? 1f : 0f, darkening, darkeningKind)
                         .get());
             }
             GpuSampler linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
             GpuSampler nearest = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-            int to = 1 - memoryAt;
             if (picture && !pictureValid) {
                 // Nothing in it yet (alpha -1).
                 encoder.createRenderPass(() -> "VFrameGen remembered picture", Passes.color(pictureView[memoryAt]), pictureView[memoryAt],
                         Optional.of(new org.joml.Vector4f(0f, 0f, 0f, -1f))).close();
             }
+            // (First how the light on it has changed, in a small picture.)
+            try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen light on remembered scenery", Passes.color(memoryLightView), memoryLightView, Optional.empty())) {
+                pass.setPipeline(RenderSystem.getCompiledPipeline(memoryLightPipeline, pass.activeSubpass()));
+                pass.setUniform("World", fromNoHand ? a.noHandView : a.worldView, linear);
+                pass.setUniform("Depth", a.depthView, nearest);
+                pass.setUniform("Mask", a.maskView, nearest);
+                pass.setUniform("Terrain", a.terrainDepthView, nearest);
+                pass.setUniform("Prev", memoryView[memoryAt], linear);
+                pass.setUniform("SceneMemory", memoryUbo);
+                pass.draw(3, 1, 0, 0);
+            }
             for (int k = 0; k < (picture ? 2 : 1); k++) {
                 boolean second = k == 1;
                 GpuTextureView[] views = second ? pictureView : memoryView;
                 try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen remembered scenery", Passes.color(views[to]), views[to], Optional.empty())) {
-                    pass.setPipeline(RenderSystem.getCompiledPipeline(second ? picturePipeline : memoryPipeline[lit], pass.activeSubpass()));
+                    pass.setPipeline(RenderSystem.getCompiledPipeline(second ? picturePipeline : memoryPipeline, pass.activeSubpass()));
                     pass.setUniform("World", fromNoHand && !second ? a.noHandView : a.worldView, linear);
                     pass.setUniform("Depth", a.depthView, nearest);
                     pass.setUniform("Mask", a.maskView, nearest);
                     pass.setUniform("Terrain", a.terrainDepthView, nearest);
                     pass.setUniform("Prev", views[memoryAt], linear);
+                    pass.setUniform("Light", memoryLightView, linear);
                     if (second) pass.setUniform("Surface", a.layerDepthView, nearest);
-                    else if (light) pass.setUniform("Light", lightView[1], linear);
                     pass.setUniform("SceneMemory", memoryUbo);
                     pass.draw(3, 1, 0, 0);
                 }
@@ -2552,35 +2586,30 @@ public final class FrameGenerator {
         }
     }
 
-    private static RenderPipeline memoryPipeline(boolean picture, boolean light) {
+    /** kind: 0 the scenery, 1 the finished picture, 2 how the light on it changed. */
+    private static RenderPipeline memoryPipeline(int kind) {
         BindGroupLayout.Builder layout = BindGroupLayout.builder();
         for (String tex : new String[]{"World", "Depth", "Mask", "Terrain", "Prev"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
-        if (picture) layout.withUniform("Surface", UniformType.COMBINED_IMAGE_SAMPLER);
-        if (light) layout.withUniform("Light", UniformType.COMBINED_IMAGE_SAMPLER);
+        if (kind != 2) layout.withUniform("Light", UniformType.COMBINED_IMAGE_SAMPLER);
+        if (kind == 1) layout.withUniform("Surface", UniformType.COMBINED_IMAGE_SAMPLER);
         RenderPipeline.Builder builder = RenderPipeline.builder()
-                .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, picture ? "pipeline/scenememory_picture" : light ? "pipeline/scenememory_light" : "pipeline/scenememory"))
+                .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, kind == 0 ? "pipeline/scenememory" : kind == 1 ? "pipeline/scenememory_picture" : "pipeline/scenememory_light"))
                 .withVertexShader("core/screentriangle")
                 .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/scenememory"))
                 .withBindGroupLayout(layout.withUniform("SceneMemory", UniformType.UNIFORM_BUFFER).build())
                 .withColorTargetState(new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_ALL))
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES);
-        if (picture) builder.withShaderDefine("PICTURE");
-        if (light) builder.withShaderDefine("LIGHT");
+        if (kind == 1) builder.withShaderDefine("PICTURE");
+        if (kind == 2) builder.withShaderDefine("LIGHT");
         return builder.build();
     }
 
-    private void closeMemory() {
-        for (int k = 0; k < 2; k++) {
-            if (pictureView[k] != null) pictureView[k].close();
-            if (pictureTex[k] != null) pictureTex[k].close();
-            pictureView[k] = null;
-            pictureTex[k] = null;
-            if (memoryView[k] != null) memoryView[k].close();
-            if (memoryTex[k] != null) memoryTex[k].close();
-            memoryView[k] = null;
-            memoryTex[k] = null;
-        }
-        memoryValid = pictureValid = false;
+    private void memorySized(GpuDevice device, int k, GpuTexture[] tex, GpuTextureView[] view, String name) {
+        if (tex[k] != null && tex[k].getWidth(0) == renderWidth && tex[k].getHeight(0) == renderHeight) return;
+        if (view[k] != null) view[k].close();
+        if (tex[k] != null) tex[k].close();
+        tex[k] = device.createTexture(name, GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT, renderWidth, renderHeight, 1, 1);
+        view[k] = device.createTextureView(tex[k]);
     }
 
     // Generated frames at the render scale: the search (most of their GPU time) runs on the render
@@ -2772,7 +2801,6 @@ public final class FrameGenerator {
         } else {
             unprepared = false;
             markedA = markedB = -1;
-            lightFromNs = lightToNs = 0;
             genSrc = null;
             if (mix == 0) {
                 // The real frame once more in its place. (Until these are ready there are only real frames: canInterpolate.)
@@ -3881,18 +3909,29 @@ public final class FrameGenerator {
         CommandEncoder encoder = device.createCommandEncoder();
         float reach = shaderPack && nearLock ? Math.max(4f, height * PACK_REACH) : 0f;
         int tile = Math.max(MASK_TILE, 2 * (int) Math.ceil(reach));
+        // (Without a shader pack they are found by the picture from before the hand.)
+        c.glows = nearLock && shaderPack || handBuffer && frameWorldDepthCaptured && c.noHandView != null ? HeldGlow.count : 0;
         boolean tiles = handBuffer || nearLock || ownBodyLock(c);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            ByteBuffer data = Std140Builder.onStack(stack, MASK_UBO_SIZE)
+            Std140Builder mask = Std140Builder.onStack(stack, MASK_UBO_SIZE)
                     .putVec4(handBuffer ? 1f : 0f, nearLock ? 1f : 0f, lockedDepth(c, zeroToOne), ownBodyLock(c) ? 1f : 0f)
                     .putVec4(reversedZ ? 1f : 0f, c.hasHand && Compat.aetheriumShadersActive() ? 1f : 0f, 1f / width, 1f / height)
                     .putMat4f(new Matrix4f(c.proj).mul(c.viewRot).invert())
                     .putVec4(c.ownBox[0], c.ownBox[1], c.ownBox[2], zeroToOne ? 1f : 0f)
                     .putVec4(c.ownBox[3], c.ownBox[4], c.ownBox[5], c.ownWaterY)
                     .putVec4(c.ownTag[0], c.ownTag[1], c.ownTag[2], c.ownTag[3])
-                    .putVec4(c.ownShrink, reach, tiles ? tile : 0f, 0f)
-                    .get();
-            encoder.writeToBuffer(maskUbo.slice(), data);
+                    .putVec4(c.ownShrink, reach, tiles ? tile : 0f, c.glows);
+            float[] quads = HeldGlow.QUADS;
+            float minX = 1f, minY = 1f, maxX = 0f, maxY = 0f;
+            for (int i = 0; i < c.glows * 8; i += 2) {
+                minX = Math.min(minX, quads[i]);
+                minY = Math.min(minY, quads[i + 1]);
+                maxX = Math.max(maxX, quads[i]);
+                maxY = Math.max(maxY, quads[i + 1]);
+            }
+            mask.putVec4(minX, minY, maxX, maxY);
+            for (int i = 0; i < HeldGlow.MAX * 8; i += 4) mask.putVec4(quads[i], quads[i + 1], quads[i + 2], quads[i + 3]);
+            encoder.writeToBuffer(maskUbo.slice(), mask.get());
         }
         if (maskPipeline == null) {
             maskPipeline = maskPipeline(false);
@@ -3926,7 +3965,7 @@ public final class FrameGenerator {
     private static RenderPipeline maskPipeline(boolean tiles) {
         BindGroupLayout.Builder layout = BindGroupLayout.builder();
         for (String tex : new String[]{"Depth", "HandDepth", "Terrain", "FullDepth"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
-        if (!tiles) layout.withUniform("Tiles", UniformType.COMBINED_IMAGE_SAMPLER);
+        if (!tiles) for (String tex : new String[]{"Tiles", "World", "NoHand"}) layout.withUniform(tex, UniformType.COMBINED_IMAGE_SAMPLER);
         RenderPipeline.Builder builder = RenderPipeline.builder()
                 .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, tiles ? "pipeline/lockmask_tiles" : "pipeline/lockmask"))
                 .withVertexShader("core/screentriangle")
@@ -3943,7 +3982,11 @@ public final class FrameGenerator {
         GpuTextureView to = tiles ? maskTilesView : c.maskView;
         try (RenderPass pass = encoder.createRenderPass(() -> tiles ? "VFrameGen hand tiles" : "VFrameGen hand mask", Passes.color(to), to, Optional.empty())) {
             pass.setPipeline(RenderSystem.getCompiledPipeline(tiles ? maskTilePipeline : maskPipeline, pass.activeSubpass()));
-            if (!tiles) pass.setUniform("Tiles", maskTilesView, nearest);
+            if (!tiles) {
+                pass.setUniform("Tiles", maskTilesView, nearest);
+                pass.setUniform("World", c.worldView, nearest);
+                pass.setUniform("NoHand", c.noHandView != null ? c.noHandView : c.worldView, nearest);
+            }
             pass.setUniform("Depth", c.depthView, nearest);
             pass.setUniform("HandDepth", c.handDepthView, nearest);
             pass.setUniform("Terrain", c.terrainDepthView, nearest);
@@ -4195,15 +4238,15 @@ public final class FrameGenerator {
     }
     private RenderPipeline pipeline(GpuFormat format, boolean interpolate, int variant, int step, boolean flowTex, boolean mapLayer, boolean smooth, boolean memory, boolean layers, boolean near, boolean flat, boolean light) {
         // Finding any mod's world-anchored HUD is a lot of shader code: only in the pipelines that use it.
-        boolean autoHud = interpolate && step != MARK_STEP && step != BIT_MARK_STEP && step != LABEL_STEP && step != LIGHT_STEP && step != HELD_STEP && VFrameGen.config().autoHudMotion;
+        boolean autoHud = interpolate && step != MARK_STEP && step != BIT_MARK_STEP && step != LABEL_STEP && step != LIGHT_STEP && !heldStep(step) && VFrameGen.config().autoHudMotion;
         // The same for lines of lyrics and waypoint labels: only with a mod that has them.
-        boolean lines = interpolate && step != MARK_STEP && step != BIT_MARK_STEP && step != LABEL_STEP && step != LIGHT_STEP && step != HELD_STEP
+        boolean lines = interpolate && step != MARK_STEP && step != BIT_MARK_STEP && step != LABEL_STEP && step != LIGHT_STEP && !heldStep(step)
                 && (KangetsuCompat.loaded() || XaeroWaypoints.loaded() || VFrameGenOverlays.hasThirdParty());
-        boolean mobs = mobsDrawn && step != LAYER_STEP && step != FILL_STEP && step != LABEL_STEP && step != LIGHT_STEP && step != HELD_STEP && variant != 2;
+        boolean mobs = mobsDrawn && step != LAYER_STEP && step != FILL_STEP && step != LABEL_STEP && step != LIGHT_STEP && !heldStep(step) && variant != 2;
         boolean drawn = interpolate && mobsDrawn && (step == LAYER_STEP || step == FILL_STEP);
         boolean below = belowReady && (step == LAYER_STEP || step == FILL_STEP);
         boolean knownBits = interpolate && bitsDrawn > 0 && (step == LAYER_STEP || step == FILL_STEP || (mobs && (step == 1 || step == 2)));
-        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (lines ? "_lines" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (near ? "_near" : "") + (flat ? "_flat" : "") + (light ? "_light" : "") + (knownBits ? "_bits" : "") + (drawn ? "_drawn" : "") + (below ? "_below" : "") + (step == LIGHT_STEP ? "_lighttiles" : step == HELD_STEP ? "_heldedge" : step == BIT_STEP ? "_particles" : step == BIT_RING_STEP ? "_particlerings" : step == BIT_MARK_STEP ? "_particlemarks" : step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : step == LABEL_STEP ? "_labelmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : step == FILL_STEP ? "_layerfill" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
+        String key = format.name() + (interpolate ? "_interpolate" : "") + (autoHud ? "_autohud" : "") + (lines ? "_lines" : "") + (flowTex ? "_flow" : "") + (mapLayer ? "_map" : "") + (smooth ? "_smooth" : "") + (memory ? "_memory" : "") + (near ? "_near" : "") + (flat ? "_flat" : "") + (light ? "_light" : "") + (knownBits ? "_bits" : "") + (drawn ? "_drawn" : "") + (below ? "_below" : "") + (step == LIGHT_STEP ? "_lighttiles" : step == HELD_STEP ? "_heldedge" : step == HELD_TAKE_STEP ? "_heldtake" : step == BIT_STEP ? "_particles" : step == BIT_RING_STEP ? "_particlerings" : step == BIT_MARK_STEP ? "_particlemarks" : step == MOB_STEP ? "_mob" : step == EDGE_STEP ? "_mobedge" : step == MARK_STEP ? "_mobmarks" : step == LABEL_STEP ? "_labelmarks" : mobs ? "_mobs" : "") + (step == LAYER_STEP ? "_layer" : step == FILL_STEP ? "_layerfill" : layers ? "_layers" : "") + (step == 1 ? "_first" : step == 2 ? "_second" : "") + (variant == 1 ? "_lowres" : variant == 2 ? "_composite" : "");
         return pipelines.computeIfAbsent(key, k -> {
             BindGroupLayout.Builder layout = BindGroupLayout.builder();
             for (String id : interpolate ? new String[]{"A", "B"} : new String[]{"A"}) {
@@ -4222,7 +4265,7 @@ public final class FrameGenerator {
             }
             if (memory) layout.withUniform("Memory", UniformType.COMBINED_IMAGE_SAMPLER);
             if (near) layout.withUniform("Near", UniformType.COMBINED_IMAGE_SAMPLER);
-            if (step == HELD_STEP) {
+            if (heldStep(step)) {
                 layout.withUniform("HeldTiles", UniformType.COMBINED_IMAGE_SAMPLER);
                 layout.withUniform("HeldDepth", UniformType.COMBINED_IMAGE_SAMPLER);
             }
@@ -4237,7 +4280,8 @@ public final class FrameGenerator {
                     .withLocation(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "pipeline/reproject_" + k.toLowerCase(Locale.ROOT)))
                     .withFragmentShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/reproject"))
                     .withBindGroupLayout(layout.build())
-                    .withColorTargetState(step == LAYER_STEP || step == FILL_STEP || step == EDGE_STEP || step == BIT_RING_STEP || step == HELD_STEP
+                    .withColorTargetState(heldStep(step) ? new ColorTargetState(Optional.of(step == HELD_STEP ? BlendFunction.ADDITIVE : TAKE_SHARE), ColorTargetState.WRITE_COLOR)
+                            : step == LAYER_STEP || step == FILL_STEP || step == EDGE_STEP || step == BIT_RING_STEP
                             ? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA), ColorTargetState.WRITE_COLOR)
                             // (The marks go where the mask has the held item; the rest of it stays.)
                             : new ColorTargetState(Optional.empty(), step == MARK_STEP || step == BIT_MARK_STEP ? ColorTargetState.WRITE_RED
@@ -4252,8 +4296,9 @@ public final class FrameGenerator {
                         .withShaderDefine(step == BIT_MARK_STEP ? "BITMARKS" : "BITS");
                 if (step == BIT_RING_STEP) builder.withShaderDefine("BITRING");
             }
-            else if (step == HELD_STEP) {
+            else if (heldStep(step)) {
                 builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/heldtiles")).withCull(false).withShaderDefine("HELDEDGE");
+                if (step == HELD_TAKE_STEP) builder.withShaderDefine("HELDTAKE");
             }
             else if (step == MARK_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/mobparts")).withCull(false).withShaderDefine("MOBMARKS");
             else if (step == LABEL_STEP) builder.withVertexShader(Identifier.fromNamespaceAndPath(VFrameGen.MOD_ID, "core/worldtriangle")).withShaderDefine("LABELMARKS");
@@ -4286,7 +4331,7 @@ public final class FrameGenerator {
             // With mobs drawn already it is at 0.25 instead, behind them and in front of the pixels not done yet (0).
             if (step == BIT_MARK_STEP) builder.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false));
             else if (mobs && step != 0) builder.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, step != 2 && step != BIT_RING_STEP));
-            else if (step != 0 && step != LABEL_STEP && step != LIGHT_STEP && step != HELD_STEP) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1 || step == LAYER_STEP));
+            else if (step != 0 && step != LABEL_STEP && step != LIGHT_STEP && !heldStep(step)) builder.withDepthStencilState(new DepthStencilState(step == 1 ? CompareOp.ALWAYS_PASS : CompareOp.LESS_THAN, step == 1 || step == LAYER_STEP));
             if (variant == 1) builder.withShaderDefine("LOWRES");
             if (variant == 2) builder.withShaderDefine("COMPOSITE");
             // Float (HDR) target: keep colours above 1 instead of clamping them to the SDR range.
