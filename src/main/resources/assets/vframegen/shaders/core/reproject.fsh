@@ -5287,6 +5287,7 @@ void main() {
     bool wantMemory = fixedSpot && !pFixed && !pClean && !p.rim && p.rest < 1.0;
     bool missing = false, oOk = false, have = false, oKeep = false;
     bool oFar = false; // the other frame's guess is something much farther away than this one's
+    bool oShows = false; // the other frame shows the very spot
     bool oHidden = false; // ...and it is hidden there as well, behind something that moved over it
     bool oSeesNear = false; // the other frame has a near surface at the spot it found for this pixel (not sky, not off screen)
     vec3 made = color, other = color;
@@ -5333,6 +5334,7 @@ void main() {
                 ;
         }
         oHidden = o.hasBg;
+        oShows = o.hit && !o.tainted;
         // Neither has the spot. Something right beside the camera hid it here, and what the other frame has is far behind that.
         // (What this one's guess is of: the surface it would show.)
         vec2 guess = clamp(p.uv, 0.0, 1.0);
@@ -5435,7 +5437,9 @@ void main() {
                 makeUp = !have && (pClean || !p.hit || p.tainted);
                 over = oe > 0.0 ? oe : e;
                 if (oe > 0.0) {
-                    made = have ? mix(other, seen, oe) : other;
+                    // (Not where the light has changed since: both are the same spot, and the real frame is right.)
+                    vec3 apart = abs(seen - other);
+                    made = have ? mix(other, seen, oShows ? oe * (1.0 - smoothstep(0.04, 0.12, max(apart.r, max(apart.g, apart.b)))) : oe) : other;
                     madeReason = otherReason;
                     have = true;
                 } else if (have) made = seen;
