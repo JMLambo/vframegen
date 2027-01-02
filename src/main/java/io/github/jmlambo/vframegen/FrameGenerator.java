@@ -82,9 +82,9 @@ public final class FrameGenerator {
     private static final float LOCKED_DISTANCE = 0.2f;
     /**
      * How far a shader pack smears the held item's colour into the world around it (depth of field with
-     * chromatic aberration: about 15 px at 1080p in Complementary), as a share of the screen height.
+     * chromatic aberration: up to 25 px at 1080p in Complementary and Euphoria Patches), as a share of the screen height.
      */
-    private static final float PACK_REACH = 0.015f;
+    private static final float PACK_REACH = 0.0232f;
     // + entity count, and per source FrameSlot.MAX_ENTITIES x (box min, box max, motion).
     private static final int UBO_SIZE = 7 * 64 + 6 * 16 + 2 * FrameSlot.MAX_ENTITIES * 5 * 16 + 2 * 64 + 3 * 16 + 4 * 16 + 3 * 16;
 
@@ -1846,6 +1846,10 @@ public final class FrameGenerator {
         for (int step : layers ? new int[]{1, 2, LAYER_STEP, FILL_STEP} : new int[]{1, 2}) {
             ready &= ShaderPrep.have(pipeline(format, two, variant, step, false, map, step <= 2, false, layers, false, false, false), now);
         }
+        // (Part of every frame with a shader pack: without it the item's edge blinked until this was ready.)
+        if (Compat.shaderPackActive() && !flatFailed && heldEdgeFits(two)) {
+            ready &= ShaderPrep.have(pipeline(format, two, variant, HELD_STEP, false, false, true, false, layers, false, false, false), now);
+        }
         // (The full-resolution pass on top of its upscale.)
         if (variant == 1) ready &= ShaderPrep.have(pipeline(format, two, 2, 0, false, s != null && mapLayersFit(2, s, two ? s : null, false), false, false, false, false, false, false), now);
         // (Not counted: it is the same one for every kind.)
@@ -1959,7 +1963,7 @@ public final class FrameGenerator {
         if (layersOf(a, b) && !debugView) reprojectPass(encoder, target, variant, LAYER_STEP, a, b, linear, nearest);
         // (After those: what is right next to a mob, taken from the finished picture, has the ice behind the mob in it.)
         if (mobsDrawn) reprojectPass(encoder, target, variant, EDGE_STEP, a, b, linear, nearest);
-        if (flatReady[0] && !debugView && Compat.shaderPackActive()) heldEdge(encoder, target, variant, a, b, linear, nearest);
+        if (!debugView && Compat.shaderPackActive()) heldEdge(encoder, target, variant, a, b, linear, nearest);
     }
 
     /** One reprojection draw into target. step: 0 every pixel in one draw, 1 and 2 the first and second of two. variant: 0 full resolution, 1 at the render scale (LOWRES), 2 the full-resolution GUI pass on top of its upscale (COMPOSITE). */
@@ -2262,11 +2266,25 @@ public final class FrameGenerator {
     /** Where between a (0) and b (1) the frame being generated is. */
     private float generatedAt;
 
+    /** Whether the draw in heldEdge has texture slots for all it reads. */
+    private static boolean heldEdgeFits(boolean twoSources) {
+        int slots = (twoSources ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + 2, room = TextureSlots.room();
+        return room == Integer.MAX_VALUE || slots <= Math.min(room, 16);
+    }
+
     /** Lays the held item's soft edge over the generated frame, only in the tiles around it (heldtiles.vsh). */
     private void heldEdge(CommandEncoder encoder, GpuTextureView target, int variant, FrameSlot a, FrameSlot b, GpuSampler linear, GpuSampler nearest) {
-        int slots = (b != null ? TextureSlots.GENERATED_FRAME : TextureSlots.GENERATED_FRAME / 2) + 2, room = TextureSlots.room();
-        if (room != Integer.MAX_VALUE && slots > Math.min(room, 16)) return;
+        if (flatFailed || !heldEdgeFits(b != null)) return;
         FrameSlot shown = b != null && generatedAt >= 0.5f ? b : a; // (the item is that frame's)
+        // (Not only when the flat pieces are moved as well: then the edge was gone in every generated frame without them,
+        // such as while their shaders were not ready, or without the depth from before the entities.)
+        try {
+            findFlat(encoder, 0, shown, shown != a, nearest);
+        } catch (RuntimeException | LinkageError e) {
+            flatFailed = true;
+            VFrameGen.LOGGER.warn("Could not find the held item's edge; it stays hard in generated frames", e);
+            return;
+        }
         try (RenderPass pass = encoder.createRenderPass(() -> "VFrameGen held item's edge", target, Optional.empty())) {
             if (!use(pass, pipeline(colorFormat, b != null, variant, HELD_STEP, false, false, true, false, layersOf(a, b), false, false, false))) return;
             pass.setUniform("HeldTiles", shown.flatTilesView[0], nearest);
